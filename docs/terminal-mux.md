@@ -36,6 +36,18 @@ pi 1.5 reports its own state (idle, working, done, blocked, error) to the termin
 reads it (3e31b84e, #6349) but no release has it yet; until one does, herdr finds pi's state from the screen and misses
 `blocked`. Claude Code's state in herdr comes from screen rules.
 
+## Pilot (2026-12-05)
+
+A scratch pi agent in its own herdr session, driven only through `loom-pi pane`:
+
+- herdr found the pi agent by itself; `herdr agent rename` gave it a name, and `loom-pi pane ping scratch ...` reached
+  it (herdr keeps the kind, `agent: pi`, apart from the name, `name: scratch`; `lib/mux.ts` resolves name, then kind).
+- herdr 0.9.5 reported the agent `idle` while it showed `Working…`, and `idle` while pi's "Trust project folder?"
+  dialog waited for an answer. `lib/mux.ts` therefore reads the screen too: a busy screen is `working`, a pi selector
+  dialog (`↑↓ navigate  enter select`) is `blocked`, and ping refuses both.
+- So herdr's own state, sidebar and `agent wait` are not yet reliable for pi. They become so when pi's OSC 7501
+  reports reach herdr (next herdr release), or when pi reports to herdr itself (`pane.report_agent`).
+
 ## Order of work
 
 1. `lib/mux.ts` ping over both (done), used by autorelease, release-lane and mail roles.
