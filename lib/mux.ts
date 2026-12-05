@@ -57,11 +57,15 @@ export function herdrCall(method: string, params: Record<string, unknown>, socke
   });
 }
 
-/** A herdr pane id for a target: the id itself, or the pane of the live agent with that name. */
+/**
+ * A herdr pane id for a target: the id itself, or the pane of the live agent with that name (`herdr agent rename`),
+ * else of the one agent of that kind (`agent`: "pi", "claude", or what a pane.report_agent said).
+ */
 async function herdrPane(target: string, socket: string): Promise<string> {
   if (/^w\d+:p\d+$/.test(target)) return target;
-  const { agents } = await herdrCall("agent.list", {}, socket);
-  const hit = (agents ?? []).filter((a: any) => a.agent === target);
+  const all = (await herdrCall("agent.list", {}, socket)).agents ?? [];
+  const named = all.filter((a: any) => a.name === target);
+  const hit = named.length ? named : all.filter((a: any) => a.agent === target);
   if (hit.length !== 1) throw new Error(`herdr: ${hit.length ? "several agents" : "no agent"} named ${target}`);
   return hit[0].pane_id;
 }
@@ -115,7 +119,7 @@ export type AgentState = "idle" | "working" | "blocked" | "done" | "unknown";
 export interface PaneStatus {
   /** The pane id (`%N` or `w1:p2`). */
   pane: string;
-  /** herdr's agent name; under tmux, the pane title (pi and Claude set it, e.g. "π - dual-bench"). */
+  /** herdr's agent name, else its kind; under tmux, the pane title (pi and Claude set it, e.g. "π - dual-bench"). */
   agent?: string;
   state: AgentState;
   /** The input box's text ("" when empty); undefined when no input box is on screen. */
@@ -157,5 +161,6 @@ export async function paneStatus(target: string, o: PingOpts = {}): Promise<Pane
   const status = a?.agent_status ?? (await herdrCall("pane.get", { pane_id: pane }, socket)).pane?.agent_status;
   const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
   const state: AgentState = ["idle", "working", "blocked", "done"].includes(status) ? status : "unknown";
-  return { pane, ...(a?.agent ? { agent: a.agent } : {}), state, draft: paneDraft(read?.text ?? "") };
+  const agent = a?.name || a?.agent;
+  return { pane, ...(agent ? { agent } : {}), state, draft: paneDraft(read?.text ?? "") };
 }

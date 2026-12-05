@@ -72,13 +72,17 @@ test("herdr: a draft, a missing input box or a blocked agent is never typed into
   }
 });
 
-test("herdr: an agent name resolves to its pane; an unknown name, a herdr error and no server come back as strings", async () => {
-  const h = await fakeHerdr({ ...idle(), "agent.list": { type: "agent_list", agents: [{ agent: "devtest", pane_id: "w1:p2" }, { agent: "neon", pane_id: "w1:p1" }] } });
+test("herdr: a name (else a kind) resolves to its pane; an unknown or ambiguous one, a herdr error and no server come back as strings", async () => {
+  const agents = [{ agent: "claude", name: "devtest", pane_id: "w1:p2" }, { agent: "pi", name: "neon", pane_id: "w1:p1" }, { agent: "pi", pane_id: "w1:p3" }, { agent: "codex", pane_id: "w1:p4" }];
+  const h = await fakeHerdr({ ...idle(), "agent.list": { type: "agent_list", agents } });
   const err = await fakeHerdr({ "pane.get": { error: { code: "pane_not_found", message: "pane w1:p2 not found" } } });
   try {
     assert.equal(await ping("devtest", "hi", { socket: h.socket, enterDelayMs: 0 }), undefined);
     assert.equal(h.calls.find((c) => c.method === "pane.send_text")!.params.pane_id, "w1:p2");
     assert.equal(await ping("nobody", "hi", { socket: h.socket, enterDelayMs: 0 }), "herdr: no agent named nobody");
+    assert.equal(await ping("pi", "hi", { socket: h.socket, enterDelayMs: 0 }), "herdr: several agents named pi");
+    assert.equal(await ping("codex", "hi", { socket: h.socket, enterDelayMs: 0 }), undefined);
+    assert.equal(h.calls.filter((c) => c.method === "pane.send_text").at(-1)!.params.pane_id, "w1:p4");
     assert.equal(await ping("w1:p2", "hi", { socket: err.socket, enterDelayMs: 0 }), "herdr pane.get: pane_not_found: pane w1:p2 not found");
     assert.match((await ping("w1:p2", "hi", { socket: path.join(tmp("herdr-"), "none.sock"), enterDelayMs: 0 }))!, /^herdr pane\.get: .*ENOENT/);
   } finally {
@@ -99,7 +103,7 @@ test("herdrCall times out on a server that never answers", async () => {
 
 test("herdr paneStatus: the agent's name and herdr's state, and the input box; readPane returns the last lines", async () => {
   const h = await fakeHerdr({
-    "agent.list": { type: "agent_list", agents: [{ agent: "devtest", pane_id: "w1:p2", agent_status: "working" }] },
+    "agent.list": { type: "agent_list", agents: [{ agent: "claude", name: "devtest", pane_id: "w1:p2", agent_status: "working" }] },
     "pane.read": { type: "pane_read", read: { text: screen("") } },
   });
   try {
