@@ -1,0 +1,110 @@
+/**
+ * Typing one line into another agent's pane, under tmux or herdr (moving off tmux to herdr, 2026-12-05).
+ *
+ * A target `%N` is a tmux pane. Anything else is a herdr pane id (`w1:p2`) or a herdr agent name, on the herdr server
+ * of $HERDR_SOCKET_PATH, else $HERDR_SESSION, else the default session. Neither backend types over a draft in the
+ * input box; herdr also refuses a pane whose agent is blocked on a decision. Errors come back as a string, never thrown.
+ */
+import { spawnSync } from "node:child_process";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+
+/** The editor box of a pi or Claude pane: the text between the last two rule lines (empty when nothing is typed). */
+export function paneDraft(screen: string): string | undefined {
+  const lines = screen.split("\n");
+  const rules = lines.map((l, i) => (/^\s*─{10,}/.test(l) ? i : -1)).filter((i) => i >= 0);
+  if (rules.length < 2) return undefined;
+  const [a, b] = rules.slice(-2);
+  return lines.slice(a + 1, b).map((l) => l.replace(/^\s*❯\s?/, "").trim()).join("").trim();
+}
+
+export const isTmuxTarget = (target: string): boolean => /^%\d+$/.test(target);
+
+/** The herdr API socket, resolved as herdr does (src/config/io.rs config_dir, docs socket-api "Socket paths"). */
+export function herdrSocket(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.HERDR_SOCKET_PATH) return env.HERDR_SOCKET_PATH;
+  const dir = path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), ".config"), "herdr");
+  return env.HERDR_SESSION ? path.join(dir, "sessions", env.HERDR_SESSION, "herdr.sock") : path.join(dir, "herdr.sock");
+}
+
+/** One request on herdr's socket (newline-delimited JSON); rejects with "herdr <method>: <code>: <message>". */
+export function herdrCall(method: string, params: Record<string, unknown>, socket = herdrSocket(), timeoutMs = 5000): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const c = net.createConnection(socket);
+    let buf = "";
+    const end = (f: () => void) => {
+      clearTimeout(timer);
+      c.destroy();
+      f();
+    };
+    const timer = setTimeout(() => end(() => reject(new Error(`herdr ${method}: no answer in ${timeoutMs} ms`))), timeoutMs);
+    c.on("connect", () => c.write(`${JSON.stringify({ id: "loom", method, params })}\n`));
+    c.on("data", (d) => {
+      buf += d.toString("utf-8");
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      let r: any;
+      try {
+        r = JSON.parse(buf.slice(0, nl));
+      } catch {
+        return end(() => reject(new Error(`herdr ${method}: unreadable answer`)));
+      }
+      end(() => (r.error ? reject(new Error(`herdr ${method}: ${r.error.code}: ${r.error.message}`)) : resolve(r.result)));
+    });
+    c.on("error", (e) => end(() => reject(new Error(`herdr ${method}: ${e.message}`))));
+  });
+}
+
+/** A herdr pane id for a target: the id itself, or the pane of the live agent with that name. */
+async function herdrPane(target: string, socket: string): Promise<string> {
+  if (/^w\d+:p\d+$/.test(target)) return target;
+  const { agents } = await herdrCall("agent.list", {}, socket);
+  const hit = (agents ?? []).filter((a: any) => a.agent === target);
+  if (hit.length !== 1) throw new Error(`herdr: ${hit.length ? "several agents" : "no agent"} named ${target}`);
+  return hit[0].pane_id;
+}
+
+export interface PingOpts {
+  /** herdr socket (default herdrSocket()). */
+  socket?: string;
+  /** Pause between the text and Enter, so the input box takes the text as typed, not as a paste being submitted. */
+  enterDelayMs?: number;
+}
+
+async function herdrPing(target: string, text: string, o: PingOpts): Promise<string | undefined> {
+  const socket = o.socket ?? herdrSocket();
+  try {
+    const pane = await herdrPane(target, socket);
+    const { pane: info } = await herdrCall("pane.get", { pane_id: pane }, socket);
+    if (info?.agent_status === "blocked") return `pane ${target} is blocked on a decision, not typing into it`;
+    const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
+    const draft = paneDraft(read?.text ?? "");
+    if (draft === undefined) return `pane ${target}: no input box found, not typing into it`;
+    if (draft) return `pane ${target} has a draft (${draft.slice(0, 60)}), not typing over it`;
+    await herdrCall("pane.send_text", { pane_id: pane, text }, socket);
+    await new Promise((r) => setTimeout(r, o.enterDelayMs ?? 1000));
+    await herdrCall("pane.send_keys", { pane_id: pane, keys: ["enter"] }, socket);
+    return undefined;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+function tmuxPing(pane: string, text: string): string | undefined {
+  const cap = spawnSync("tmux", ["capture-pane", "-p", "-t", pane], { encoding: "utf-8" });
+  if (cap.status !== 0) return `tmux capture-pane ${pane} failed: ${cap.stderr.trim()}`;
+  const draft = paneDraft(cap.stdout);
+  if (draft === undefined) return `pane ${pane}: no input box found, not typing into it`;
+  if (draft) return `pane ${pane} has a draft (${draft.slice(0, 60)}), not typing over it`;
+  const a = spawnSync("tmux", ["send-keys", "-t", pane, "-l", text], { encoding: "utf-8" });
+  if (a.status !== 0) return `tmux send-keys failed: ${a.stderr.trim()}`;
+  spawnSync("sleep", ["1"]);
+  spawnSync("tmux", ["send-keys", "-t", pane, "Enter"]);
+  return undefined;
+}
+
+/** Type one line into an agent's input box and press Enter; an error string when it was not done. */
+export async function ping(target: string, text: string, o: PingOpts = {}): Promise<string | undefined> {
+  return isTmuxTarget(target) ? tmuxPing(target, text) : herdrPing(target, text, o);
+}

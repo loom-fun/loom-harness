@@ -25,6 +25,7 @@ import type { Ledger, LedgerEntry } from "./ledger.ts";
 import { readState, updateState } from "./state.ts";
 import { headTailText } from "./exec.ts";
 import { higherIsBetter } from "./stats.ts";
+import { ping } from "./mux.ts";
 
 export const AUTO_FINISH_JOB = "autorelease-finish";
 export const AUTO_RELEASE_JOB = "autorelease-release";
@@ -333,31 +334,8 @@ async function handOff(d: AutoReleaseDeps, rel: Released, prev: Released | undef
   fs.writeFileSync(path.join(dir, `${sha}.md`), `${body}\n`);
   const pane = cfg.autoRelease.devtest.pane;
   if (!pane) return;
-  const err = await (d.ping ?? tmuxPing)(pane, `${fast ? "FAST-TRACK: " : ""}New dev release ${sha.slice(0, 12)} (champion ${rel.label}): job file ${path.join(cfg.autoRelease.devtest.inbox, `${sha}.md`)}; please test it against main.`);
+  const err = await (d.ping ?? ping)(pane, `${fast ? "FAST-TRACK: " : ""}New dev release ${sha.slice(0, 12)} (champion ${rel.label}): job file ${path.join(cfg.autoRelease.devtest.inbox, `${sha}.md`)}; please test it against main.`);
   if (err) emitEvent(cfg, "release-failed", `released ${rel.label} (${sha.slice(0, 12)}) and wrote the devtest job file, but did not ping devtest: ${err}`, { step: "ping", champion: rel.label });
-}
-
-/** The editor box of a pi or Claude pane: the text between the last two rule lines (empty when nothing is typed). */
-export function paneDraft(screen: string): string | undefined {
-  const lines = screen.split("\n");
-  const rules = lines.map((l, i) => (/^\s*─{10,}/.test(l) ? i : -1)).filter((i) => i >= 0);
-  if (rules.length < 2) return undefined;
-  const [a, b] = rules.slice(-2);
-  return lines.slice(a + 1, b).map((l) => l.replace(/^\s*❯\s?/, "").trim()).join("").trim();
-}
-
-async function tmuxPing(pane: string, text: string): Promise<string | undefined> {
-  const { spawnSync } = await import("node:child_process");
-  const cap = spawnSync("tmux", ["capture-pane", "-p", "-t", pane], { encoding: "utf-8" });
-  if (cap.status !== 0) return `tmux capture-pane ${pane} failed: ${cap.stderr.trim()}`;
-  const draft = paneDraft(cap.stdout);
-  if (draft === undefined) return `pane ${pane}: no input box found, not typing into it`;
-  if (draft) return `pane ${pane} has a draft (${draft.slice(0, 60)}), not typing over it`;
-  const a = spawnSync("tmux", ["send-keys", "-t", pane, "-l", text], { encoding: "utf-8" });
-  if (a.status !== 0) return `tmux send-keys failed: ${a.stderr.trim()}`;
-  spawnSync("sleep", ["1"]);
-  spawnSync("tmux", ["send-keys", "-t", pane, "Enter"]);
-  return undefined;
 }
 
 /** The main branch's head on Hugging Face (the repo in pub/info.json) and the last main release the ledger records. */

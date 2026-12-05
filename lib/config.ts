@@ -781,7 +781,7 @@ export interface LoomConfig {
      * default; not with holdWhileTesting.
      */
     releaseFinished?: boolean;
-    enabled: boolean; holdWhileTesting: boolean; minHours: number; minGainPct: number; target: "dev"; devtest: { inbox: string; pane?: string } };
+    enabled: boolean; holdWhileTesting: boolean; minHours: number; minGainPct: number; target: "dev"; devtest: { inbox: string; /** tmux pane (%N), or herdr pane id or agent name (lib/mux.ts). */ pane?: string } };
   /**
    * Absolute quality (docs/redesign-2026-11-25.md F1). championCheck: run commands.gate on the champion when this
    * session starts and whenever the gate (its command or the files it names) changed, and raise champion-failed if

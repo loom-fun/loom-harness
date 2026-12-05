@@ -1,0 +1,97 @@
+// lib/mux.ts against a fake herdr server on a Unix socket: what is sent, in what order, and what is refused.
+import assert from "node:assert/strict";
+import * as net from "node:net";
+import * as path from "node:path";
+import { test } from "node:test";
+import { herdrCall, herdrSocket, isTmuxTarget, ping } from "../lib/mux.ts";
+import { tmp } from "./helpers.ts";
+
+const RULE = "─".repeat(20);
+const screen = (draft: string) => `output\n${RULE}\n❯ ${draft}\n${RULE}\n  status line\n`;
+
+/** A herdr server that answers from `answers` (method -> result, or {error}) and records every request. */
+async function fakeHerdr(answers: Record<string, any>) {
+  const socket = path.join(tmp("herdr-"), "h.sock");
+  const calls: Array<{ method: string; params: any }> = [];
+  const server = net.createServer((c) => {
+    let buf = "";
+    c.on("data", (d) => {
+      buf += d;
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const req = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        calls.push({ method: req.method, params: req.params });
+        const a = answers[req.method];
+        c.write(`${JSON.stringify(a?.error ? { id: req.id, error: a.error } : { id: req.id, result: a ?? { type: "ok" } })}\n`);
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(socket, r));
+  return { socket, calls, close: () => new Promise((r) => server.close(r)) };
+}
+
+const idle = (draft = "") => ({
+  "pane.get": { type: "pane_info", pane: { pane_id: "w1:p2", agent_status: "idle" } },
+  "pane.read": { type: "pane_read", read: { pane_id: "w1:p2", text: screen(draft) } },
+});
+
+test("targets: %N is tmux, anything else herdr; the socket resolves as herdr does", () => {
+  assert.ok(isTmuxTarget("%6"));
+  assert.ok(!isTmuxTarget("w1:p2") && !isTmuxTarget("devtest"));
+  assert.equal(herdrSocket({ HERDR_SOCKET_PATH: "/s.sock", HERDR_SESSION: "x", HOME: "/h" }), "/s.sock");
+  assert.equal(herdrSocket({ HERDR_SESSION: "loom", HOME: "/h" }), "/h/.config/herdr/sessions/loom/herdr.sock");
+  assert.equal(herdrSocket({ XDG_CONFIG_HOME: "/x", HOME: "/h" }), "/x/herdr/herdr.sock");
+  assert.equal(herdrSocket({ HOME: "/h" }), "/h/.config/herdr/herdr.sock");
+});
+
+test("herdr: an empty input box gets the text, then Enter", async () => {
+  const h = await fakeHerdr(idle());
+  try {
+    assert.equal(await ping("w1:p2", "New dev release abc", { socket: h.socket, enterDelayMs: 0 }), undefined);
+    assert.deepEqual(h.calls.map((c) => c.method), ["pane.get", "pane.read", "pane.send_text", "pane.send_keys"]);
+    assert.deepEqual(h.calls[2].params, { pane_id: "w1:p2", text: "New dev release abc" });
+    assert.deepEqual(h.calls[3].params, { pane_id: "w1:p2", keys: ["enter"] });
+  } finally {
+    await h.close();
+  }
+});
+
+test("herdr: a draft, a missing input box or a blocked agent is never typed into", async () => {
+  const draft = await fakeHerdr(idle("half a sentence"));
+  const nobox = await fakeHerdr({ ...idle(), "pane.read": { type: "pane_read", read: { text: "$ " } } });
+  const blocked = await fakeHerdr({ ...idle(), "pane.get": { type: "pane_info", pane: { agent_status: "blocked" } } });
+  try {
+    assert.match((await ping("w1:p2", "x", { socket: draft.socket, enterDelayMs: 0 }))!, /has a draft \(half a sentence\)/);
+    assert.match((await ping("w1:p2", "x", { socket: nobox.socket, enterDelayMs: 0 }))!, /no input box found/);
+    assert.match((await ping("w1:p2", "x", { socket: blocked.socket, enterDelayMs: 0 }))!, /blocked on a decision/);
+    for (const h of [draft, nobox, blocked]) assert.ok(!h.calls.some((c) => c.method.startsWith("pane.send")), "nothing sent");
+  } finally {
+    await Promise.all([draft.close(), nobox.close(), blocked.close()]);
+  }
+});
+
+test("herdr: an agent name resolves to its pane; an unknown name, a herdr error and no server come back as strings", async () => {
+  const h = await fakeHerdr({ ...idle(), "agent.list": { type: "agent_list", agents: [{ agent: "devtest", pane_id: "w1:p2" }, { agent: "neon", pane_id: "w1:p1" }] } });
+  const err = await fakeHerdr({ "pane.get": { error: { code: "pane_not_found", message: "pane w1:p2 not found" } } });
+  try {
+    assert.equal(await ping("devtest", "hi", { socket: h.socket, enterDelayMs: 0 }), undefined);
+    assert.equal(h.calls.find((c) => c.method === "pane.send_text")!.params.pane_id, "w1:p2");
+    assert.equal(await ping("nobody", "hi", { socket: h.socket, enterDelayMs: 0 }), "herdr: no agent named nobody");
+    assert.equal(await ping("w1:p2", "hi", { socket: err.socket, enterDelayMs: 0 }), "herdr pane.get: pane_not_found: pane w1:p2 not found");
+    assert.match((await ping("w1:p2", "hi", { socket: path.join(tmp("herdr-"), "none.sock"), enterDelayMs: 0 }))!, /^herdr pane\.get: .*ENOENT/);
+  } finally {
+    await Promise.all([h.close(), err.close()]);
+  }
+});
+
+test("herdrCall times out on a server that never answers", async () => {
+  const socket = path.join(tmp("herdr-"), "mute.sock");
+  const server = net.createServer(() => {});
+  await new Promise<void>((r) => server.listen(socket, r));
+  try {
+    await assert.rejects(herdrCall("ping", {}, socket, 50), /herdr ping: no answer in 50 ms/);
+  } finally {
+    server.close();
+  }
+});

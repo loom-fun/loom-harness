@@ -9,6 +9,7 @@
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs daemon [--interval-sec 60] [--ping-pane PANE]
 
 import { spawnSync } from "node:child_process";
+import { isTmuxTarget, ping } from "../lib/mux.ts";
 import {
   auditLaneHealth,
   DEFAULT_LANE_STATE_PATH,
@@ -29,8 +30,13 @@ function flag(name, def = "") {
 const statePath = flag("--state", DEFAULT_LANE_STATE_PATH);
 const pingPane = flag("--ping-pane", "");
 
-function sendPing(msg) {
+async function sendPing(msg) {
   if (!pingPane) return;
+  if (!isTmuxTarget(pingPane)) {
+    const err = await ping(pingPane, msg);
+    if (err) console.error(`release-lane: ping ${pingPane} failed: ${err}`);
+    return;
+  }
   spawnSync("tmux", ["send-keys", "-t", pingPane, "-l", msg], { stdio: "ignore" });
   spawnSync("sleep", ["0.5"]);
   spawnSync("tmux", ["send-keys", "-t", pingPane, "Enter"], { stdio: "ignore" });
@@ -123,7 +129,7 @@ if (cmd === "transition") {
   }
   saveLaneStore(store, statePath);
   if (to === "FAILED" || to === "INFRA") {
-    sendPing(`HARNESS: alert (RELEASE LANE ${to}: ${cand.name}): ${cand.failureReason}`);
+    await sendPing(`HARNESS: alert (RELEASE LANE ${to}: ${cand.name}): ${cand.failureReason}`);
   }
   console.log(renderLaneStatusTable(store));
   process.exit(0);
@@ -133,7 +139,7 @@ if (cmd === "audit") {
   const store = loadLaneStore(statePath);
   const res = auditLaneHealth(store, Date.now());
   saveLaneStore(store, statePath);
-  for (const a of res.alerts) sendPing(`HARNESS: alert (${a})`);
+  for (const a of res.alerts) await sendPing(`HARNESS: alert (${a})`);
   console.log(JSON.stringify(res, null, 2));
   process.exit(0);
 }
@@ -141,14 +147,14 @@ if (cmd === "audit") {
 if (cmd === "daemon") {
   const intervalMs = Math.max(15, Number(flag("--interval-sec", "60"))) * 1000;
   console.log(`[release-lane] daemon started (state=${statePath}, interval=${intervalMs / 1000}s)`);
-  const tick = () => {
+  const tick = async () => {
     const store = loadLaneStore(statePath);
     const res = auditLaneHealth(store, Date.now());
     if (res.alerts.length > 0) {
       saveLaneStore(store, statePath);
       for (const a of res.alerts) {
         console.log(`[release-lane] ALERT: ${a}`);
-        sendPing(`HARNESS: alert (${a})`);
+        await sendPing(`HARNESS: alert (${a})`);
       }
     }
   };

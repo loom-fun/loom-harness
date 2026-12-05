@@ -83,10 +83,12 @@ test("loom-pi mail: send, inbox, status, ack from the command line", () => {
   assert.notEqual(run("send", "supervisor").status, 0, "no text: refused");
 });
 
-test("a session's role: LOOM_MAIL_ROLE, else its tmux pane in roles.json", () => {
+test("a session's role: LOOM_MAIL_ROLE, else its tmux or herdr pane in roles.json", () => {
   const root = tmp("mail-");
-  fs.writeFileSync(path.join(root, "roles.json"), JSON.stringify({ neon: { workspace: "/w" }, panes: { "%59": "harness", "%57": "devtest" } }));
+  fs.writeFileSync(path.join(root, "roles.json"), JSON.stringify({ neon: { workspace: "/w" }, panes: { "%59": "harness", "%57": "devtest", "w1:p2": "supervisor" } }));
   assert.equal(myRole(root, { TMUX_PANE: "%59" }), "harness");
   assert.equal(myRole(root, { TMUX_PANE: "%99" }), undefined);
   assert.equal(myRole(root, { LOOM_MAIL_ROLE: "x", TMUX_PANE: "%59" }), "x");
+  assert.equal(myRole(root, { HERDR_PANE_ID: "w1:p2" }), "supervisor");
+  assert.equal(myRole(root, { HERDR_PANE_ID: "w9:p9" }), undefined);
 });

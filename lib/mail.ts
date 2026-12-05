@@ -51,11 +51,12 @@ export function inboxRoles(root = mailRoot()): Record<string, { workspace: strin
 
 let seq = 0;
 
-/** This session's role: $LOOM_MAIL_ROLE, else its tmux pane's entry in <root>/roles.json {"panes": {"%59": "harness"}}. */
+/** This session's role: $LOOM_MAIL_ROLE, else its tmux or herdr pane's entry in <root>/roles.json {"panes": {"%59": "harness", "w1:p2": "devtest"}}. */
 export function myRole(root = mailRoot(), env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (env.LOOM_MAIL_ROLE) return env.LOOM_MAIL_ROLE;
   const panes = read<{ panes?: Record<string, string> }>(path.join(root, "roles.json"))?.panes ?? {};
-  return env.TMUX_PANE ? panes[env.TMUX_PANE] : undefined;
+  const pane = env.TMUX_PANE ?? env.HERDR_PANE_ID;
+  return pane ? panes[pane] : undefined;
 }
 
 export function send(m: { from: string; to: string; text: string; urgent?: boolean; refs?: string[] }, root = mailRoot(), now = new Date()): Mail {
