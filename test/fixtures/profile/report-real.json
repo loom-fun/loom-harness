@@ -1,0 +1,339 @@
+{
+ "kind": "loom.compile_report",
+ "schema_version": 0,
+ "mode": "summary",
+ "status": {
+  "code": 0,
+  "name": "OK"
+ },
+ "residency_constraints": {
+  "count": 4,
+  "rows": [
+   {
+    "index": 0,
+    "function": "g_ink_mix2_q4_single",
+    "name": "amdgpu.sgpr",
+    "kind": "unconstrained_resource",
+    "unit": "registers",
+    "allocation_scope": "subgroup",
+    "pool_scope": "SIMD",
+    "pool_units": 2048,
+    "allocation_granularity": 128,
+    "units": 24,
+    "rounded_units": 128,
+    "independent_tier": 16,
+    "limiting": false
+   },
+   {
+    "index": 1,
+    "function": "g_ink_mix2_q4_single",
+    "name": "amdgpu.vgpr",
+    "kind": "pooled_resource",
+    "unit": "registers",
+    "allocation_scope": "subgroup",
+    "pool_scope": "SIMD",
+    "pool_units": 1536,
+    "allocation_granularity": 24,
+    "units": 81,
+    "rounded_units": 96,
+    "independent_tier": 16,
+    "limiting": false
+   },
+   {
+    "index": 2,
+    "function": "g_ink_mix2_q4_single",
+    "name": "amdgpu.lds",
+    "kind": "pooled_resource",
+    "unit": "bytes",
+    "allocation_scope": "workgroup",
+    "pool_scope": "occupancy domain",
+    "pool_units": 131072,
+    "allocation_granularity": 1024,
+    "units": 320,
+    "rounded_units": 1024,
+    "independent_tier": 16,
+    "limiting": false
+   },
+   {
+    "index": 3,
+    "function": "g_ink_mix2_q4_single",
+    "name": "amdgpu.workgroup_slots",
+    "kind": "fixed_limit",
+    "independent_tier": 16,
+    "limiting": false
+   }
+  ]
+ },
+ "function": "g_ink_mix2_q4_single",
+ "entries": {
+  "count": 1,
+  "rows": [
+   {
+    "index": 0,
+    "function": "g_ink_mix2_q4_single",
+    "source_function": "g_ink_mix2_q4_single",
+    "target_bundle": "__loom_target_context_0_0",
+    "target_snapshot": "__loom_target_context_0_0",
+    "target_export": "g_ink_mix2_q4_single",
+    "target_export_symbol": "g_ink_mix2_q4_single",
+    "target_config": "__loom_target_context_0_0",
+    "detail_flags": 253502238,
+    "schedule_node_count": 1098,
+    "scheduled_node_count": 1098,
+    "schedule_dependency_count": 3457,
+    "schedule_resource_use_count": 1648,
+    "schedule_hazard_gap_count": 0,
+    "schedule_model_summary_count": 12,
+    "register_pressure_summary_count": 4,
+    "register_pressure_peak_live_units": 96,
+    "allocation_assignment_count": 1113,
+    "allocation_spill_count": 0,
+    "allocation_spill_plan_count": 0,
+    "allocation_coalesced_copy_count": 2,
+    "allocation_materialized_copy_count": 4,
+    "allocation_materialized_spill_storage_count": 0,
+    "allocation_materialized_spill_storage_bytes": 0,
+    "allocation_materialized_spill_store_count": 0,
+    "allocation_materialized_spill_store_bytes": 0,
+    "allocation_materialized_reload_count": 0,
+    "allocation_materialized_reload_bytes": 0,
+    "allocation_storage_lease_count": 102,
+    "allocation_storage_lease_instance_count": 102,
+    "allocation_storage_release_action_count": 76,
+    "wait_plan": {
+     "action_count": 71,
+     "explicit_action_count": 0,
+     "planned_action_count": 71,
+     "full_drain_count": 22,
+     "partial_wait_count": 49,
+     "drained_count": 95,
+     "max_drained_count": 12,
+     "max_outstanding_before": 19,
+     "max_full_drain_outstanding_before": 3
+    },
+    "instruction_count": 953,
+    "body_instruction_count": 953,
+    "entry_instruction_count": 0,
+    "coissued_instruction_count": 62,
+    "coissued_component_count": 124,
+    "code_byte_count": 5432,
+    "code_storage_byte_count": 5432,
+    "private_memory_bytes": 0,
+    "local_memory_bytes": 320,
+    "pressure_row_count": 0,
+    "pressure_origin_row_count": 0,
+    "schedule_band_row_count": 0,
+    "schedule_band_summary_row_count": 0,
+    "spill_row_count": 0,
+    "allocation_high_water_row_count": 0,
+    "wait_counter_row_count": 0,
+    "wait_reason_summary_row_count": 8,
+    "wait_action_row_count": 0,
+    "target_capability_row_count": 21,
+    "target_insertion_row_count": 0,
+    "target_resources": {
+     "scalar": {
+      "register_class": "amdgpu.sgpr",
+      "final": {
+       "register_count": 24,
+       "overhead_units": 0
+      },
+      "scheduled_pressure": {
+       "peak_live_units": 28
+      }
+     },
+     "vector": {
+      "register_class": "amdgpu.vgpr",
+      "final": {
+       "register_count": 81,
+       "overhead_units": 0
+      },
+      "scheduled_pressure": {
+       "peak_live_units": 96
+      }
+     },
+     "subgroup_size": 32,
+     "max_subgroups_per_simd": 16,
+     "resident_subgroups_per_simd": 16,
+     "occupancy_percent": 100,
+     "limiting_resource": "max_waves",
+     "residency": {
+      "required_tier": 2,
+      "best_tier": 16,
+      "current_tier": 16,
+      "launchable": true,
+      "limiting_resource_count": 0
+     }
+    },
+    "static_instruction_mix": {
+     "descriptor_count": 779,
+     "unknown_count": 0,
+     "scalar_alu_count": 157,
+     "vector_alu_count": 497,
+     "matrix_count": 0,
+     "mfma_count": 0,
+     "smfmac_count": 0,
+     "wmma_count": 0,
+     "swmmac_count": 0,
+     "dot_count": 0,
+     "global_memory_count": 30,
+     "global_load_count": 18,
+     "global_store_count": 12,
+     "buffer_load_count": 0,
+     "buffer_store_count": 0,
+     "flat_memory_count": 0,
+     "local_memory_count": 90,
+     "scalar_memory_count": 4,
+     "private_memory_count": 0,
+     "generic_memory_count": 34,
+     "memory_read_unknown_width_count": 0,
+     "memory_write_unknown_width_count": 0,
+     "memory_read_byte_count": 668,
+     "memory_write_byte_count": 232,
+     "global_load_byte_count": 288,
+     "global_store_byte_count": 192,
+     "buffer_load_byte_count": 0,
+     "buffer_store_byte_count": 0,
+     "flat_read_byte_count": 0,
+     "flat_write_byte_count": 0,
+     "local_read_byte_count": 320,
+     "local_write_byte_count": 40,
+     "scalar_read_byte_count": 60,
+     "scalar_write_byte_count": 0,
+     "private_read_byte_count": 0,
+     "private_write_byte_count": 0,
+     "unclassified_read_byte_count": 0,
+     "unclassified_write_byte_count": 0,
+     "atomic_count": 0,
+     "branch_count": 37,
+     "execution_barrier_count": 1,
+     "control_count": 73,
+     "conversion_count": 0,
+     "cache_count": 0,
+     "register_move_count": 33
+    }
+   }
+  ]
+ },
+ "target_resources": {
+  "scalar": {
+   "register_class": "amdgpu.sgpr",
+   "final": {
+    "register_count": 24,
+    "overhead_units": 0
+   },
+   "scheduled_pressure": {
+    "peak_live_units": 28
+   }
+  },
+  "vector": {
+   "register_class": "amdgpu.vgpr",
+   "final": {
+    "register_count": 81,
+    "overhead_units": 0
+   },
+   "scheduled_pressure": {
+    "peak_live_units": 96
+   }
+  },
+  "subgroup_size": 32,
+  "max_subgroups_per_simd": 16,
+  "resident_subgroups_per_simd": 16,
+  "occupancy_percent": 100,
+  "limiting_resource": "max_waves",
+  "residency": {
+   "required_tier": 2,
+   "best_tier": 16,
+   "current_tier": 16,
+   "launchable": true,
+   "limiting_resource_count": 0
+  }
+ },
+ "static_instruction_mix": {
+  "descriptor_count": 779,
+  "unknown_count": 0,
+  "scalar_alu_count": 157,
+  "vector_alu_count": 497,
+  "matrix_count": 0,
+  "mfma_count": 0,
+  "smfmac_count": 0,
+  "wmma_count": 0,
+  "swmmac_count": 0,
+  "dot_count": 0,
+  "global_memory_count": 30,
+  "global_load_count": 18,
+  "global_store_count": 12,
+  "buffer_load_count": 0,
+  "buffer_store_count": 0,
+  "flat_memory_count": 0,
+  "local_memory_count": 90,
+  "scalar_memory_count": 4,
+  "private_memory_count": 0,
+  "generic_memory_count": 34,
+  "memory_read_unknown_width_count": 0,
+  "memory_write_unknown_width_count": 0,
+  "memory_read_byte_count": 668,
+  "memory_write_byte_count": 232,
+  "global_load_byte_count": 288,
+  "global_store_byte_count": 192,
+  "buffer_load_byte_count": 0,
+  "buffer_store_byte_count": 0,
+  "flat_read_byte_count": 0,
+  "flat_write_byte_count": 0,
+  "local_read_byte_count": 320,
+  "local_write_byte_count": 40,
+  "scalar_read_byte_count": 60,
+  "scalar_write_byte_count": 0,
+  "private_read_byte_count": 0,
+  "private_write_byte_count": 0,
+  "unclassified_read_byte_count": 0,
+  "unclassified_write_byte_count": 0,
+  "atomic_count": 0,
+  "branch_count": 37,
+  "execution_barrier_count": 1,
+  "control_count": 73,
+  "conversion_count": 0,
+  "cache_count": 0,
+  "register_move_count": 33
+ },
+ "wait_plan": {
+  "action_count": 71,
+  "explicit_action_count": 0,
+  "planned_action_count": 71,
+  "full_drain_count": 22,
+  "partial_wait_count": 49,
+  "drained_count": 95,
+  "max_drained_count": 12,
+  "max_outstanding_before": 19,
+  "max_full_drain_outstanding_before": 3
+ },
+ "allocation": {
+  "assignment_count": 1113,
+  "spill_count": 0,
+  "spill_plan_count": 0,
+  "coalesced_copy_count": 2,
+  "materialized_copy_count": 4,
+  "materialized_spill_storage_count": 0,
+  "materialized_spill_storage_bytes": 0,
+  "materialized_spill_store_count": 0,
+  "materialized_spill_store_bytes": 0,
+  "materialized_reload_count": 0,
+  "materialized_reload_bytes": 0,
+  "storage_lease_count": 102,
+  "storage_lease_instance_count": 102,
+  "storage_release_action_count": 76
+ },
+ "emission": {
+  "instruction_count": 953,
+  "body_instruction_count": 953,
+  "entry_instruction_count": 0,
+  "coissued_instruction_count": 62,
+  "coissued_component_count": 124,
+  "code_byte_count": 5432,
+  "code_storage_byte_count": 5432
+ },
+ "memory": {
+  "private_bytes": 0,
+  "local_bytes": 320
+ }
+}

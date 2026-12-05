@@ -1,0 +1,35 @@
+{
+  "workspace": ".",
+  "model": "my-model",
+  "piModel": "anthropic/claude-sonnet-5.5",
+  "source": ["kit"],
+  "protect": ["bench/golden*.json"],
+  "features": { "trace": true, "compaction": true, "memshare": true, "jobs": true, "bench": true, "guard": true, "editTools": true, "companions": true },
+  "venv": "~/loom/.venv",
+  "python": "~/loom/.tools/bin/python",
+  "skillsDir": ".agents/skills",
+  "noiseFloorPct": 1,
+  "budgets": { "vgpr": 216, "ldsBytes": 65536, "minOccupancyPct": 0 },
+  "thermal": { "maxStartC": 60, "timeoutS": 600 },
+  "memory": { "headroomGiB": 16, "waitTimeoutS": 120, "testNeedGiB": 40 },
+  "agent": {
+    "location": "remote",
+    "port": 8079,
+    "stopCmd": "path/to/stop-agent.sh",
+    "startCmd": "path/to/start-agent.sh",
+    "warm": true
+  },
+  "commands": {
+    "build": "{python} {workspace}/kit/build.py {workspace}/cfg.json {pkg}",
+    "compile": "{venv}/bin/loom-compile {pkg}/program/llm.loom --root=@{kernel} --target=amdgpu:gfx1151 --format=amdgpu-hsaco --compile-report=summary --compile-report-output={report} --output=/dev/null",
+    "unit": "{venv}/bin/loom-test {pkg}/program/tests.loom",
+    "perf": "{python} {workspace}/bench_fast.py {pkg} {label}",
+    "gate": "LEVEL=dev bash {skills}/loom-benchmark/scripts/gates.sh {pkg} http://127.0.0.1:8121 <gguf> {workspace}/bench",
+    "finish": {
+      "gates": "LEVEL=full bash {skills}/loom-benchmark/scripts/gates.sh {pkg} http://127.0.0.1:8121 <gguf> {workspace}/bench",
+      "audit": "{python} {skills}/loom-benchmark/scripts/audit.py {workspace}/bench"
+    }
+  },
+  "compaction": { "softTokens": 200000, "hardTokens": 350000 },
+  "rules": { "editBudgetBytes": 8192, "loopLimit": 12, "maxBashTimeoutS": 900 }
+}

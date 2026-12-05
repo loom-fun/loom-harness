@@ -1,0 +1,138 @@
+/**
+ * Asynchronous trials: loom_try returns at once and the trial runs in the background, so the agent can keep
+ * working while a build and benchmark take minutes (in the Inkling session the model and the benchmarks never
+ * overlapped: 5.3 h of generation and 8.3 h of waiting in 14.9 active hours).
+ *
+ * At most `maxInFlight` trials (one running, one queued by default): enough to keep the GPU busy, few enough that
+ * the agent does not lose track. The source is frozen at submission, so later edits never leak into a queued trial.
+ */
+
+import type { LoomConfig } from "./config.ts";
+import type { Git } from "./git.ts";
+import { placementError, stripDisabledBox } from "./runnerfair.ts";
+import { type Probe, preflight } from "./gpu.ts";
+import type { Ledger } from "./ledger.ts";
+import { enqueue, inFlight } from "./queue.ts";
+import { emitEvent } from "./events.ts";
+import { holdsWork, pausedText } from "./pause.ts";
+import { streakBlock } from "./streak.ts";
+import { type TryInput, findRepeat, focusError, freeze, preTrialRefusal, trialHash, withChampionEnv } from "./trial.ts";
+import { syncLeverGoals } from "./levergoals.ts";
+import { parkUnderMde } from "./stack.ts";
+import { readState } from "./state.ts";
+import { championEnv, formatEnvDiff } from "./envmerge.ts";
+import { findPriorAttempts, formatPriorAttempts } from "./closeddoors.ts";
+import { formatQueueDepth, queueDepthPerGpu } from "./fleetrunner.ts";
+
+export function asyncMode(cfg: LoomConfig): { async: boolean; why: string } {
+  const mode = cfg.trial.async;
+  if (mode === "never") return { async: false, why: "trial.async is never" };
+  if (mode === "auto" && cfg.agent.location === "local") return { async: false, why: "a local agent waits for each trial (its own generation would use the GPU during measurement)" };
+  if (!/\{src\}/.test(cfg.commands.build ?? "")) return { async: false, why: "commands.build reads the live source tree (it has no {src}), so later edits could leak into a running build" };
+  return { async: true, why: mode === "always" ? "trial.async is always" : "remote agent" };
+}
+
+/** Median wall time of recent finished trials, from the stage timings in the ledger. */
+export function typicalTrialMinutes(ledger: Ledger, last = 6): number | undefined {
+  const rows = ledger.query({ kind: "variant", limit: last }).filter((r) => r.stages?.length);
+  if (!rows.length) return undefined;
+  const mins = rows.map((r) => r.stages!.reduce((a, s) => a + s.seconds, 0) / 60).sort((a, b) => a - b);
+  return mins[Math.floor(mins.length / 2)];
+}
+
+export const WHILE_YOU_WAIT =
+  "While it runs: prepare the next change in the working tree (it will not affect this trial), read code, record findings with loom_note, or ask a companion. Builds, compiles and other CPU-heavy commands are held while a measurement is in progress, because on this machine they would distort it.";
+
+export interface SubmitDeps {
+  cfg: LoomConfig;
+  ledger: Ledger;
+  git: Git;
+  probe: Probe;
+  owned?: () => { pids: ReadonlySet<number>; roots: ReadonlySet<number> };
+  startRunner: () => void;
+}
+
+export type Submitted = { kind: "queued" | "repeat" | "refused" | "full" | "parked"; trial?: string; text: string };
+
+export async function submitTrial(d: SubmitDeps, input: TryInput): Promise<Submitted> {
+  input = withChampionEnv(d.cfg.stateDir, d.ledger, input);
+  const paused = holdsWork(d.cfg.stateDir);
+  if (paused) return { kind: "refused", text: `Not submitted: ${pausedText(paused)}. Nothing was changed; end your turn.` };
+  // If a trial named a disabled box (e.g. retired rig2 from a stale session), strip the disabled box so it places on an enabled machine.
+  const stripped = stripDisabledBox(d.cfg, input);
+  input = stripped.input;
+  const badFocus = focusError(d.cfg, input) ?? placementError(d.cfg, input);
+  if (badFocus) return { kind: "refused", text: badFocus };
+  // Large levers become queue goals before the trial is judged against them (lib/levergoals.ts).
+  syncLeverGoals(d.cfg, d.ledger);
+  // An exact change too small to measure while a large lever is open: parked on the stack, not refused.
+  const parkedText = await parkUnderMde(d, input);
+  if (parkedText) return { kind: "parked", text: parkedText };
+  const pre = preTrialRefusal(d.ledger, d.cfg, input);
+  if (pre) return { kind: "refused", text: `Not submitted: ${pre}. Nothing was changed.` };
+  const blocked = streakBlock(d.ledger, d.cfg.rules.streak);
+  if (blocked) {
+    emitEvent(d.cfg, "plateau", blocked.slice(0, 400));
+    return { kind: "refused", text: blocked };
+  }
+  const flight = inFlight(d.cfg.stateDir);
+  if (flight.length >= d.cfg.trial.maxInFlight) {
+    return {
+      kind: "full",
+      text: `${flight.length} trials are already in flight (${flight.map((i) => `${i.frozen.trial} ${i.input.lever}`).join("; ")}). Their results will arrive as messages; keep preparing the next change meanwhile.`,
+    };
+  }
+  const hash = await trialHash(d.git, input);
+  const repeat = findRepeat(d.ledger, hash, flight.map((i) => ({ trial: i.frozen.trial, hash: i.frozen.hash })), readState(d.cfg.stateDir).champion?.label);
+  if (repeat) return { kind: "repeat", text: `Repeat: this exact source and env was ${repeat}. Change something before trying again.` };
+  // Submit-time no-op check (pure git hash compare, zero build): if source files in scope and env knobs match the
+  // champion identically, reject synchronously instead of occupying a queue slot.
+  const champ = readState(d.cfg.stateDir).champion;
+  const noEnvChange = Object.keys(input.envDiff?.set ?? {}).length === 0 && (input.envDiff?.removed ?? []).length === 0;
+  if (champ?.commit && noEnvChange && !input.fix && !input.rerun && !input.perfExemptReason) {
+    const changed = await d.git.differing(champ.commit);
+    if (!changed.length) {
+      return { kind: "refused", text: `No-op: source files in scope and env knobs are identical to champion ${champ.label} (${champ.commit.slice(0, 8)}). Nothing was queued.` };
+    }
+  }
+  // A busy GPU is no reason to refuse a submission: the trial queues and waits its turn (lib/trial.ts runTrial).
+  const own = d.owned?.();
+  const pf = await preflight(d.cfg, d.probe, own?.pids, own?.roots);
+  const waitNote = pf.ok ? "" : ` It will wait for the GPU (now: ${pf.refusals.join("; ")}).`;
+  // Never two candidates in flight editing the same file: a version of an in-flight trial's files that is neither
+  // that trial's nor the champion's entangles the two changes. Holding its version, or the champion's, is fine: when
+  // it runs, the candidate is rebased onto whatever was decided (rebaseOntoChampion).
+  for (const f of flight) {
+    const fBase = f.frozen.head ?? f.frozen.base?.commit;
+    if (!fBase) continue;
+    const theirs = await d.git.differing(fBase, f.frozen.commit);
+    const notTheirs = await d.git.differing(f.frozen.commit, undefined, theirs);
+    const mine = await d.git.differing(fBase, undefined, notTheirs);
+    if (mine.length) {
+      return { kind: "refused", text: `Not submitted: ${f.frozen.trial} (${f.input.lever}) is in flight and changes ${mine.slice(0, 4).join(", ")}, which you changed again since. Wait for its result (it arrives as a message), or work on other files meanwhile.` };
+    }
+  }
+  const frozen = await freeze(d, input, hash, Date.now, flight.map((i) => i.frozen));
+  enqueue(d.cfg.stateDir, { frozen, input });
+  d.startRunner();
+  const ahead = flight.length;
+  const typical = typicalTrialMinutes(d.ledger);
+  const eta = typical === undefined ? "" : ` Recent trials took about ${Math.round(typical * (ahead + 1))} min${ahead ? " including the one ahead of it" : ""}.`;
+  const priorNote = d.cfg.closedDoors.enabled
+    ? formatPriorAttempts(
+        findPriorAttempts(d.cfg, {
+          lever: input.lever,
+          knobs: frozen.envDiff?.set,
+          kernels: input.kernels,
+          newKernels: input.dispatched,
+          text: `${input.lever} ${input.hypothesis ?? ""} ${input.mechanism ?? ""}`,
+        }),
+      )
+    : "";
+  const depthLine = formatQueueDepth(queueDepthPerGpu(d.cfg));
+  return {
+    kind: "queued",
+    trial: frozen.trial,
+    text: `${frozen.trial} ${input.lever}: ${ahead ? `queued behind ${flight[flight.length - 1].frozen.trial}` : "started"} with the source as it is now, ${frozen.envDiff ? formatEnvDiff(frozen.envDiff, championEnv(d.ledger, readState(d.cfg.stateDir).champion)) : "env as given"}. The result will arrive as a message.${eta}${waitNote} (${depthLine}).${priorNote ? `\n${priorNote}` : ""}\n${WHILE_YOU_WAIT}`,
+  };
+}

@@ -1,0 +1,40 @@
+IREE HAL device statistics:
+  aggregate_rows=6136
+  dispatch_function_total=5429.091 ms
+  host_execution_function_total=0 ns
+  host_execution_queue_total=0 ns
+  device_queue_total=0 ns
+  host_queue_ready_total=0 ns
+  session=1 dispatch g_token_info  count=2 total=11.021 us avg=5.510 us
+  session=1 dispatch g_embed  count=2 total=18.635 us avg=9.318 us
+  session=1 dispatch g_ink_copy_buf  count=22 total=72.658 us avg=3.296 us
+  session=1 dispatch g_ink_rms_norm_plane  count=153 total=1.397 ms avg=9.127 us
+  session=1 dispatch g_quant_q8  count=153 total=754.353 us avg=4.929 us
+  session=1 dispatch g_mv_q8_0_k2304_t16_q8  count=240 total=9.087 ms avg=37.862 us
+  session=1 dispatch g_ink_bf16_proj  count=128 total=1.465 ms avg=11.452 us
+  session=1 dispatch g_ink_sconv_stat_c1024  count=160 total=1.398 ms avg=8.737 us
+  session=1 dispatch g_ink_sconv_commit_c1024  count=192 total=702.214 us avg=3.657 us
+  session=1 dispatch g_ink_qr_prep  count=96 total=511.291 us avg=5.320 us
+  session=1 dispatch g_ink_kv_prep_store  count=96 total=774.632 us avg=8.065 us
+  session=1 dispatch g_ink_attn_split  count=96 total=8.518 ms avg=88.729 us
+  session=1 dispatch g_ink_attn_combine  count=96 total=3.389 ms avg=35.307 us
+  session=1 dispatch g_mv_q8_0_k3072_t16_q8  count=48 total=2.527 ms avg=52.660 us
+  session=1 dispatch g_ink_sconv_stat_c2304  count=192 total=1.255 ms avg=6.532 us
+  session=1 dispatch g_ink_sconv_commit_c2304  count=192 total=772.267 us avg=4.018 us
+  session=1 dispatch g_ink_copy_slot  count=9 total=32.181 us avg=3.567 us
+  session=1 dispatch g_ink_mix  count=144 total=3.411 ms avg=23.685 us
+  session=1 dispatch g_moe_route  count=48 total=2.022 ms avg=42.140 us
+  session=1 dispatch g_moe_wscale  count=88 total=355.155 us avg=4.028 us
+  session=1 dispatch g_moe_gu_nvfp4_fused_sc_k2304_r2  count=88 total=267.139 ms avg=3.035 ms
+  session=1 dispatch g_moe_dn_nvfp4_k1152_r2  count=5720 total=828.268 ms avg=144.795 us
+  session=1 dispatch g_moe_combine  count=96 total=839.756 us avg=8.747 us
+  session=1 dispatch g_ink_add  count=176 total=691.674 us avg=3.927 us
+  session=1 dispatch g_ink_sconv_dyn_c1024  count=32 total=177.137 us avg=5.531 us
+  session=1 dispatch g_ink_slot_to_slot  count=2 total=7.855 us avg=3.927 us
+  session=1 dispatch g_ink_slot_to_buf  count=2 total=8.857 us avg=4.428 us
+  session=1 dispatch g_ink_concat_rms  count=96 total=861.437 us avg=8.967 us
+  session=1 dispatch g_mv_f32_k4608_t4  count=96 total=3.496 ms avg=36.419 us
+  session=1 dispatch g_ink_ctrl_apply  count=96 total=3.177 ms avg=33.103 us
+  session=1 dispatch g_moe_gu_q8_0_fused_k2304_r2  count=8 total=16.196 ms avg=2.024 ms
+  session=1 dispatch g_moe_dn_q8_0_k1152_r2  count=520 total=68.066 ms avg=130.889 us
+  session=1 dispatch g_head_mv_q8  count=1 total=2.278 ms avg=2.278 ms

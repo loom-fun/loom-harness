@@ -1,0 +1,13 @@
+{
+  "kernel": "g_ink_attention_flash2_swa",
+  "passes": [{"name": "x", "memory": {"local_bytes": 41600, "global_bytes": 0}}],
+  "target": {
+    "target_resources": {
+      "vector": {"final": {"register_count": 255}},
+      "scalar": {"final": {"register_count": 98}},
+      "occupancy_percent": 31,
+      "limiting_resource": "amdgpu.vgpr"
+    },
+    "wait_plan": {"full_drain_count": 52}
+  }
+}

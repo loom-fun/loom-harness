@@ -1,0 +1,6 @@
+#!/bin/sh
+# Test stand-in for the claude CLI: records its arguments and answers from stdin.
+printf "%s\n" "$*" >> "${FAKE_CLAUDE_LOG:-/dev/null}"
+brief=$(cat)
+if [ -n "$FAKE_CLAUDE_FAIL" ]; then echo "rate limited" >&2; exit 1; fi
+printf "ANSWER (%s chars of brief): use two passes.\n" "${#brief}"

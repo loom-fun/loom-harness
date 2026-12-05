@@ -1,0 +1,63 @@
+{
+  "workspace": ".",
+  "model": "Inkling-2-Mini",
+  "source": [
+    "kit"
+  ],
+  "protect": [
+    "bench/golden*.json",
+    "bench/agent_golden*.json",
+    "cfg.json"
+  ],
+  "venv": "~/loom/.venv",
+  "python": "~/loom/.tools/bin/python",
+  "skillsDir": "../../.agents/skills",
+  "noiseFloorPct": 1,
+  "budgets": {
+    "vgpr": 216,
+    "ldsBytes": 65536
+  },
+  "thermal": {
+    "maxStartC": 60,
+    "timeoutS": 600
+  },
+  "memory": {
+    "headroomGiB": 16,
+    "testNeedGiB": 62
+  },
+  "measure": {
+    "primary": [
+      "dec_tps",
+      "code_tps"
+    ],
+    "ignore": [
+      "acc"
+    ]
+  },
+  "profile": {
+    "tokens": 72,
+    "roofline": "bench/roofline.json",
+    "top": 4
+  },
+  "scout": {
+    "deviceTerms": ["gfx1151", "Strix Halo"],
+    "deviceFacts": "AMD gfx1151 (Strix Halo, RDNA 3.5): wave32; WMMA for fp16, bf16 and int8 only; no MFMA; no FP8 or FP4 math or conversion instructions; 64 KB LDS per workgroup; about 250 GB/s read bandwidth from unified LPDDR5X; v_dot4_i32_iu8 takes a signedness flag per operand."
+  },
+  "commands": {
+    "build": "LOOM_KB_ROOT={skills}/loom-kb MOE_R=${MOE_R:-4} PROPOSE_HEAD=${PROPOSE_HEAD:-q4_0} MOE_TILE=${MOE_TILE:-128} MOE_F16O=${MOE_F16O:-1} GEMM_M256_A32=${GEMM_M256_A32:-1} {python} {src}/kit/build.py {workspace}/cfg.json {pkg} --tokenizer {workspace}/tok/tokenizer.json --context 262144 --prefill 4096 --draft dflash --drafter $HOME/.cache/huggingface/hub/models--unsloth--Inkling-2-Mini-GGUF/snapshots/ea0c79b2ecd73669e774c8519b79bfabfddbc027/dspark-Inkling-2-Mini-Q8_0.gguf --draft-depth ${DEPTH:-3} > {pkg}.build.log 2>&1 || { tail -30 {pkg}.build.log; exit 1; }",
+    "compile": "{venv}/bin/loom-compile {pkg}/program/llm.loom --root=@{kernel} --target=amdgpu:gfx1151 --format=amdgpu-hsaco --compile-report=summary --compile-report-output={report} --output=/dev/null",
+    "perf": "LOOM_SKILLS={skills} {python} {harness}/scripts/loom/perf_decode.py {pkg}",
+    "gate": "LOOM_SKILLS={skills} {python} {harness}/scripts/loom/gate_compare.py {pkg} {workspace}/bench/golden_dev.json --kit {src}/kit",
+    "scenarios": "LOOM_SKILLS={skills} LOOM_VENV={venv} {python} {harness}/scripts/loom/scenarios.py {pkg}",
+    "profile": "LOOM_SKILLS={skills} {python} {harness}/scripts/loom/profile_hal.py {pkg} --scenario {scenario} --tokens 72"
+  },
+  "_notes": [
+    "perf, gate and profile use the harness's scripts/loom/*.py: each starts its own loom-serve on a free port and stops only that one.",
+    "perf is decode-only (essay + code, about 30 s plus server start); add --full for the bench_fast.py set (about 2.5 min).",
+    "the gate runs loom-benchmark's compare.py against bench/golden_dev.json with the frozen kit ({src}/kit).",
+    "build reproduces the r7 champion build (2026-11-22 21:44): the tuned knobs as overridable defaults, context 262144, prefill 4096, DSpark depth 3. LOOM_KB_ROOT is needed because a frozen {src} copy is not next to the skills."
+  ],
+  "sourceIgnore": [
+    "kit/out/"
+  ]
+}

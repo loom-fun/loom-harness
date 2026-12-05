@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# loom-pi: run pi with the loom-distro tools layered on. See `loom-pi --help`.
+set -e
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+exec node --disable-warning=ExperimentalWarning "$here/scripts/launch.mjs" "$@"

@@ -1,0 +1,68 @@
+/**
+ * The polling detector (docs/redesign-2026-11-25.md F4.4). An agent that waits on a job or trial by checking its status
+ * or tailing its log turn after turn pays a full request (often a cache read of 150k tokens) per check, and learns
+ * nothing it would not be told: the job's end wakes it. After `turns` consecutive turns made only of such checks while
+ * something runs, the harness says so once, for that wait.
+ */
+
+/** Tools that only look at status. */
+const STATUS_TOOLS = new Set(["job_status", "job_tail", "loom_status", "loom_trial"]);
+
+/** Shell commands that only look: one piece of a pipeline or list, by its first word (and subcommand). */
+const LOOK = /^(?:sleep|tail|head|cat|less|ls|wc|grep|rg|ps|pgrep|date|echo|printf|true|test|\[|nvidia-smi|rocm-smi|amd-smi|uptime|free|df|du|stat|watch)\b|^(?:\S*\/)?(?:rig[0-9]*)\s+(?:log|status|wait)\b|^(?:\S*\/)?loom-pi\s+(?:status|events)\b|^git\s+(?:status|log|diff\s+--stat)\b|^timeout\s+\d+\s+(?:\S*\/)?rig[0-9]*\s+(?:log|status|wait)\b/;
+
+/** Whether one tool call only checks on something (status, a log, a sleep), changing and computing nothing. */
+export function isPollingCall(toolName: string, args: any): boolean {
+  if (STATUS_TOOLS.has(toolName)) return true;
+  if (toolName !== "bash") return false;
+  const cmd = String(args?.command ?? "").trim();
+  if (!cmd) return false;
+  // Redirections into files and command substitution are work, not a look.
+  if (/(^|[^>])>(?!&)\s*[^\s&|]|\$\(|`/.test(cmd.replace(/2>\s*\/dev\/null|>\s*\/dev\/null|2>&1/g, ""))) return false;
+  return cmd.split(/\s*(?:\|\||&&|;|\||\n)\s*/).filter(Boolean).every((part) => LOOK.test(part.replace(/^(?:cd\s+\S+)$/, "true")));
+}
+
+/** One-shot event-driven wait reply when a trial or job has ETA > 2 min (Item 6). */
+export function eventDrivenWaitNotice(waiting: string[], etaMin?: number): string {
+  const eta = etaMin !== undefined && etaMin > 0 ? `, ETA ~${Math.round(etaMin)} min` : "";
+  return `result pending (${waiting.join(", ")}${eta}); continue other work or end your turn — the result event wakes you immediately.`;
+}
+
+/** Consecutive all-polling turns while something runs; one notice per wait (the set of things waited on). */
+export class PollWatch {
+  private calls: Array<{ name: string; args: any }> = [];
+  private streak = 0;
+  private notified = new Set<string>();
+  private turns: number;
+
+  constructor(turns: number) {
+    this.turns = turns;
+  }
+
+  turnStart(): void {
+    this.calls = [];
+  }
+
+  tool(name: string, args: any): void {
+    this.calls.push({ name, args });
+  }
+
+  /**
+   * At a turn's end: `waiting` names what runs (jobs, trials); empty means nothing does. Returns the notice to send,
+   * once per wait, when this is the `turns`-th consecutive turn of only checks.
+   */
+  turnEnd(waiting: string[], etaMin?: number): string | undefined {
+    const polling = this.calls.length > 0 && this.calls.every((c) => isPollingCall(c.name, c.args));
+    this.calls = [];
+    if (!waiting.length || !polling) {
+      this.streak = 0;
+      return undefined;
+    }
+    this.streak++;
+    const key = [...waiting].sort().join(",");
+    if (this.streak < this.turns || this.notified.has(key)) return undefined;
+    this.notified.add(key);
+    const etaPart = etaMin !== undefined && etaMin > 2 ? ` (${eventDrivenWaitNotice(waiting, etaMin)})` : "";
+    return `You have checked on ${waiting.join(", ")} for ${this.streak} turns in a row without other work. Each check costs a full request and you are told when it ends. End your turn now (or do other work: prepare the next candidate, read, record findings); the result wakes you.${etaPart}`;
+  }
+}

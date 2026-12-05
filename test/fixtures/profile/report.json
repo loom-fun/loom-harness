@@ -1,0 +1,8 @@
+{"entries": {"rows": [
+ {"function": "g_helper", "instruction_count": 12, "static_instruction_mix": {"vector_alu_count": 3}, "target_resources": {"vector": {"final": {"register_count": 8}}}},
+ {"function": "g_ink_attn_q4", "instruction_count": 691, "local_memory_bytes": 33728,
+  "static_instruction_mix": {"vector_alu_count": 286, "scalar_alu_count": 106, "wmma_count": 16, "swmmac_count": 0, "dot_count": 40, "global_load_count": 7, "global_store_count": 1, "global_load_byte_count": 28, "local_memory_count": 33},
+  "target_resources": {"vector": {"final": {"register_count": 96}}, "scalar": {"final": {"register_count": 28}}, "occupancy_percent": 50, "limiting_resource": "vgpr"},
+  "wait_plan": {"full_drain_count": 13, "partial_wait_count": 14},
+  "allocation_materialized_spill_store_count": 0, "allocation_materialized_reload_count": 0}
+]}}

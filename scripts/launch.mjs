@@ -1,0 +1,950 @@
+// loom-pi: the launcher. Pure planning (`plan`) is separated from doing (`main`) so it can be tested.
+//
+//   loom-pi [DIR] [options] [-- pi options...]     run pi with loom-distro layered on top of your setup
+//   loom-pi headless TASK|@FILE [options]           run one task unattended (result-line contract, continues if silent)
+//   loom-pi init [--git]                            write loom-distro.json for this workspace
+//   loom-pi doctor                                  read-only checks of everything the distro needs
+//   loom-pi trace|stats [args]                      query the trace store
+
+import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+export const HELP = `loom-pi: pi with the loom-distro tools (loom_try, compaction, trace, jobs, edit tools)
+
+usage:
+  loom-pi [DIR] [options] [-- <pi options>]
+  loom-pi headless TASK|@FILE run one task unattended in a fresh session: orientation from the ledger, a
+                              LOOM_RESULT line required, continued if it goes silent, hard deadline from --budget
+  loom-pi init [--git]        write loom-distro.json here (and with --git, git init + exclude .loom-distro)
+  loom-pi doctor              check pi, python, git, workspace, SDK, GPU state, config (read-only)
+  loom-pi trace <args>        tools/trace.py on this workspace's trace store (summary, tools, rereads, ...)
+  loom-pi stats [SESSION]     session-stats on a pi session file (default: the latest for this directory)
+  loom-pi leads [add [--update] FILE | link LEAD-ID TRIAL... | reject LEAD-ID --reason TEXT | credits]
+                              list leads and their status; add cards from a JSON array or JSONL file (prose
+                              ideas with credits; code is refused); print CREDITS.md
+  loom-pi tell [--now | --after | --rule] TEXT
+                              message the running agent without touching its pane: delivered when its run ends
+                              (default), at the next turn boundary (--now), after the current queue item (--after);
+                              --rule adds a standing rule it keeps after every compaction
+  loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]
+                              the work queue the agent follows, in order (no arguments: list it)
+  loom-pi events [--wait] [--from N] [--type T]... [--timeout MIN] [--json]
+                              what happened (questions, stalls, kept changes, ...); --wait sleeps until the next one
+  loom-pi status [--watch [SECONDS]]
+                              what the run is doing now and how close it is: queue item, trial and stage, progress
+                              vs baseline and targets, queue estimate, recent events
+  loom-pi targets name=value,...
+                              set progress targets for a running workspace (e.g. dec_tps=56,pf8k_tps=2200)
+  loom-pi pause [--now] [--reason TEXT]
+                              pause the run: the agent checkpoints and writes a handoff, the session compacts, and
+                              nothing new starts (trials, continues, inbox); a running trial finishes (--now stops
+                              it and requeues it); the budget clock stops
+  loom-pi resume [--skip-checks] [--force]
+                              check what changed while paused, re-measure the champion after a long pause or a
+                              change, and continue the agent from its handoff (starting pi again if it was closed)
+  loom-pi rank                forecast every open lead and untried idea now (the ranker companion) and print the
+                              opportunity map and the ranking
+  loom-pi reload [--now]      reload the harness in the running session (new code or config) when the prompt cache
+                              is cold anyway (idle past its TTL, after a compaction; at most 60 min), batching
+                              requests; --now: at the end of the current run. It then continues where it was
+  loom-pi orchestrate [--once]
+                              start the event-driven orchestrator as a job (orchestrator.enabled): a claude -p
+                              wake-up per batch of events it watches, logged to .loom-distro/orchestrator.log;
+                              --once: one wake-up now, here
+  loom-pi decide TEXT         record a decision for the orchestrator (it wakes on it)
+  loom-pi research [--once] [--question TEXT]
+                              research rounds (lib/researchround.ts): --question records a question for the next round;
+                              --once runs one round now; otherwise starts the scheduled loop (job supervise-research)
+  loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority P] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait S]
+              | unlock GPU ID | run GPU [lock options] -- CMD...
+                              one lock per GPU (lib/gpulock.ts): waiters by priority (trial, quality, replay, other)
+                              then first come; lock follows --pid (default: the calling shell); run holds it for CMD
+  loom-pi lint PKG [--vs PKG | --all]
+                              the static lint of a built package (lib/lint.ts): concurrent write/read hazards and
+                              approximate math; findings new vs --vs (default: the champion's package), or --all;
+                              exits 1 when there are new findings
+  loom-pi approve|decline TRIAL [--by NAME]
+                              the user's decision on a correctness fix that asked for a perf exemption and was
+                              slower than its champion: approve keeps it (tagged perf-exempt), decline rejects it
+  loom-pi unregister TRIAL      take a demoted trial's cleanChoices rules back out of the knowledge base's model node
+  loom-pi numeric [LABEL]       run the strict quality gate on a dev release (default the last), report only (quality.numericGate); --status shows it
+  loom-pi release dev|main [--approved]
+                              run commands.release.<dev|main> for a champion that passed loom_finish (main only
+                              with --approved, typed by the user)
+  loom-pi scout [--max N] [--query TERM]...
+                              search GitHub for work on this device and the champion's hot kernels, check what
+                              it finds, and add leads (scout.model in loom-distro.json reads; safe while a run goes)
+
+options:
+  --agent remote|local        where the agent model runs (local shares GPU memory with the model under test)
+  --companion NAME=KIND:MODEL[:EFFORT]
+                              define or change a companion for this run (repeatable), e.g.
+                              --companion designer=claude:opus:max --companion scout=pi:gw/deepseek:high
+  --budget 3h | 90m           start the optimization budget clock
+  --targets k=v,k=v           progress targets, e.g. dec_tps=56,pf8k_tps=2000
+  --isolated                  use a separate pi config dir (~/.loom-distro/agent) instead of ~/.pi
+  --copy-models               with --isolated: copy models.json from ~/.pi/agent on first use
+  --dry-run                   print what would run and exit
+  --help
+
+Everything after -- goes to pi unchanged, e.g.  loom-pi -- --model gpt-6.1-sol --thinking xhigh
+`;
+
+/** Parse launcher arguments. Anything after `--` belongs to pi. */
+export function parseArgs(argv) {
+  const out = { cmd: "run", dir: undefined, companions: {}, agent: undefined, budget: undefined, targets: undefined, excludeTools: undefined, noAgentsAddendum: false, isolated: false, copyModels: false, dryRun: false, git: false, help: false, rest: [], piArgs: [] };
+  const args = [...argv];
+  const dd = args.indexOf("--");
+  if (dd >= 0) {
+    out.piArgs = args.slice(dd + 1);
+    args.length = dd;
+  }
+  const first = args[0];
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research"].includes(first)) {
+    out.cmd = first;
+    args.shift();
+  }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const val = () => {
+      const v = args[++i];
+      if (v === undefined) throw new Error(`${a} needs a value`);
+      return v;
+    };
+    if (a === "--agent") out.agent = val();
+    else if (a === "--companion") Object.assign(out.companions, parseCompanion(val()));
+    else if (a === "--budget") out.budget = val();
+    else if (a === "--targets") out.targets = val();
+    else if (a === "--exclude-tools") out.excludeTools = val();
+    else if (a === "--no-agents-addendum") out.noAgentsAddendum = true;
+    else if (a === "--isolated") out.isolated = true;
+    else if (a === "--copy-models") out.copyModels = true;
+    else if (a === "--dry-run") out.dryRun = true;
+    else if (a === "--git") out.git = true;
+    else if (a === "--help" || a === "-h") out.help = true;
+    else if (a.startsWith("--") && out.cmd === "run") throw new Error(`unknown option ${a} (pass pi options after --)`);
+    else if (out.cmd === "run" && !out.dir) out.dir = a;
+    else out.rest.push(a);
+  }
+  if (out.agent && !["remote", "local"].includes(out.agent)) throw new Error("--agent must be remote or local");
+  return out;
+}
+
+/** `designer=claude:opus:xhigh` or `scout=pi:gw/deepseek:high` -> {designer: {kind, model, effort}}. */
+export function parseCompanion(text) {
+  const m = /^([\w-]{1,32})=(claude|pi):([^:]+)(?::(\w+))?$/.exec(text);
+  if (!m) throw new Error(`--companion must look like name=claude:opus:xhigh or name=pi:provider/model:high, got ${JSON.stringify(text)}`);
+  const [, name, kind, model, effort] = m;
+  return { [name]: { kind, model, ...(effort ? { effort } : {}) } };
+}
+
+export function parseBudget(text) {
+  const m = /^(\d+(?:\.\d+)?)\s*(h|m)?$/.exec((text ?? "").trim());
+  if (!m) throw new Error(`budget must look like 3h or 90m, got ${JSON.stringify(text)}`);
+  return Number(m[1]) * (m[2] === "h" ? 60 : 1);
+}
+
+export function parseTargets(text) {
+  const out = {};
+  for (const kv of (text ?? "").split(",").filter(Boolean)) {
+    const [k, v] = kv.split("=");
+    if (!k || !Number.isFinite(Number(v))) throw new Error(`bad target ${JSON.stringify(kv)}; use name=number`);
+    out[k.trim()] = Number(v);
+  }
+  return out;
+}
+
+/** The nearest directory at or above `start` containing loom-distro.json, else `start`. */
+export function findWorkspace(start, exists = fs.existsSync) {
+  for (let d = path.resolve(start); ; d = path.dirname(d)) {
+    if (exists(path.join(d, "loom-distro.json"))) return d;
+    if (path.dirname(d) === d) return path.resolve(start);
+  }
+}
+
+export function resolvePi(env, exists = fs.existsSync, home = os.homedir()) {
+  if (env.LOOM_PI_BIN) return env.LOOM_PI_BIN;
+  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    const p = path.join(dir, "pi");
+    if (dir && exists(p)) return p;
+  }
+  const fallback = path.join(home, ".pi", "agent", "bin", "pi");
+  return exists(fallback) ? fallback : undefined;
+}
+
+/**
+ * Decide exactly what to run. Layered mode (default) uses the user's normal pi config and adds the distro with
+ * per-process flags, so ~/.pi is never touched. Isolated mode uses its own config directory.
+ */
+/** The workspace's configured venv (loom-distro.json "venv", ~ expanded), if it exists. */
+function configuredVenv(workspace, exists, read, home) {
+  const f = path.join(workspace, "loom-distro.json");
+  if (!exists(f)) return undefined;
+  let v;
+  try {
+    v = JSON.parse(read(f)).venv;
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== "string" || !v) return undefined;
+  const abs = v.startsWith("~/") ? path.join(home, v.slice(2)) : path.resolve(workspace, v);
+  return exists(abs) ? abs : undefined;
+}
+
+export function plan(opts, env, cwd, { exists = fs.existsSync, home = os.homedir(), read = (f) => fs.readFileSync(f, "utf-8") } = {}) {
+  const notes = [];
+  const workspace = findWorkspace(opts.dir ? path.resolve(cwd, opts.dir) : cwd, exists);
+  const pi = resolvePi(env, exists, home);
+  if (!pi) throw new Error("pi was not found on PATH (set LOOM_PI_BIN, or install pi)");
+  let appendAgentsLoom = !opts.noAgentsAddendum;
+  const cfgPath = path.join(workspace, "loom-distro.json");
+  if (appendAgentsLoom && exists(cfgPath)) {
+    try {
+      const rawCfg = JSON.parse(read(cfgPath));
+      if (rawCfg?.prompt?.appendAgentsLoom === false) appendAgentsLoom = false;
+    } catch {
+      // keep default true
+    }
+  }
+  const args = ["-e", ROOT, ...(appendAgentsLoom ? ["--append-system-prompt", path.join(ROOT, "config", "AGENTS.loom.md")] : [])];
+  const skills = path.join(ROOT, "skills");
+  if (exists(skills)) args.push("--skill", skills);
+  const runEnv = { LOOM_DISTRO_ROOT: ROOT };
+  if (opts.excludeTools) runEnv.LOOM_EXCLUDE_TOOLS = opts.excludeTools;
+  if (opts.agent) runEnv.LOOM_DISTRO_AGENT = opts.agent;
+  if (Object.keys(opts.companions ?? {}).length) runEnv.LOOM_DISTRO_COMPANIONS = JSON.stringify(opts.companions);
+  if (opts.isolated) {
+    const dir = path.join(home, ".loom-distro", "agent");
+    runEnv.PI_CODING_AGENT_DIR = dir;
+    notes.push(`isolated pi config: ${dir}`);
+  }
+  // The agent's own builds, microbenchmarks and profiles use the SDK its trials use: the configured venv first.
+  const venv = configuredVenv(workspace, exists, read, home);
+  if (venv) {
+    runEnv.LOOM_VENV = venv;
+    runEnv.PATH = env.PATH ? `${venv}/bin${path.delimiter}${env.PATH}` : `${venv}/bin`;
+  }
+  if (!exists(path.join(workspace, "loom-distro.json"))) notes.push(`no loom-distro.json in ${workspace}; defaults apply (run \`loom-pi init\` to write one)`);
+  const state = {};
+  if (opts.budget) state.budgetMin = parseBudget(opts.budget);
+  if (opts.targets) state.targets = parseTargets(opts.targets);
+  return { cmd: pi, args: [...args, ...opts.piArgs], env: runEnv, cwd: workspace, state, notes, isolatedDir: runEnv.PI_CODING_AGENT_DIR };
+}
+
+/** The settings a distro-owned pi config directory starts with. Existing keys are kept. */
+export function isolatedSettings(existing = {}) {
+  return {
+    compaction: { keepRecentTokens: 30000, ...(existing.compaction ?? {}) },
+    httpIdleTimeoutMs: 3_600_000,
+    ...existing,
+  };
+}
+
+/** Defaults detected for a new loom-distro.json. Nothing here touches git or the GPU. */
+export function detectConfig(workspace, { exists = fs.existsSync, home = os.homedir() } = {}) {
+  const cfg = { workspace: "." };
+  // Git snapshots must cover only the code; a workspace also holds gigabytes of models and packages.
+  cfg.source = exists(path.join(workspace, "kit")) ? ["kit"] : ["."];
+  for (let d = workspace; ; d = path.dirname(d)) {
+    if (exists(path.join(d, ".agents", "skills"))) {
+      cfg.skillsDir = path.relative(workspace, path.join(d, ".agents", "skills")) || ".agents/skills";
+      break;
+    }
+    if (path.dirname(d) === d) break;
+  }
+  if (exists(path.join(home, "loom", ".venv"))) cfg.venv = "~/loom/.venv";
+  if (exists(path.join(home, "loom", ".tools", "bin", "python"))) cfg.python = "~/loom/.tools/bin/python";
+  cfg.agent = { location: "remote" };
+  cfg.commands = {};
+  cfg.budgets = { vgpr: 216, ldsBytes: 65536 };
+  return cfg;
+}
+
+/* ---------------------------------------------------------------------------------------------- */
+
+async function doLeads(opts, cwd) {
+  const { loadConfig } = await import("../lib/config.ts");
+  const leads = await import("../lib/leads.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const [sub, file] = opts.rest;
+  if (sub === "add") {
+    const update = opts.rest.includes("--update");
+    const f = opts.rest.filter((x) => x !== "--update")[1];
+    if (!f) throw new Error("usage: loom-pi leads add [--update] FILE");
+    const raw = fs.readFileSync(f, "utf-8").trim();
+    const cards = raw.startsWith("[") ? JSON.parse(raw) : raw.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+    const r = leads.addLeads(cfg.stateDir, cards, undefined, update);
+    console.log(`added ${r.added.length}${r.added.length ? `: ${r.added.join(", ")}` : ""}`);
+    for (const x of r.refused) console.log(`refused ${x}`);
+    process.exitCode = r.refused.length ? 1 : 0;
+    return;
+  }
+  if (sub === "link") {
+    const [, id, ...labels] = opts.rest;
+    if (!id || !labels.length) throw new Error("usage: loom-pi leads link LEAD-ID TRIAL...");
+    const { Ledger } = await import("../lib/ledger.ts");
+    const rows = new Ledger(cfg.ledgerPath).query({ kind: "variant" });
+    const trials = labels.map((l) => {
+      const r = rows.filter((x) => x.label === l).at(-1);
+      if (!r) throw new Error(`no trial ${l} in the ledger`);
+      return { label: l, kept: r.verdict === "better" || !!r.verdict?.startsWith("fix"), verdict: r.verdict };
+    });
+    return void console.log(leads.linkTrials(cfg.stateDir, id, trials));
+  }
+  if (sub === "reject") {
+    const id = opts.rest[1];
+    const at = opts.rest.indexOf("--reason");
+    const reason = at > 0 ? opts.rest.slice(at + 1).join(" ") : "";
+    if (!id || !reason) throw new Error('usage: loom-pi leads reject LEAD-ID --reason "why"');
+    return void console.log(leads.rejectLead(cfg.stateDir, id, reason));
+  }
+  if (sub === "credits") return void console.log(leads.creditsMarkdown(cfg.stateDir) || "no lead has been tried yet");
+  const all = [...leads.leadStates(cfg.stateDir).values()];
+  if (!all.length) return void console.log("no leads");
+  for (const s of all) console.log(`${s.status.padEnd(9)} ${s.lead.id}  ${s.lead.title}${s.trials.length ? `  [${s.trials.join(", ")}]` : ""}${s.reason ? `  (${s.reason})` : ""}`);
+}
+
+async function doScout(opts, cwd) {
+  const { loadConfig } = await import("../lib/config.ts");
+  const { defaultRunner } = await import("../lib/exec.ts");
+  const { Ledger } = await import("../lib/ledger.ts");
+  const { readState } = await import("../lib/state.ts");
+  const { scout } = await import("../lib/scout.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const queries = [];
+  let maxSources;
+  let planFirst = false;
+  for (let i = 0; i < opts.rest.length; i++) {
+    if (opts.rest[i] === "--query") queries.push(opts.rest[++i]);
+    else if (opts.rest[i] === "--max") maxSources = Number(opts.rest[++i]);
+    else if (opts.rest[i] === "--plan") planFirst = true;
+    else throw new Error(`usage: loom-pi scout [--plan] [--max N] [--query TERM]...`);
+  }
+  // --plan: the research planner reads the run and writes the brief this run executes (lib/research.ts). If it
+  // fails, the scouts plan from the profile as before, and say so.
+  let brief;
+  if (planFirst && cfg.research.enabled) {
+    const { resolveCompanions, prepare, execute } = await import("../lib/companion.ts");
+    const { parseBrief, researchQuestion, storeBrief } = await import("../lib/research.ts");
+    const c = resolveCompanions(cfg)[cfg.research.companion];
+    const ledger = new Ledger(cfg.ledgerPath);
+    try {
+      console.log(`asking ${c.name} (${c.model} ${c.effort ?? ""}) for the research brief...`);
+      const prep = await prepare(defaultRunner, cfg, ledger, c, { name: c.name, question: researchQuestion(cfg, ledger) });
+      const r = await execute(defaultRunner, cfg, prep);
+      const p = parseBrief(r.answer, cfg);
+      if (p.refused.length) console.log(`  refused: ${p.refused.join("; ")}`);
+      if (p.brief) {
+        brief = p.brief;
+        storeBrief(cfg, brief);
+        console.log(`brief ${brief.id} (${r.seconds.toFixed(0)} s):`);
+        for (const s of brief.searches) console.log(`  ${s.id} [${s.lever}] ${s.question}\n     why: ${s.why}\n     terms: ${s.terms.join(", ")}${s.repos.length ? `; repos: ${s.repos.join(", ")}` : ""}${s.paths.length ? `; files: ${s.paths.join(", ")}` : ""}`);
+        if (brief.avoid.length) console.log(`  avoid: ${brief.avoid.join("; ")}`);
+      } else console.log("the planner gave no usable brief: planning from the profile instead");
+    } catch (e) {
+      console.log(`the planner failed (${e.message}): planning from the profile instead`);
+    }
+  }
+  // The hot spots: the champion's latest profile, else the latest profile at all.
+  const champ = readState(cfg.stateDir).champion?.label;
+  const rows = new Ledger(cfg.ledgerPath).query({ kind: "variant" });
+  const top = (rows.filter((r) => r.label === champ && r.profileTop).at(-1) ?? rows.filter((r) => r.profileTop).at(-1))?.profileTop ?? [];
+  // Research the largest non-kernel opportunities too (draft acceptance, overhead, prefill gaps).
+  const { opportunityMap } = await import("../lib/opportunity.ts");
+  const levers = opportunityMap(cfg, new Ledger(cfg.ledgerPath)).filter((o) => o.lever !== "kernel" && o.boundPct >= 3).slice(0, 4);
+  const r = await scout({ cfg, run: defaultRunner, log: (l) => console.log(l) }, top, { queries, maxSources, levers, brief });
+  console.log(`${r.sources} sources, ${r.added.length} leads added, ${r.dropped.length} dropped${r.errors.length ? `, ${r.errors.length} errors:` : ""}`);
+  for (const e of r.errors) console.log(`  ${e}`);
+  process.exitCode = r.errors.length && !r.added.length ? 1 : 0;
+}
+
+/** Pull `--flag VALUE` and bare `--flag` options out of the rest arguments. */
+function options(rest, valued, bare) {
+  const out = { _: [] };
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (valued.includes(a)) {
+      if (rest[i + 1] === undefined) throw new Error(`${a} needs a value`);
+      (out[a] ??= []).push(rest[++i]);
+    } else if (bare.includes(a)) out[a] = true;
+    else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
+    else out._.push(a);
+  }
+  return out;
+}
+
+async function doTell(opts, cwd) {
+  const { loadConfig } = await import("../lib/config.ts");
+  const inbox = await import("../lib/inbox.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const o = options(opts.rest, [], ["--now", "--after", "--rule"]);
+  const msg = o._.join(" ").trim();
+  if (!msg) throw new Error("usage: loom-pi tell [--now | --after | --rule] TEXT");
+  if (o["--rule"]) {
+    inbox.addRule(cfg.stateDir, msg);
+    inbox.post(cfg.stateDir, `New standing rule (it stays in force, and is kept in every compaction summary): ${msg}`, { when: "now" });
+    return void console.log("rule added; the agent gets it at its next turn boundary");
+  }
+  const when = o["--now"] ? "now" : o["--after"] ? "after" : "next";
+  inbox.post(cfg.stateDir, msg, { when });
+  console.log({ now: "queued for the next turn boundary", next: "queued for when the current run ends", after: "queued for when the current queue item is finished" }[when]);
+}
+
+async function doQueue(opts, cwd) {
+  const { loadConfig } = await import("../lib/config.ts");
+  const q = await import("../lib/workqueue.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const o = options(opts.rest, ["--detail", "--at", "--goal", "--metric", "--target", "--constraints", "--bound"], []);
+  const [sub, ...args] = o._;
+  if (sub === "add") {
+    const goal = Object.fromEntries(["goal", "metric", "target", "constraints", "bound"].flatMap((k) => (o[`--${k}`] ? [[k, o[`--${k}`][0]]] : [])));
+    const it = q.addItem(cfg.stateDir, args.join(" "), { detail: o["--detail"]?.[0], at: o["--at"] ? Number(o["--at"][0]) - 1 : undefined, refuseRecipes: cfg.queue.refuseRecipes, ...goal });
+    console.log(`added ${it.id}`);
+  } else if (sub === "move") q.moveItem(cfg.stateDir, args[0], Number(args[1]) - 1);
+  else if (sub === "drop") q.dropItem(cfg.stateDir, args[0]);
+  else if (sub === "reopen") q.reopenItem(cfg.stateDir, args[0]);
+  else if (sub) throw new Error("usage: loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]");
+  const list = q.formatQueue(q.items(cfg.stateDir), { detail: true });
+  console.log(list.length ? list.join("\n") : "the queue is empty");
+}
+
+async function doEvents(opts, cwd) {
+  const { loadConfig } = await import("../lib/config.ts");
+  const ev = await import("../lib/events.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const o = options(opts.rest, ["--from", "--type", "--timeout"], ["--wait", "--json"]);
+  const types = o["--type"] ?? [];
+  const show = (list) => {
+    for (const e of list) console.log(o["--json"] ? JSON.stringify(e) : ev.formatEvent(e));
+  };
+  if (o["--wait"]) {
+    // From the given index, else from now: a watcher passes back the index after the last event it handled.
+    const from = o["--from"] ? Number(o["--from"][0]) : ev.eventCursor(cfg.stateDir);
+    const got = await ev.waitEvents(cfg.stateDir, from, { types, timeoutMs: Number(o["--timeout"]?.[0] ?? 60) * 60_000 });
+    show(got);
+    if (!got.length) console.log(`no event within ${o["--timeout"]?.[0] ?? 60} min (next index ${from})`);
+    process.exitCode = got.length ? 0 : 2;
+    return;
+  }
+  const all = ev.readEvents(cfg.stateDir, Number(o["--from"]?.[0] ?? 0)).filter((e) => !types.length || types.includes(e.type));
+  show(o["--from"] ? all : all.slice(-20));
+}
+
+async function doRelease(opts, cwd) {
+  const { loadConfig, fillTemplate } = await import("../lib/config.ts");
+  const { release } = await import("../lib/release.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const o = options(opts.rest, ["--label", "--pkg"], ["--approved"]);
+  const r = await release(cfg, o._[0], { approved: !!o["--approved"], ...(o["--label"] ? { label: o["--label"].at(-1), pkg: o["--pkg"]?.at(-1) } : {}) });
+  console.log(r.text);
+  process.exitCode = r.ok ? 0 : 1;
+}
+
+async function loadLib() {
+  const cfgMod = await import("../lib/config.ts");
+  const stateMod = await import("../lib/state.ts");
+  return { ...cfgMod, ...stateMod };
+}
+
+/** How this session was started, so `loom-pi resume` can start it again (model and lasting flags only). */
+function recordLaunch(lib, workspace, argv, opts) {
+  const pick = (flag) => {
+    const i = opts.piArgs.indexOf(flag);
+    return i >= 0 ? opts.piArgs[i + 1] : undefined;
+  };
+  // Not --budget or --targets: a relaunch must not restart the budget clock.
+  const keep = [];
+  const pre = argv.indexOf("--") >= 0 ? argv.slice(0, argv.indexOf("--")) : argv;
+  for (let i = 0; i < pre.length; i++) {
+    if (["--agent", "--companion"].includes(pre[i])) keep.push(pre[i], pre[++i]);
+    else if (["--isolated", "--copy-models"].includes(pre[i])) keep.push(pre[i]);
+  }
+  const cfg = lib.loadConfig(workspace);
+  lib.updateState(cfg.stateDir, (s) => {
+    s.launch = { dir: workspace, launcherArgs: keep, model: pick("--model"), thinking: pick("--thinking") };
+  });
+}
+
+async function doPauseResume(opts, cwd) {
+  const { loadConfig } = await import("../lib/config.ts");
+  const { defaultRunner } = await import("../lib/exec.ts");
+  const { Git } = await import("../lib/git.ts");
+  const { JobStore } = await import("../lib/jobs.ts");
+  const { systemProbe } = await import("../lib/gpu.ts");
+  const { readState } = await import("../lib/state.ts");
+  const pause = await import("../lib/pause.ts");
+  const cfg = loadConfig(findWorkspace(cwd));
+  const git = new Git(defaultRunner, cfg.workspace, cfg.source);
+  const store = new JobStore(path.join(cfg.stateDir, "jobs"));
+  const o = options(opts.rest, ["--reason"], ["--now", "--force", "--skip-checks"]);
+  if (opts.cmd === "pause") return void console.log(await pause.pauseRun(cfg, { run: defaultRunner, git, store }, { now: !!o["--now"], reason: o["--reason"]?.[0] ?? (o._.join(" ") || undefined) }));
+  const startRunner = () => pause.startRunners(cfg, store);
+  const r = await pause.resumeRun(cfg, { run: defaultRunner, git, store, probe: systemProbe(cfg, defaultRunner), startRunner }, { force: !!o["--force"], skipChecks: !!o["--skip-checks"] });
+  console.log(r.text);
+  if (!r.resumed) return void (process.exitCode = 1);
+  if (!r.relaunch) return;
+  const l = readState(cfg.stateDir).launch;
+  if (!l) return void console.log("No recorded launch: start the session yourself (loom-pi <workspace> -- --continue ...).");
+  const args = [path.join(ROOT, "scripts", "launch.mjs"), l.dir, ...l.launcherArgs, "--", ...(l.model ? ["--model", l.model] : []), ...(l.thinking ? ["--thinking", l.thinking] : []), "--continue"];
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", ...args], { cwd: l.dir, stdio: "inherit" });
+  child.on("exit", (code) => process.exit(code ?? 0));
+}
+
+function applyState(lib, workspace, state) {
+  if (!state.budgetMin && !state.targets) return;
+  const cfg = lib.loadConfig(workspace);
+  lib.updateState(cfg.stateDir, (s) => {
+    if (state.budgetMin) s.budget = { startedAt: new Date().toISOString(), totalMin: state.budgetMin };
+    if (state.targets) s.targets = state.targets;
+  });
+}
+
+async function doInitFrom(opts, cwd) {
+  // loom-pi init [DIR] --from TEMPLATE_WS --package PKG: a second workspace's starter config (lib/initws.ts).
+  const r = opts.rest;
+  const arg = (f) => (r.includes(f) ? r[r.indexOf(f) + 1] : undefined);
+  const from = path.resolve(cwd, arg("--from"));
+  const pkgDir = arg("--package") ? path.resolve(cwd, arg("--package")) : undefined;
+  const ws = path.resolve(cwd, r.find((x, k) => !x.startsWith("--") && !["--from", "--package"].includes(r[k - 1])) ?? ".");
+  const { starterConfig } = await import("../lib/initws.ts");
+  const { loadConfig } = await import("../lib/config.ts");
+  const raw = JSON.parse(fs.readFileSync(path.join(from, "loom-distro.json"), "utf-8"));
+  const read = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf-8")) : undefined);
+  const pkg = pkgDir ? { dir: pkgDir, llmConfig: read(path.join(pkgDir, "llm_config.json")) ?? {}, info: read(path.join(pkgDir, "info.json")) } : undefined;
+  const { config, todo } = starterConfig({ workspace: ws, from: { workspace: from, raw, stateDir: loadConfig(from).locks.root }, pkg });
+  const file = path.join(ws, fs.existsSync(path.join(ws, "loom-distro.json")) ? "loom-distro.starter.json" : "loom-distro.json");
+  fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+  console.log(`wrote ${file} (model ${config.model}; locks shared with ${path.basename(from)}; autoRelease off)\nTo fill in before the first trial:\n${todo.map((t) => `  - ${t}`).join("\n")}`);
+  await writePiSettings(ws);
+}
+
+async function writePiSettings(ws) {
+  // .pi/settings.json: the global pi-cached-compaction off in this project (its summary would replace the harness's
+  // handoff) and the mail extension; an existing file is merged, not replaced.
+  const { piProjectSettings } = await import("../lib/initws.ts");
+  const read = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf-8")) : undefined);
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
+  const file = path.join(ws, ".pi", "settings.json");
+  const next = piProjectSettings(read(path.join(agentDir, "settings.json")), read(file), ROOT);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+  console.log(`wrote ${file} (pi-cached-compaction off in this project; mail extension)`);
+}
+
+async function doInit(opts, cwd) {
+  if (opts.rest.includes("--from")) return doInitFrom(opts, cwd);
+  const file = path.join(cwd, "loom-distro.json");
+  if (fs.existsSync(file)) {
+    console.log(`${file} already exists; not changing it`);
+  } else {
+    fs.writeFileSync(file, JSON.stringify(detectConfig(cwd), null, 2) + "\n");
+    console.log(`wrote ${file}\nFill in "commands" (build, perf, gate, unit, compile, finish): see config/loom-distro.example.json`);
+  }
+  await writePiSettings(cwd);
+  if (opts.git) {
+    const r = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd });
+    if (r.status !== 0) spawnSync("git", ["init", "-q"], { cwd, stdio: "inherit" });
+    const gitDir = spawnSync("git", ["rev-parse", "--git-dir"], { cwd, encoding: "utf-8" }).stdout.trim();
+    const exclude = path.resolve(cwd, gitDir, "info", "exclude");
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf-8") : "";
+    const want = [".loom-distro/", "__pycache__/", "*.pyc"].filter((p) => !cur.split("\n").includes(p));
+    if (want.length) fs.appendFileSync(exclude, `${cur && !cur.endsWith("\n") ? "\n" : ""}${want.join("\n")}\n`);
+    console.log("git ready: .loom-distro/ is excluded locally (nothing committed)");
+  }
+}
+
+async function doHeadless(opts, cwd) {
+  const lib = await loadLib();
+  const { buildTaskPrompt, runTask } = await import("../lib/driver.ts");
+  const { buildSummary } = await import("../lib/compaction.ts");
+  const { Ledger } = await import("../lib/ledger.ts");
+  const taskArg = opts.rest.join(" ").trim();
+  if (!taskArg) throw new Error("headless needs a task: loom-pi headless \"optimize decode\" or @task.md");
+  const task = taskArg.startsWith("@") ? fs.readFileSync(path.resolve(cwd, taskArg.slice(1)), "utf-8") : taskArg;
+  const p = plan({ ...opts, piArgs: opts.piArgs }, process.env, cwd);
+  const cfg = lib.loadConfig(p.cwd);
+  applyState(lib, p.cwd, p.state);
+  const state = lib.readState(cfg.stateDir);
+  const ledger = new Ledger(cfg.ledgerPath);
+  const orientation = buildSummary({
+    userMessages: [],
+    ledger,
+    champion: state.champion ? { label: state.champion.label, metrics: state.champion.metrics } : undefined,
+    targets: state.targets,
+    budget: state.budget ? { leftMin: lib.budgetLeftMin(state), totalMin: state.budget.totalMin } : undefined,
+    includeHandoff: true,
+    maxChars: 12000,
+  });
+  const totalMin = state.budget?.totalMin;
+  const sessionDir = path.join(cfg.stateDir, "sessions");
+  fs.mkdirSync(sessionDir, { recursive: true });
+  const r = await runTask({
+    cmd: p.cmd,
+    cwd: p.cwd,
+    env: { ...p.env, LOOM_DISTRO_HEADLESS: "1", PI_OFFLINE: process.env.PI_OFFLINE },
+    baseArgs: ["--mode", "json", "--session-dir", sessionDir, ...p.args],
+    prompt: buildTaskPrompt(task, orientation),
+    deadlineMs: totalMin ? (totalMin * 1.5 + 60) * 60000 : undefined,
+    log: (m) => console.error(`loom-pi: ${m}`),
+    onEvent: (e) => {
+      if (e.type === "tool_execution_start") console.error(`  ${e.toolName}: ${String(e.args?.command ?? e.args?.path ?? e.args?.lever ?? "").split("\n")[0].slice(0, 110)}`);
+    },
+  });
+  ledger.append({ kind: "task", label: "headless", verdict: r.status, text: String(r.result?.summary ?? "").slice(0, 400), metrics: { sessions: r.sessions, tool_calls: r.toolCalls, output_tokens: r.outputTokens, seconds: Math.round(r.seconds) } });
+  console.log(JSON.stringify(r));
+  process.exitCode = r.status === "ok" ? 0 : r.status === "failed" || r.status === "stopped" ? 1 : 3;
+}
+
+async function doDoctor(cwd) {
+  const { loadConfig } = await loadLib();
+  const { runDoctor, formatDoctor } = await import("../lib/doctor.ts");
+  const workspace = findWorkspace(cwd);
+  const checks = await runDoctor(loadConfig(workspace), { pi: resolvePi(process.env), root: ROOT });
+  console.log(formatDoctor(checks));
+  process.exitCode = checks.some((c) => c.level === "fail") ? 1 : 0;
+}
+
+function latestSession(cwd) {
+  const dir = path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent"), "sessions", `--${cwd.replace(/^\//, "").replace(/\//g, "-")}--`);
+  try {
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(dir, f));
+    return files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+export async function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) return void console.log(HELP);
+  const cwd = process.cwd();
+  if (opts.cmd === "init") return doInit(opts, cwd);
+  if (opts.cmd === "headless") return doHeadless(opts, cwd);
+  if (opts.cmd === "doctor") return doDoctor(cwd);
+  if (opts.cmd === "leads") return doLeads(opts, cwd);
+  if (opts.cmd === "scout") return doScout(opts, cwd);
+  if (opts.cmd === "tell") return doTell(opts, cwd);
+  if (opts.cmd === "queue") return doQueue(opts, cwd);
+  if (opts.cmd === "events") return doEvents(opts, cwd);
+  if (opts.cmd === "release") return doRelease(opts, cwd);
+  if (opts.cmd === "pause" || opts.cmd === "resume") return doPauseResume(opts, cwd);
+  if (opts.cmd === "rank") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { defaultRunner } = await import("../lib/exec.ts");
+    const { Ledger } = await import("../lib/ledger.ts");
+    const { readState } = await import("../lib/state.ts");
+    const { resolveCompanions, prepare, execute } = await import("../lib/companion.ts");
+    const { rankCandidates, formatCandidates } = await import("../lib/creativity.ts");
+    const { opportunityMap, formatOpportunities } = await import("../lib/opportunity.ts");
+    const { calibration, rankerQuestion, storeForecasts } = await import("../lib/ranker.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const ledger = new Ledger(cfg.ledgerPath);
+    const champ = readState(cfg.stateDir).champion?.label;
+    const map = opportunityMap(cfg, ledger);
+    console.log(formatOpportunities(map, 10));
+    const cands = rankCandidates(cfg.stateDir, ledger, cfg, champ).slice(0, cfg.ranker.maxCandidates);
+    if (!cands.length) return void console.log("No open leads or untried ideas to rank.");
+    const c = resolveCompanions(cfg)[cfg.ranker.companion];
+    console.log(`\nasking ${c.name} (${c.model} ${c.effort ?? ""}) to forecast ${cands.length} candidates...`);
+    const prep = await prepare(defaultRunner, cfg, ledger, c, { name: c.name, question: rankerQuestion(cfg, ledger, map, cands, calibration(ledger, cfg.stateDir)) });
+    const r = await execute(defaultRunner, cfg, prep);
+    const st = storeForecasts(cfg.stateDir, r.answer, new Set(cands.map((x) => x.id)));
+    console.log(`forecast ${st.stored.length} of ${cands.length}${st.refused.length ? `; refused: ${st.refused.join("; ")}` : ""} (${r.seconds.toFixed(0)} s)\n`);
+    return void console.log(formatCandidates(rankCandidates(cfg.stateDir, ledger, cfg, champ), 12));
+  }
+  if (opts.cmd === "status") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { dashboard } = await import("../lib/dashboard.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const i = opts.rest.indexOf("--watch");
+    if (i < 0) return void console.log(dashboard(cfg));
+    const every = Number(opts.rest[i + 1] ?? 10) * 1000;
+    for (;;) {
+      process.stdout.write("\x1b[2J\x1b[H" + dashboard(cfg) + `\n\n(refreshing every ${every / 1000} s; Ctrl+C to stop)\n`);
+      await new Promise((r) => setTimeout(r, every));
+    }
+  }
+  if (opts.cmd === "targets") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { updateState } = await import("../lib/state.ts");
+    const t = parseTargets(opts.rest.join(","));
+    if (!Object.keys(t).length) throw new Error("usage: loom-pi targets name=value,...");
+    updateState(loadConfig(findWorkspace(cwd)).stateDir, (s) => {
+      s.targets = { ...(s.targets ?? {}), ...t };
+    });
+    return void console.log(`targets: ${Object.entries(t).map(([k, v]) => `${k}=${v}`).join(", ")}`);
+  }
+  if (opts.cmd === "research") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const R = await import("../lib/researchround.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const o = options(opts.rest, ["--question"], ["--once"]);
+    if (o["--question"]) {
+      // The question is every word after --question (unquoted words arrive as positional arguments).
+      R.askResearch(cfg, [...o["--question"], ...o._].join(" "), "user");
+      if (!o["--once"]) return void console.log(`question recorded for the next research round${cfg.researchRounds.enabled ? "" : " (research rounds are off: researchRounds.enabled)"}`);
+    }
+    if (!cfg.researchRounds.enabled) throw new Error("research rounds are off: set researchRounds.enabled in loom-distro.json");
+    if (o["--once"]) {
+      const { defaultRunner } = await import("../lib/exec.ts");
+      const r = await R.roundOnce({ cfg, run: defaultRunner, force: true });
+      return void console.log(`${r.why}${r.entries ? `: ${r.entries.length} entr${r.entries.length === 1 ? "y" : "ies"} added to ${cfg.researchRounds.knowledge}${r.entries.length ? ` (${r.entries.map((e) => e.title).join("; ")})` : ""}` : ""}${r.refused?.length ? `\nrefused: ${r.refused.join("\n  ")}` : ""}`);
+    }
+    const { JobStore } = await import("../lib/jobs.ts");
+    const store = new JobStore(path.join(cfg.stateDir, "jobs"));
+    if (store.status("supervise-research")?.state === "running") return void console.log("research rounds are already scheduled");
+    const m = store.start({ name: "supervise-research", cmd: `node --disable-warning=ExperimentalWarning "${path.join(ROOT, "scripts", "research-rounds.mjs")}" "${cfg.workspace}"`, cwd: cfg.workspace });
+    return void console.log(`research rounds scheduled (pid ${m.pid}; every ${cfg.researchRounds.everyH} h, or for a question); log: ${path.join(cfg.stateDir, "research-rounds.log")}`);
+  }
+  if (opts.cmd === "devlab") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { canDispatchDevlab, summarizeQueueWait } = await import("../lib/devlab.ts");
+    const { loadDevlabRuns, loadWaitStats } = await import("../lib/devlabstore.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const [sub] = opts.rest;
+    const runs = loadDevlabRuns(cfg.stateDir);
+    if (!sub || sub === "status") {
+      const cap = canDispatchDevlab(runs, 1, cfg.devlab.maxRunningJobs, cfg.devlab.maxQueuedJobs);
+      const samples = [...loadWaitStats(cfg.stateDir), ...runs.flatMap((r) => r.queueSamples ?? [])];
+      const stats = summarizeQueueWait(samples);
+      console.log(JSON.stringify({
+        enabled: cfg.devlab.enabled,
+        candidateRepo: cfg.devlab.candidateRepo,
+        runningJobs: cap.runningJobs,
+        maxRunningJobs: cfg.devlab.maxRunningJobs,
+        queuedJobs: cap.queuedJobs,
+        maxQueuedJobs: cfg.devlab.maxQueuedJobs,
+        queueStats: stats,
+        runs: runs.map((r) => ({ batchId: r.batchId, prNumber: r.prNumber, runId: r.runId, priority: r.priority, status: r.status, jobCount: r.jobCount })),
+      }, null, 2));
+      return;
+    }
+    throw new Error("usage: loom-pi devlab status");
+  }
+  if (opts.cmd === "gpu") {
+    const { assertGpuEnabled, loadConfig, gpuNames } = await import("../lib/config.ts");
+    const G = await import("../lib/gpulock.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const names = gpuNames(cfg);
+    const [sub, gpu, ...rest] = opts.rest;
+    const usage = `usage: loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority ${G.PRIORITIES.join("|")}] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait SECONDS] | unlock GPU ID | run GPU [lock options] -- CMD...`;
+    if (sub === "status") {
+      assertGpuEnabled(cfg, gpu);
+      return void console.log(G.formatGpuLocks(cfg.stateDir, gpu ? [gpu] : names).join("\n"));
+    }
+    if (!["lock", "unlock", "run"].includes(sub)) throw new Error(usage);
+    if (sub !== "unlock") assertGpuEnabled(cfg, gpu);
+    if (!names.includes(gpu)) throw new Error(`${gpu ? `unknown GPU ${gpu}` : "no GPU named"}: use one of ${names.join(", ")}\n${usage}`);
+    if (sub === "unlock") {
+      if (!rest[0]) throw new Error(usage);
+      return void console.log(G.release(cfg.stateDir, gpu, rest[0]) ? `released ${rest[0]} on ${gpu}` : `${rest[0]} holds nothing on ${gpu}`);
+    }
+    // parseArgs puts everything after -- in piArgs: here it is the command to run.
+    const o = options(rest, ["--purpose", "--priority", "--eta", "--who", "--pid", "--wait"], ["--timing"]);
+    const cmd = opts.piArgs ?? [];
+    if (sub === "run" && !cmd.length) throw new Error(usage);
+    const priority = o["--priority"]?.[0] ?? "other";
+    if (!G.PRIORITIES.includes(priority)) throw new Error(`--priority is one of ${G.PRIORITIES.join(", ")}`);
+    const purpose = o["--purpose"]?.[0] ?? (sub === "run" ? cmd.join(" ").slice(0, 120) : undefined);
+    if (!purpose) throw new Error(`--purpose is required\n${usage}`);
+    const req = { who: o["--who"]?.[0] ?? `${process.env.USER ?? "user"} cli`, purpose, priority, timing: !!o["--timing"], ...(o["--eta"] ? { etaMin: Number(o["--eta"][0]) } : {}),
+      // lock: the lock lives as long as the calling shell (or --pid); run: as long as this process.
+      pid: sub === "run" ? process.pid : Number(o["--pid"]?.[0] ?? process.ppid) };
+    const waitS = o["--wait"] ? Number(o["--wait"][0]) : sub === "run" ? undefined : 0;
+    const onWait = (why, pos) => console.error(`waiting for ${gpu}: ${why}${pos > 0 ? ` (position ${pos + 1})` : ""}`);
+    let held;
+    try {
+      held = await G.acquire(cfg.stateDir, gpu, req, { share: cfg.gpuLocks.share, maxWaitMin: cfg.gpuLocks.maxWaitMin, onWait, timeoutMs: waitS === undefined ? undefined : waitS * 1000, pollMs: 2000 });
+    } catch (e) {
+      console.error(e.message);
+      process.exitCode = 2;
+      return;
+    }
+    if (sub === "lock") return void console.log(held.id);
+    const { spawn } = await import("node:child_process");
+    const child = cmd.length === 1 ? spawn(cmd[0], { stdio: "inherit", shell: true }) : spawn(cmd[0], cmd.slice(1), { stdio: "inherit" });
+    const stop = (sig) => child.kill(sig);
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    const code = await new Promise((res) => {
+      child.on("exit", (c, sig) => res(c ?? (sig ? 128 : 1)));
+      child.on("error", (e) => (console.error(e.message), res(127)));
+    });
+    held.release();
+    process.exitCode = code;
+    return;
+  }
+  if (opts.cmd === "lint") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { lintPackage, newFindings } = await import("../lib/lint.ts");
+    const { readState } = await import("../lib/state.ts");
+    const o = options(opts.rest, ["--vs"], ["--all"]);
+    if (o._.length !== 1) throw new Error("usage: loom-pi lint PKG [--vs PKG | --all]");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const lo = { exactKernels: cfg.quality.exactKernels, twins: cfg.quality.twins };
+    const pkg = path.resolve(cwd, o._[0]);
+    const found = lintPackage(pkg, lo);
+    if (!found) throw new Error(`${pkg} has no program/*.loom to lint`);
+    const vsPkg = o["--all"] ? undefined : o["--vs"] ? path.resolve(cwd, o["--vs"][0]) : readState(cfg.stateDir).champion?.pkg;
+    const base = vsPkg ? lintPackage(vsPkg, lo) : undefined;
+    if (vsPkg && !base) throw new Error(`${vsPkg} has no program/*.loom to compare with`);
+    const shown = base ? newFindings(found, base) : found;
+    const count = (xs) => ["concurrent-alias", "afn-twin", "afn-exact"].map((r) => `${r} ${xs.filter((f) => f.rule === r).length}`).join(", ");
+    console.log(`${pkg}: ${count(found)}${base ? `\nnew vs ${vsPkg} (${count(base)}): ${shown.length}` : ""}`);
+    for (const f of shown) console.log(`  ${f.rule}: ${f.text}`);
+    process.exitCode = base && shown.length ? 1 : 0;
+    return;
+  }
+  if (opts.cmd === "bless") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { bless, verifyProtected } = await import("../lib/protect.ts");
+    const { requestReload } = await import("../lib/supervise.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const fp = bless(cfg.workspace, cfg.stateDir, cfg.protect);
+    const v = verifyProtected(cfg.workspace, cfg.stateDir, cfg.protect);
+    if (v.changed.length) throw new Error(`bless verification failed: ${v.changed.join(", ")}`);
+    console.log(`blessed ${Object.keys(fp).length} protected file(s) (loom-distro.json=${(fp["loom-distro.json"] ?? "").slice(0, 12)})`);
+    if (!opts.rest.includes("--no-reload")) {
+      requestReload(cfg.stateDir, new Date(), { now: true });
+      console.log("reload requested now (atomic bless+reload)");
+    }
+    return;
+  }
+  if (opts.cmd === "decide") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { recordDecision } = await import("../lib/orchestrator.ts");
+    const text = opts.rest.join(" ").trim();
+    if (!text) throw new Error("usage: loom-pi decide TEXT");
+    const d = recordDecision(loadConfig(findWorkspace(cwd)), text);
+    return void console.log(`recorded ${d.id}; the orchestrator wakes on it`);
+  }
+  if (opts.cmd === "orchestrate") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    if (!cfg.orchestrator.enabled) throw new Error("the orchestrator is off: set orchestrator.enabled in loom-distro.json");
+    if (opts.rest.includes("--once")) {
+      const { defaultRunner } = await import("../lib/exec.ts");
+      const { dashboard } = await import("../lib/dashboard.ts");
+      const { wakeOnce } = await import("../lib/orchestrator.ts");
+      const r = await wakeOnce({ cfg, run: defaultRunner, status: () => dashboard(cfg) });
+      return void console.log(`${r.why}${r.log ? `: ${r.log}` : ""}`);
+    }
+    const { JobStore } = await import("../lib/jobs.ts");
+    const store = new JobStore(path.join(cfg.stateDir, "jobs"));
+    if (store.status("supervise-orchestrator")?.state === "running") return void console.log("the orchestrator is already running");
+    const m = store.start({ name: "supervise-orchestrator", cmd: `node --disable-warning=ExperimentalWarning "${path.join(ROOT, "scripts", "orchestrate.mjs")}" "${cfg.workspace}"`, cwd: cfg.workspace });
+    return void console.log(`orchestrator started (pid ${m.pid}); log: ${path.join(cfg.stateDir, "orchestrator.log")}`);
+  }
+  if (opts.cmd === "approve" || opts.cmd === "decline") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { defaultRunner } = await import("../lib/exec.ts");
+    const { Git } = await import("../lib/git.ts");
+    const { Ledger } = await import("../lib/ledger.ts");
+    const { decidePending } = await import("../lib/approval.ts");
+    const o = options(opts.rest, ["--by"], []);
+    const trial = o._[0];
+    if (!/^t\d+$/.test(trial ?? "") || o._.length !== 1) throw new Error(`usage: loom-pi ${opts.cmd} TRIAL [--by NAME]`);
+    const cfg = loadConfig(findWorkspace(cwd));
+    return void console.log(await decidePending({ cfg, git: new Git(defaultRunner, cfg.workspace, cfg.source), ledger: new Ledger(cfg.ledgerPath) }, trial, opts.cmd, o["--by"]?.[0] ?? "user"));
+  }
+  if (opts.cmd === "numeric") {
+    // The strict quality gate on one dev release, report only (quality.numericGate; scripts/numeric-gate.mjs).
+    const { loadConfig } = await import("../lib/config.ts");
+    const { JobStore } = await import("../lib/jobs.ts");
+    const label = opts.rest.find((a) => /^t\d+$/.test(a));
+    const cfg = loadConfig(findWorkspace(cwd));
+    const store = new JobStore(path.join(cfg.stateDir, "jobs"));
+    const name = `strict-gate${label ? `-${label}` : ""}`;
+    if (opts.rest.includes("--status")) {
+      const st = store.status(name);
+      return void console.log(st ? `${name}: ${st.state}\n${store.tail(name, 3000)}` : `${name}: not started`);
+    }
+    if (!cfg.quality.numericGate?.enabled) throw new Error("quality.numericGate is off");
+    if (store.status(name)?.state === "running") return void console.log(`${name} is already running`);
+    const m = store.start({ name, cmd: `node --disable-warning=ExperimentalWarning "${path.join(ROOT, "scripts", "numeric-gate.mjs")}" "${cfg.workspace}"${label ? ` ${label}` : ""}`, cwd: cfg.workspace });
+    return void console.log(`${name} started (pid ${m.pid}); loom-pi numeric${label ? ` ${label}` : ""} --status`);
+  }
+  if (opts.cmd === "unregister") {
+    // A demoted champion's cleanChoices registration out of the knowledge base (lib/cleanchoices.ts unregisterChoices).
+    const { loadConfig } = await import("../lib/config.ts");
+    const { unregisterChoices } = await import("../lib/cleanchoices.ts");
+    const trial = opts.rest[0];
+    if (!/^t\d+$/.test(trial ?? "") || opts.rest.length !== 1) throw new Error("usage: loom-pi unregister TRIAL");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const r = unregisterChoices(cfg, trial);
+    return void console.log(r.changed.length || r.manual.length ? `${trial} in ${r.node}: ${[...r.changed, ...r.manual].join("; ")}` : `${trial}: nothing registered${r.node ? ` in ${r.node}` : ""}`);
+  }
+  if (opts.cmd === "reload") {
+    const { dirtyRefusal } = await import("../lib/version.ts");
+    const why = dirtyRefusal();
+    if (why) throw new Error(`not reloading: ${why}`);
+    const { loadConfig } = await import("../lib/config.ts");
+    const { requestReload } = await import("../lib/supervise.ts");
+    const now = opts.rest.includes("--now");
+    requestReload(loadConfig(findWorkspace(cwd)).stateDir, new Date(), { now });
+    return void console.log(now ? "reload requested now: at the end of the agent's current run (or now if it is idle); watch for the reloaded event" : "reload requested, batched: it happens when the prompt cache is cold anyway (the agent idle past the cache TTL, or right after a compaction), within 60 min at most; requests in between become one reload. --now skips the wait; watch for the reloaded event");
+  }
+  if (opts.cmd === "trace" || opts.cmd === "stats") {
+    const lib = await loadLib();
+    const cfg = lib.loadConfig(findWorkspace(cwd));
+    if (opts.cmd === "trace") {
+      const r = spawnSync("python3", ["-I", path.join(ROOT, "tools", "trace.py"), "--dir", cfg.traceDir, ...opts.rest], { stdio: "inherit" });
+      process.exitCode = r.status ?? 1;
+    } else {
+      const session = opts.rest[0] ?? latestSession(cwd);
+      if (!session) throw new Error("no session file found; pass one");
+      const r = spawnSync("python3", ["-I", path.join(ROOT, "tools", "session-stats.py"), session], { stdio: "inherit" });
+      process.exitCode = r.status ?? 1;
+    }
+    return;
+  }
+  const p = plan(opts, process.env, cwd);
+  for (const n of p.notes) console.error(`loom-pi: ${n}`);
+  if (opts.dryRun) {
+    console.log([`cd ${p.cwd}`, ...Object.entries(p.env).map(([k, v]) => `${k}=${v}`), p.cmd, ...p.args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a))].join("\n"));
+    return;
+  }
+  if (p.isolatedDir) {
+    fs.mkdirSync(p.isolatedDir, { recursive: true });
+    const sf = path.join(p.isolatedDir, "settings.json");
+    const cur = fs.existsSync(sf) ? JSON.parse(fs.readFileSync(sf, "utf-8")) : {};
+    fs.writeFileSync(sf, JSON.stringify(isolatedSettings(cur), null, 2));
+    const mf = path.join(p.isolatedDir, "models.json");
+    const src = path.join(os.homedir(), ".pi", "agent", "models.json");
+    if (opts.copyModels && !fs.existsSync(mf) && fs.existsSync(src)) fs.copyFileSync(src, mf);
+  }
+  applyState(await loadLib(), p.cwd, p.state);
+  recordLaunch(await loadLib(), p.cwd, argv, opts);
+  const child = spawn(p.cmd, p.args, { cwd: p.cwd, env: { ...process.env, ...p.env }, stdio: "inherit" });
+  child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === "box-setup") {
+  // loom-pi box-setup BOX...: this workspace's subtree on the boxes (lib/boxsetup.ts).
+  const { loadConfig } = await import("../lib/config.ts");
+  const { boxSetup } = await import("../lib/boxsetup.ts");
+  const { defaultRunner } = await import("../lib/exec.ts");
+  const cfg = loadConfig(findWorkspace(process.cwd()));
+  let ok = true;
+  for (const b of process.argv.slice(3).length ? process.argv.slice(3) : cfg.boxes.filter((x) => x.enabled).map((x) => x.name)) {
+    const r = await boxSetup(cfg, b, defaultRunner);
+    console.log(`${b}: ${r.ok ? "ready" : "NOT READY"}\n  ${r.lines.join("\n  ")}`);
+    ok &&= r.ok;
+  }
+  process.exit(ok ? 0 : 1);
+} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === "mail") {
+  // loom-pi mail ...: mail between agents (scripts/mail.mjs), its arguments passed as they are.
+  const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(path.dirname(fileURLToPath(import.meta.url)), "mail.mjs"), ...process.argv.slice(3)], { stdio: "inherit" });
+  process.exit(r.status ?? 1);
+} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch((e) => {
+    console.error(`loom-pi: ${e.message}`);
+    process.exit(2);
+  });
+}

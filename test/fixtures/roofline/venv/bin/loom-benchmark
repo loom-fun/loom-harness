@@ -1,0 +1,5 @@
+#!/bin/sh
+# A loom-benchmark stand-in for test/profile-timeline.test.ts: writes a JSONL row to --output=FILE and counts runs in
+# $FAKE_BENCH_RUNS.
+[ -n "$FAKE_BENCH_RUNS" ] && echo run >> "$FAKE_BENCH_RUNS"
+for a in "$@"; do case "$a" in --output=*) echo '{"row":"benchmark"}' > "${a#--output=}";; esac; done

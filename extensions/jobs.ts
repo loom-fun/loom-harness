@@ -1,0 +1,187 @@
+/**
+ * Background jobs: start a long command, get control back, and be told when it
+ * finishes. Replaces `for i in $(seq 1 25); pgrep ...` polling loops and 10-minute
+ * foreground timeouts (129 bash calls over a minute = 7.6 h of waiting in one session).
+ */
+
+import { Type } from "typebox";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { HARNESS_ROOT, type LoomConfig, loadConfig } from "../lib/config.ts";
+import { idleMachines } from "../lib/runnerfair.ts";
+import { JobStore, checkTmpSpace, formatJob, jobEta, selectJobsForStatus } from "../lib/jobs.ts";
+import { gpuRunCommand } from "../lib/gpulock.ts";
+import { gate, traceEmit } from "../lib/shared.ts";
+import * as path from "node:path";
+import { withFeature } from "../lib/features.ts";
+import { PollWatch } from "../lib/polling.ts";
+import { JobCoalescer, type JobMessage } from "../lib/jobcoalesce.ts";
+import { FINISH_JOB } from "../lib/status.ts";
+import { inFlight } from "../lib/queue.ts";
+
+const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
+
+export default function (piBase: ExtensionAPI) {
+  const pi = withFeature("jobs", piBase);
+  let store: JobStore;
+  let cfg: LoomConfig;
+  let idleRemindedAt = 0;
+  let timer: NodeJS.Timeout | undefined;
+  let watch: PollWatch | undefined;
+  let coalescer = new JobCoalescer(0);
+  /** The worker's own jobs still running (not the harness's runners, supervisor jobs or autonomous release). */
+  const workerJobsRunning = () => store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-") && !j.name.startsWith("loom-champion-check")).length;
+
+  // The polling detector (jobs.pollNudge): turns of only status checks while something runs.
+  pi.on("turn_start", () => watch?.turnStart());
+  pi.on("tool_execution_start", (e: any) => {
+    if (!e.parentToolCallId) watch?.tool(e.toolName, e.args);
+  });
+  pi.on("turn_end", () => {
+    if (!watch) return;
+    const waiting = [
+      ...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-")).map((j) => `job ${j.name}`),
+      ...inFlight(cfg.stateDir).map((i) => `trial ${i.frozen.trial}`),
+    ];
+    const msg = watch.turnEnd(waiting);
+    if (!msg) return;
+    traceEmit("poll_nudge", { waiting });
+    pi.sendMessage({ customType: "loom-poll", content: msg, display: true }, { deliverAs: "steer" });
+  });
+
+  pi.on("session_start", (_e, ctx) => {
+    cfg = loadConfig(ctx.cwd);
+    store = new JobStore(path.join(cfg.stateDir, "jobs"), Date.now, cfg.jobs.memoryMaxGB);
+    watch = cfg.jobs.pollNudge.enabled ? new PollWatch(cfg.jobs.pollNudge.turns) : undefined;
+    coalescer = new JobCoalescer(cfg.jobs.coalesce.enabled ? cfg.jobs.coalesce.windowS : 0);
+    clearInterval(timer);
+    timer = setInterval(() => {
+      for (const s of store.list()) if (s.state !== "running") gate.open(`job:${s.name}`);
+      const finished: JobMessage[] = [];
+      for (const s of store.takeFinished()) {
+        traceEmit("job_end", { name: s.name, state: s.state, exitCode: s.exitCode, seconds: s.seconds });
+        if (s.name.startsWith("loom-trials") && s.state === "done") continue; // each trial's result is delivered on its own
+        if (s.name.startsWith("supervise-")) continue; // the supervisor's own scouts and overseer report through events
+        if (s.name.startsWith("autorelease-")) continue; // the autonomous release reports through events; the worker is not asked
+        if (s.name.startsWith("loom-champion-check")) continue; // reports through state and a champion-failed event
+        // A companion's answer is the head of the log; a failure carries its error.
+        // loom_finish's job ends with its whole summary (every stage, the first failure's detail): a longer tail.
+        const body = s.name.startsWith("companion-") ? store.head(s.name, 3800) : store.tail(s.name, s.name === FINISH_JOB ? 3000 : 800);
+        finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}` });
+      }
+      // One wake-up for clean CPU-job completions that land close together (jobs.coalesce); urgent ones go at once.
+      for (const m of coalescer.step(Date.now(), finished, workerJobsRunning())) {
+        if (m.name.includes(", ")) traceEmit("job_coalesced", { names: m.name });
+        pi.sendMessage({ customType: m.customType, content: m.content, display: true }, { deliverAs: "followUp", triggerTurn: true });
+      }
+    }, 5000);
+    timer.unref();
+  });
+
+  pi.on("session_shutdown", () => {
+    clearInterval(timer);
+    gate.openAll();
+  });
+
+  pi.registerTool({
+    name: "job_start",
+    label: "Job start",
+    description:
+      "Run a long command in the background (own process group, output to a log). Returns immediately; you are told when it finishes, so do not poll with sleep loops. Use for anything over a minute. Jobs are stopped only by job_stop.",
+    parameters: Type.Object({
+      name: Type.String({ description: "Short unique name, [A-Za-z0-9._-]" }),
+      cmd: Type.String({ description: "Shell command" }),
+      memMaxGiB: Type.Optional(Type.Number({ description: "Memory cap in GiB (systemd scope when available)" })),
+      gpu: Type.Optional(Type.Boolean({ description: "True if the job uses the GPU (benchmark, serve, gates). With a local agent model, your next request is held until the job ends so your own generation cannot spoil the measurement." })),
+      box: Type.Optional(Type.String({ description: "Run the command on this configured box (e.g. rig2) instead of here: it waits for the box's trial runner, holds the box while it runs, and you are told when it ends. Use it instead of starting remote jobs by hand and polling their logs." })),
+    }),
+    async execute(_id, p: any, _s, _u, ctx: any) {
+      let cmd = p.cmd;
+      if (p.box) {
+        if (!cfg?.jobs.box) return text(`box jobs are off (jobs.box in loom-distro.json); nothing was started`, { status: "refused" });
+        const box = cfg.boxes.find((b) => b.name === p.box && b.enabled);
+        if (!box) return text(`no enabled box named ${p.box}; configured: ${cfg.boxes.map((b) => b.name).join(", ") || "none"}`, { status: "refused" });
+        const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+        cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-job.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(p.cmd)}`;
+      }
+      // Local disk-space guard: refuse to start local jobs when /tmp tmpfs has < minTmpFreeGiB free (default 8 GiB),
+      // and export disk-backed scratchDir as TMPDIR / LOOM_SCRATCH_DIR so packages/microbenches stay off /tmp tmpfs.
+      let tmpWarn = "";
+      if (!p.box) {
+        const chk = checkTmpSpace({ minFreeGiB: cfg?.jobs.minTmpFreeGiB ?? 8 });
+        if (!chk.ok) return text(`refused to start local job ${p.name}: ${chk.error}`, { status: "refused", tmpFreeGiB: chk.freeGiB });
+        if (chk.warn) tmpWarn = `\n${chk.warn}`;
+      }
+      // One lock per GPU (gpuLocks.enabled): a local GPU job waits its turn behind trials and other GPU users.
+      const locked = !!(p.gpu && !p.box && cfg?.gpuLocks.enabled);
+      if (locked) cmd = gpuRunCommand(HARNESS_ROOT, "local", { purpose: `job ${p.name}`, who: "worker job" }, cmd);
+      const m = store.start({ name: p.name, cmd, cwd: ctx.cwd, memMaxGiB: p.memMaxGiB, memoryMax: cfg?.jobs.memoryMaxGB, systemdRun: true, gpu: !!(p.gpu || p.box), scratchDir: p.box ? undefined : cfg?.jobs.scratchDir });
+      traceEmit("job_start", { name: p.name, cmd: p.cmd.slice(0, 300), pid: m.pid, gpu: !!p.gpu, box: p.box });
+      // The local agent's requests are held for a GPU job on this machine only.
+      if (p.gpu && !p.box) gate.close(`job:${p.name}`, `GPU job ${p.name} running`);
+      return text(`started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}`);
+    },
+  });
+
+  pi.registerTool({
+    name: "job_status",
+    label: "Job status",
+    description:
+      "Status of one job (with its log tail) or, with no name, of all jobs. With a name it waits for the job by default (jobs.defaultWaitS); any wait returns early with a reminder when a machine is idle with nothing queued for it, so submit trials before you wait. With name and wait (seconds, up to 900), it waits until that job ends instead of answering at once; it returns early when anything else needs you (a trial result, a message, another job ending). Prefer waiting once over polling.",
+    parameters: Type.Object({ name: Type.Optional(Type.String()), lines: Type.Optional(Type.Number()), wait: Type.Optional(Type.Number({ description: "Seconds to wait for the job to end (max 900); returns early when something else needs you" })) }),
+    async execute(_id, p: any, signal: AbortSignal | undefined, _u: unknown, ctx: any) {
+      if (p.name) {
+        let s = store.status(p.name);
+        if (!s) return text(`no job named ${p.name}`);
+        // A blocking wait instead of a poll per turn: it ends when the job does, or as soon as anything else is
+        // waiting for the worker (a trial result, a keep-fed nudge, a user message, another job's end), so it never
+        // delays a GPU hand-off.
+        // jobs.defaultWaitS: a named status waits for the job unless the agent passed wait (0: answer at once).
+        const waitS = p.wait === undefined ? (cfg?.jobs.defaultWaitS ?? 0) : Number(p.wait) || 0;
+        const until = Date.now() + Math.min(900, Math.max(0, waitS)) * 1000;
+        let early: string | undefined;
+        while (s?.state === "running" && Date.now() < until && !signal?.aborted) {
+          if (ctx?.hasPendingMessages?.()) {
+            early = "a message is waiting for you";
+            break;
+          }
+          // GPUs idle while the agent waits on a job: say so (at most every 10 min) instead of waiting.
+          if (cfg && Date.now() - idleRemindedAt >= 10 * 60_000) {
+            const m = idleMachines(cfg);
+            const why = m.idle.length ? `${m.idle.join(", ")} idle, nothing queued: submit before waiting` : m.inFlight < m.machines ? `${m.inFlight} trial(s) in flight for ${m.machines} machines: submit before waiting` : undefined;
+            if (why) {
+              idleRemindedAt = Date.now();
+              early = why;
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+          s = store.status(p.name);
+        }
+        if (!s) return text(`no job named ${p.name}`);
+        if (early) return text(`${formatJob(s)} (stopped waiting: ${early})\n${store.tail(p.name, 1500)}`);
+        // Seen here: no separate "Job finished" message (and wake-up) for it later.
+        if (s.state !== "running") store.markAnnounced(p.name);
+        const eta = s.state === "running" ? `\n${jobEta(store.dir, store.list(), s)}` : "";
+        return text(`${formatJob(s)}${eta}\n${store.tail(p.name, 1500)}`);
+      }
+      const all = store.list();
+      if (!all.length) return text("no jobs");
+      const { shown, omittedFinished } = selectJobsForStatus(all, 15);
+      const lines = shown.map(formatJob);
+      if (omittedFinished > 0) lines.push(`(${omittedFinished} older finished job${omittedFinished === 1 ? "" : "s"} omitted)`);
+      return text(lines.join("\n"));
+    },
+  });
+
+  pi.registerTool({
+    name: "job_stop",
+    label: "Job stop",
+    description: "Stop a job you started (its whole process group). Never use pkill.",
+    parameters: Type.Object({ name: Type.String() }),
+    async execute(_id, p: any) {
+      const stopped = await store.stop(p.name);
+      gate.open(`job:${p.name}`);
+      return text(stopped ? `stopped ${p.name}` : `${p.name} is not running`);
+    },
+  });
+}

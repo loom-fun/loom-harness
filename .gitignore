@@ -1,0 +1,12 @@
+node_modules
+.DS_Store
+__pycache__/
+*.pyc
+
+# Per-user pi project settings (the mail extension for the harness session, 2026-11-26)
+.pi/
+
+# Per-workspace harness state, scratch notes
+.loom-distro/
+tmp/
+help/

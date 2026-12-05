@@ -1,0 +1,36 @@
+// Integrity case for a kernel variant (loom_microbench integrity: true), validated on gfx1151 with hrx-loom 0.2.0.
+//
+// Checks, in the shape loom-benchmark 0.2.0 supports (check.scenario cannot take kernel.def subjects yet):
+//   - sentinel: every output starts as NaN, so a kernel that skips part of its output fails the tolerance;
+//   - against the champion: the champion's kernel (loom_microbench fromChampion copies it in) computes the reference
+//     on the same inputs; the variant must match it within a tolerance (not bit for bit: quality, not identity);
+//   - fresh inputs: a second seed, in separate buffers, so a result cached from the first call fails.
+// Expectations are evaluated at the end of the case, so each launch needs its own output buffer.
+// Tolerance per dtype: f32 outputs of long reductions atol 1e-3 rtol 1e-3; f16/bf16 outputs about rtol 1e-2.
+//
+// Replace: @VARIANT and @CHAMPION (kernel names), the grid [%gx, %gy], the argument list and its types, the input
+// shapes and dtypes, and the output shape. Example below: a 64-row bf16 matvec over 4 tokens.
+
+check.case public @integrity {
+  %gx = check.literal value(64) : index
+  %gy = check.literal value(4) : index
+  %s1 = check.literal value(1234) : i64
+  %s2 = check.literal value(5678) : i64
+  %x1 = check.generate.random.uniform seed(%s1) range(-1.0 to 1.0) : tensor<4x4608xf32>
+  %w1 = check.generate.random.uniform seed(%s1) range(-1.0 to 1.0) : tensor<64x4608xbf16>
+  %x2 = check.generate.random.uniform seed(%s2) range(-1.0 to 1.0) : tensor<4x4608xf32>
+  %w2 = check.generate.random.uniform seed(%s2) range(-1.0 to 1.0) : tensor<64x4608xbf16>
+  %ref1 = check.generate.fill value(nan) : tensor<4x64xf32>
+  %ref2 = check.generate.fill value(nan) : tensor<4x64xf32>
+  %out1 = check.generate.fill value(nan) : tensor<4x64xf32>
+  %out2 = check.generate.fill value(nan) : tensor<4x64xf32>
+  kernel.launch @CHAMPION[%gx, %gy](%gx, %gy, %x1, %w1, %ref1) : [index, index](index, index, tensor<4x4608xf32>, tensor<64x4608xbf16>, tensor<4x64xf32>)
+  kernel.launch @CHAMPION[%gx, %gy](%gx, %gy, %x2, %w2, %ref2) : [index, index](index, index, tensor<4x4608xf32>, tensor<64x4608xbf16>, tensor<4x64xf32>)
+  kernel.launch @VARIANT[%gx, %gy](%gx, %gy, %x1, %w1, %out1) : [index, index](index, index, tensor<4x4608xf32>, tensor<64x4608xbf16>, tensor<4x64xf32>)
+  kernel.launch @VARIANT[%gx, %gy](%gx, %gy, %x2, %w2, %out2) : [index, index](index, index, tensor<4x4608xf32>, tensor<64x4608xbf16>, tensor<4x64xf32>)
+  check.expect.approximate actual(%out1) expected(%ref1) atol(0.001) rtol(0.001) nan(same) : tensor<4x64xf32>, tensor<4x64xf32>
+  check.expect.approximate actual(%out2) expected(%ref2) atol(0.001) rtol(0.001) nan(same) : tensor<4x64xf32>, tensor<4x64xf32>
+  check.return
+}
+
+check.benchmark<@integrity> @integrity_time

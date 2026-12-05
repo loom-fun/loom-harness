@@ -1,0 +1,660 @@
+{
+ "tool": "loom-benchmark",
+ "mode": "benchmark",
+ "summary": {
+  "planned": {
+   "case_count": 2,
+   "benchmark_count": 2,
+   "selected_benchmark_count": 2,
+   "logical_sample_count": 2,
+   "work_item_count": 2
+  },
+  "failures": {
+   "row_count": 0,
+   "failed_benchmark_count": 0
+  },
+  "correctness": {
+   "sample_count": 2,
+   "failed_sample_count": 0
+  }
+ },
+ "comparisons": [
+  {
+   "comparison_group": "bf16_mv_w1_time",
+   "method": "ABABA",
+   "baseline_candidate_id": "c0",
+   "candidate_id": "c1",
+   "baseline_repetition_count": 3,
+   "candidate_repetition_count": 2,
+   "p50_ns": {
+    "baseline": 8340,
+    "candidate": 5847,
+    "ratio": 0.701079,
+    "speedup": 1.426372
+   }
+  }
+ ],
+ "repetitions": [
+  {
+   "candidate_id": "c0",
+   "candidate_index": 0,
+   "comparison_group": "bf16_mv_w1_time",
+   "schedule_token": "A",
+   "state": "ok",
+   "correctness": {
+    "sample_count": 1,
+    "failed_sample_count": 0,
+    "state": "passed"
+   },
+   "launches": [
+    {
+     "case_sample_index": 0,
+     "sequence_step_index": 0,
+     "compile_entry_index": 0,
+     "entry": "g_ink_mv_bf16_k4608_w1_t4",
+     "workload": [
+      {
+       "type": "index",
+       "value": 64
+      },
+      {
+       "type": "index",
+       "value": 4
+      }
+     ],
+     "launch_config": {
+      "workgroup_count": {
+       "x": 1,
+       "y": 64,
+       "z": 1
+      },
+      "workgroup_size": {
+       "x": 32,
+       "y": 1,
+       "z": 1
+      },
+      "workgroup_cluster_size": {
+       "x": 1,
+       "y": 1,
+       "z": 1
+      },
+      "subgroup_size": 32,
+      "workgroup_storage_bytes": 0
+     }
+    }
+   ],
+   "measurement": {
+    "operation_timing_ns": {
+     "count": 186,
+     "total": 1562443,
+     "min": 8264,
+     "max": 10986,
+     "mean": 8400.231,
+     "p50": 8360,
+     "p90": 8436,
+     "p90_to_p50_delta_ppm": 9090
+    }
+   }
+  },
+  {
+   "candidate_id": "c1",
+   "candidate_index": 1,
+   "comparison_group": "bf16_mv_w1_time",
+   "schedule_token": "B",
+   "state": "ok",
+   "correctness": {
+    "sample_count": 1,
+    "failed_sample_count": 0,
+    "state": "passed"
+   },
+   "launches": [
+    {
+     "case_sample_index": 0,
+     "sequence_step_index": 0,
+     "compile_entry_index": 0,
+     "entry": "g_ink_mv_bf16_k4608_w2_t4",
+     "workload": [
+      {
+       "type": "index",
+       "value": 64
+      },
+      {
+       "type": "index",
+       "value": 4
+      }
+     ],
+     "launch_config": {
+      "workgroup_count": {
+       "x": 1,
+       "y": 64,
+       "z": 1
+      },
+      "workgroup_size": {
+       "x": 64,
+       "y": 1,
+       "z": 1
+      },
+      "workgroup_cluster_size": {
+       "x": 1,
+       "y": 1,
+       "z": 1
+      },
+      "subgroup_size": 32,
+      "workgroup_storage_bytes": 32
+     }
+    }
+   ],
+   "measurement": {
+    "operation_timing_ns": {
+     "count": 265,
+     "total": 1563016,
+     "min": 5756,
+     "max": 8513,
+     "mean": 5898.174,
+     "p50": 5847,
+     "p90": 6044,
+     "p90_to_p50_delta_ppm": 33692
+    }
+   }
+  },
+  {
+   "candidate_id": "c0",
+   "candidate_index": 0,
+   "comparison_group": "bf16_mv_w1_time",
+   "schedule_token": "A",
+   "state": "ok",
+   "correctness": {
+    "sample_count": 1,
+    "failed_sample_count": 0,
+    "state": "passed"
+   },
+   "launches": [
+    {
+     "case_sample_index": 0,
+     "sequence_step_index": 0,
+     "compile_entry_index": 0,
+     "entry": "g_ink_mv_bf16_k4608_w1_t4",
+     "workload": [
+      {
+       "type": "index",
+       "value": 64
+      },
+      {
+       "type": "index",
+       "value": 4
+      }
+     ],
+     "launch_config": {
+      "workgroup_count": {
+       "x": 1,
+       "y": 64,
+       "z": 1
+      },
+      "workgroup_size": {
+       "x": 32,
+       "y": 1,
+       "z": 1
+      },
+      "workgroup_cluster_size": {
+       "x": 1,
+       "y": 1,
+       "z": 1
+      },
+      "subgroup_size": 32,
+      "workgroup_storage_bytes": 0
+     }
+    }
+   ],
+   "measurement": {
+    "operation_timing_ns": {
+     "count": 189,
+     "total": 1570267,
+     "min": 7779,
+     "max": 9661,
+     "mean": 8308.291,
+     "p50": 8310,
+     "p90": 8491,
+     "p90_to_p50_delta_ppm": 21780
+    }
+   }
+  },
+  {
+   "candidate_id": "c1",
+   "candidate_index": 1,
+   "comparison_group": "bf16_mv_w1_time",
+   "schedule_token": "B",
+   "state": "ok",
+   "correctness": {
+    "sample_count": 1,
+    "failed_sample_count": 0,
+    "state": "passed"
+   },
+   "launches": [
+    {
+     "case_sample_index": 0,
+     "sequence_step_index": 0,
+     "compile_entry_index": 0,
+     "entry": "g_ink_mv_bf16_k4608_w2_t4",
+     "workload": [
+      {
+       "type": "index",
+       "value": 64
+      },
+      {
+       "type": "index",
+       "value": 4
+      }
+     ],
+     "launch_config": {
+      "workgroup_count": {
+       "x": 1,
+       "y": 64,
+       "z": 1
+      },
+      "workgroup_size": {
+       "x": 64,
+       "y": 1,
+       "z": 1
+      },
+      "workgroup_cluster_size": {
+       "x": 1,
+       "y": 1,
+       "z": 1
+      },
+      "subgroup_size": 32,
+      "workgroup_storage_bytes": 32
+     }
+    }
+   ],
+   "measurement": {
+    "operation_timing_ns": {
+     "count": 264,
+     "total": 1564637,
+     "min": 5764,
+     "max": 8716,
+     "mean": 5926.655,
+     "p50": 5858,
+     "p90": 6044,
+     "p90_to_p50_delta_ppm": 31751
+    }
+   }
+  },
+  {
+   "candidate_id": "c0",
+   "candidate_index": 0,
+   "comparison_group": "bf16_mv_w1_time",
+   "schedule_token": "A",
+   "state": "ok",
+   "correctness": {
+    "sample_count": 1,
+    "failed_sample_count": 0,
+    "state": "passed"
+   },
+   "launches": [
+    {
+     "case_sample_index": 0,
+     "sequence_step_index": 0,
+     "compile_entry_index": 0,
+     "entry": "g_ink_mv_bf16_k4608_w1_t4",
+     "workload": [
+      {
+       "type": "index",
+       "value": 64
+      },
+      {
+       "type": "index",
+       "value": 4
+      }
+     ],
+     "launch_config": {
+      "workgroup_count": {
+       "x": 1,
+       "y": 64,
+       "z": 1
+      },
+      "workgroup_size": {
+       "x": 32,
+       "y": 1,
+       "z": 1
+      },
+      "workgroup_cluster_size": {
+       "x": 1,
+       "y": 1,
+       "z": 1
+      },
+      "subgroup_size": 32,
+      "workgroup_storage_bytes": 0
+     }
+    }
+   ],
+   "measurement": {
+    "operation_timing_ns": {
+     "count": 187,
+     "total": 1564453,
+     "min": 7783,
+     "max": 11170,
+     "mean": 8366.059,
+     "p50": 8340,
+     "p90": 8558,
+     "p90_to_p50_delta_ppm": 26139
+    }
+   }
+  }
+ ],
+ "compiled_entries": [
+  {
+   "entry": "g_ink_mv_bf16_k4608_w1_t4",
+   "compile_report": {
+    "kind": "loom.compile_report",
+    "function": "g_ink_mv_bf16_k4608_w1_t4",
+    "entries": {
+     "count": 1,
+     "rows": [
+      {
+       "index": 0,
+       "function": "g_ink_mv_bf16_k4608_w1_t4",
+       "source_function": "g_ink_mv_bf16_k4608_w1_t4",
+       "target_bundle": "__loom_target_context_0_0",
+       "target_snapshot": "__loom_target_context_0_0",
+       "target_export": "g_ink_mv_bf16_k4608_w1_t4",
+       "target_export_symbol": "g_ink_mv_bf16_k4608_w1_t4",
+       "target_config": "__loom_target_context_0_0",
+       "detail_flags": 253502238,
+       "schedule_node_count": 388,
+       "scheduled_node_count": 388,
+       "schedule_dependency_count": 745,
+       "schedule_resource_use_count": 494,
+       "schedule_hazard_gap_count": 0,
+       "schedule_model_summary_count": 6,
+       "register_pressure_summary_count": 3,
+       "register_pressure_peak_live_units": 96,
+       "allocation_assignment_count": 389,
+       "allocation_spill_count": 0,
+       "allocation_spill_plan_count": 0,
+       "allocation_coalesced_copy_count": 0,
+       "allocation_materialized_copy_count": 0,
+       "allocation_materialized_spill_storage_count": 0,
+       "allocation_materialized_spill_storage_bytes": 0,
+       "allocation_materialized_spill_store_count": 0,
+       "allocation_materialized_spill_store_bytes": 0,
+       "allocation_materialized_reload_count": 0,
+       "allocation_materialized_reload_bytes": 0,
+       "allocation_storage_lease_count": 30,
+       "allocation_storage_lease_instance_count": 30,
+       "allocation_storage_release_action_count": 8,
+       "wait_plan": {
+        "action_count": 24,
+        "explicit_action_count": 0,
+        "planned_action_count": 24,
+        "full_drain_count": 3,
+        "partial_wait_count": 21,
+        "drained_count": 30,
+        "max_drained_count": 4,
+        "max_outstanding_before": 21,
+        "max_full_drain_outstanding_before": 3
+       },
+       "instruction_count": 312,
+       "body_instruction_count": 312,
+       "entry_instruction_count": 0,
+       "coissued_instruction_count": 10,
+       "coissued_component_count": 20,
+       "code_byte_count": 1664,
+       "code_storage_byte_count": 1664,
+       "private_memory_bytes": 0,
+       "local_memory_bytes": 0,
+       "pressure_row_count": 0,
+       "pressure_origin_row_count": 0,
+       "schedule_band_row_count": 0,
+       "schedule_band_summary_row_count": 0,
+       "spill_row_count": 0,
+       "allocation_high_water_row_count": 0,
+       "wait_counter_row_count": 0,
+       "wait_reason_summary_row_count": 3,
+       "wait_action_row_count": 0,
+       "target_capability_row_count": 21,
+       "target_insertion_row_count": 0,
+       "target_resources": {
+        "scalar": {
+         "register_class": "amdgpu.sgpr",
+         "final": {
+          "register_count": 19,
+          "overhead_units": 0
+         },
+         "scheduled_pressure": {
+          "peak_live_units": 21
+         }
+        },
+        "vector": {
+         "register_class": "amdgpu.vgpr",
+         "final": {
+          "register_count": 96,
+          "overhead_units": 0
+         },
+         "scheduled_pressure": {
+          "peak_live_units": 96
+         }
+        },
+        "subgroup_size": 32,
+        "max_subgroups_per_simd": 16,
+        "resident_subgroups_per_simd": 16,
+        "occupancy_percent": 100,
+        "limiting_resource": "max_waves",
+        "residency": {
+         "required_tier": 1,
+         "best_tier": 16,
+         "current_tier": 16,
+         "launchable": true,
+         "limiting_resource_count": 0
+        }
+       },
+       "static_instruction_mix": {
+        "descriptor_count": 247,
+        "unknown_count": 0,
+        "scalar_alu_count": 43,
+        "vector_alu_count": 170,
+        "matrix_count": 0,
+        "mfma_count": 0,
+        "smfmac_count": 0,
+        "wmma_count": 0,
+        "swmmac_count": 0,
+        "dot_count": 0,
+        "global_memory_count": 31,
+        "global_load_count": 27,
+        "global_store_count": 4,
+        "buffer_load_count": 0,
+        "buffer_store_count": 0,
+        "flat_memory_count": 0,
+        "local_memory_count": 0,
+        "scalar_memory_count": 3,
+        "private_memory_count": 0,
+        "generic_memory_count": 34,
+        "memory_read_unknown_width_count": 0,
+        "memory_write_unknown_width_count": 0,
+        "memory_read_byte_count": 464,
+        "memory_write_byte_count": 16,
+        "global_load_byte_count": 432,
+        "global_store_byte_count": 16,
+        "buffer_load_byte_count": 0,
+        "buffer_store_byte_count": 0,
+        "flat_read_byte_count": 0,
+        "flat_write_byte_count": 0,
+        "local_read_byte_count": 0,
+        "local_write_byte_count": 0,
+        "scalar_read_byte_count": 32,
+        "scalar_write_byte_count": 0,
+        "private_read_byte_count": 0,
+        "private_write_byte_count": 0,
+        "unclassified_read_byte_count": 0,
+        "unclassified_write_byte_count": 0,
+        "atomic_count": 0,
+        "branch_count": 8,
+        "execution_barrier_count": 0,
+        "control_count": 10,
+        "conversion_count": 0,
+        "cache_count": 0,
+        "register_move_count": 12
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "entry": "g_ink_mv_bf16_k4608_w2_t4",
+   "compile_report": {
+    "kind": "loom.compile_report",
+    "function": "g_ink_mv_bf16_k4608_w2_t4",
+    "entries": {
+     "count": 1,
+     "rows": [
+      {
+       "index": 0,
+       "function": "g_ink_mv_bf16_k4608_w2_t4",
+       "source_function": "g_ink_mv_bf16_k4608_w2_t4",
+       "target_bundle": "__loom_target_context_0_0",
+       "target_snapshot": "__loom_target_context_0_0",
+       "target_export": "g_ink_mv_bf16_k4608_w2_t4",
+       "target_export_symbol": "g_ink_mv_bf16_k4608_w2_t4",
+       "target_config": "__loom_target_context_0_0",
+       "detail_flags": 253502238,
+       "schedule_node_count": 425,
+       "scheduled_node_count": 425,
+       "schedule_dependency_count": 812,
+       "schedule_resource_use_count": 562,
+       "schedule_hazard_gap_count": 0,
+       "schedule_model_summary_count": 9,
+       "register_pressure_summary_count": 3,
+       "register_pressure_peak_live_units": 94,
+       "allocation_assignment_count": 426,
+       "allocation_spill_count": 0,
+       "allocation_spill_plan_count": 0,
+       "allocation_coalesced_copy_count": 0,
+       "allocation_materialized_copy_count": 0,
+       "allocation_materialized_spill_storage_count": 0,
+       "allocation_materialized_spill_storage_bytes": 0,
+       "allocation_materialized_spill_store_count": 0,
+       "allocation_materialized_spill_store_bytes": 0,
+       "allocation_materialized_reload_count": 0,
+       "allocation_materialized_reload_bytes": 0,
+       "allocation_storage_lease_count": 38,
+       "allocation_storage_lease_instance_count": 38,
+       "allocation_storage_release_action_count": 13,
+       "wait_plan": {
+        "action_count": 31,
+        "explicit_action_count": 0,
+        "planned_action_count": 31,
+        "full_drain_count": 5,
+        "partial_wait_count": 26,
+        "drained_count": 38,
+        "max_drained_count": 4,
+        "max_outstanding_before": 20,
+        "max_full_drain_outstanding_before": 3
+       },
+       "instruction_count": 353,
+       "body_instruction_count": 353,
+       "entry_instruction_count": 0,
+       "coissued_instruction_count": 23,
+       "coissued_component_count": 46,
+       "code_byte_count": 1932,
+       "code_storage_byte_count": 1932,
+       "private_memory_bytes": 0,
+       "local_memory_bytes": 32,
+       "pressure_row_count": 0,
+       "pressure_origin_row_count": 0,
+       "schedule_band_row_count": 0,
+       "schedule_band_summary_row_count": 0,
+       "spill_row_count": 0,
+       "allocation_high_water_row_count": 0,
+       "wait_counter_row_count": 0,
+       "wait_reason_summary_row_count": 6,
+       "wait_action_row_count": 0,
+       "target_capability_row_count": 21,
+       "target_insertion_row_count": 0,
+       "target_resources": {
+        "scalar": {
+         "register_class": "amdgpu.sgpr",
+         "final": {
+          "register_count": 28,
+          "overhead_units": 0
+         },
+         "scheduled_pressure": {
+          "peak_live_units": 31
+         }
+        },
+        "vector": {
+         "register_class": "amdgpu.vgpr",
+         "final": {
+          "register_count": 94,
+          "overhead_units": 0
+         },
+         "scheduled_pressure": {
+          "peak_live_units": 94
+         }
+        },
+        "subgroup_size": 32,
+        "max_subgroups_per_simd": 16,
+        "resident_subgroups_per_simd": 16,
+        "occupancy_percent": 100,
+        "limiting_resource": "max_waves",
+        "residency": {
+         "required_tier": 1,
+         "best_tier": 16,
+         "current_tier": 16,
+         "launchable": true,
+         "limiting_resource_count": 0
+        }
+       },
+       "static_instruction_mix": {
+        "descriptor_count": 275,
+        "unknown_count": 0,
+        "scalar_alu_count": 53,
+        "vector_alu_count": 175,
+        "matrix_count": 0,
+        "mfma_count": 0,
+        "smfmac_count": 0,
+        "wmma_count": 0,
+        "swmmac_count": 0,
+        "dot_count": 0,
+        "global_memory_count": 31,
+        "global_load_count": 27,
+        "global_store_count": 4,
+        "buffer_load_count": 0,
+        "buffer_store_count": 0,
+        "flat_memory_count": 0,
+        "local_memory_count": 12,
+        "scalar_memory_count": 3,
+        "private_memory_count": 0,
+        "generic_memory_count": 34,
+        "memory_read_unknown_width_count": 0,
+        "memory_write_unknown_width_count": 0,
+        "memory_read_byte_count": 496,
+        "memory_write_byte_count": 32,
+        "global_load_byte_count": 432,
+        "global_store_byte_count": 16,
+        "buffer_load_byte_count": 0,
+        "buffer_store_byte_count": 0,
+        "flat_read_byte_count": 0,
+        "flat_write_byte_count": 0,
+        "local_read_byte_count": 32,
+        "local_write_byte_count": 16,
+        "scalar_read_byte_count": 32,
+        "scalar_write_byte_count": 0,
+        "private_read_byte_count": 0,
+        "private_write_byte_count": 0,
+        "unclassified_read_byte_count": 0,
+        "unclassified_write_byte_count": 0,
+        "atomic_count": 0,
+        "branch_count": 9,
+        "execution_barrier_count": 1,
+        "control_count": 14,
+        "conversion_count": 0,
+        "cache_count": 0,
+        "register_move_count": 14
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

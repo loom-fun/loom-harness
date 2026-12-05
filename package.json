@@ -1,0 +1,34 @@
+{
+  "name": "loom-distro",
+  "version": "0.1.0",
+  "description": "A pi package for Loom kernel porting and optimization: cheap-first variant pipeline, benchmark ledger, background jobs, edit economy, smart compaction, and structured traces. Layers on pi-distro.",
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./api": "./lib/plugin-api.ts",
+    "./lite-api": "./lib/lite-api.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/edit-economy.ts",
+      "./extensions/trace.ts",
+      "./extensions/compaction.ts",
+      "./extensions/memshare.ts",
+      "./extensions/jobs.ts",
+      "./extensions/loom-bench.ts",
+      "./extensions/loom-guard.ts",
+      "./extensions/companion.ts",
+      "./extensions/supervise.ts",
+      "./extensions/keepwarm.ts", "./extensions/mail.ts", "./extensions/tool-filter.ts"
+    ],
+    "skills": ["./skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.5.0"
+  },
+  "scripts": {
+    "test": "LOOM_DISTRO_TEST=1 node --test test/*.test.ts"
+  },
+  "files": ["agents", "extensions", "lib", "config", "skills", "scripts", "bench", "tools", "prompts", "templates", "LICENSE", "NOTICE", "README.md"]
+}

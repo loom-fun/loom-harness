@@ -1,0 +1,56 @@
+# Supervision: running the optimization loop without a human watching the pane
+
+Status: built 2026-11-23. Source: two Claude Code sessions that supervised the Inkling-2 pi session ("Neon") through
+tmux, 2026-11-20 to 11-23. In about three hours of the second one: about 40 messages typed into Neon's pane, 60 pane
+reads, two cron watchers polling every 10 minutes.
+
+## What the supervisor did, and where it lives now
+
+| Job | How the supervisor did it | In the harness |
+|---|---|---|
+| Queue the user's work, in order | follow-ups typed into the pane, until they contradicted each other; then `QUEUE.md` as "the single source of truth" | **work queue**: `loom-pi queue add`, `loom_queue` for the agent; in every compaction summary |
+| Deliver a message to a running agent | tmux `send-keys`, Alt+Enter vs Enter, clearing the input box with 40 backspaces; one message sat unread through a 15-minute bench | **inbox**: `loom-pi tell [--now / --after]`, delivered as a steer or follow-up |
+| Standing rules added mid-run (seeded T=1.0 sweeps, low-level hrx ops, commit after each change) | appended to a hand-kept AGENTS.md, then a steer | `loom-pi tell --rule`: steered in at once, then in the system prompt of every run (a restarted session's too) and in every compaction summary |
+| Keep it going | "Continue with the next open item in QUEUE.md" whenever it stopped without a question | **auto-continue** at the end of a run with open queue items; stops after two runs without progress |
+| Escalate, don't answer | BLOCKED lines summarized to the user | `loom_ask_user` (and a run that ends in a question) stops auto-continue and raises an event |
+| Wake on news, not on a timer | first a 10-minute cron reading the pane, then an `events.log` the agent echoed into, watched with inotify | **events**, written by the harness from what it observes: `loom-pi events --wait` |
+| Liveness ("on this bench for 15 min, is it on track?") | read the pane | **watchdog**: a tool call or trial far past its typical time raises `stalled` / `long-tool`; a blocking dialog in the pane (an extension's confirm or select) unanswered for 30 s raises `question` |
+| New work for an agent that finished | typed into the pane | adding a queue item wakes an agent that is idle because it finished (not one waiting on the user) |
+| Catch a bundled change or a leak into an untouched path (Lever 1a: q1 got 24-28% slower though the lever was meant for q4) | read the numbers and reasoned | **side effects** in `loom_try`: per-kernel shifts against the champion; kernels outside the declared ones, or some faster and some slower |
+| Compaction at checkpoints (`/reload`, `/compact Keep: ...`) | watcher cron | already built: checkpoint, ledger-built summary, compact before a long wait |
+| Research to feed in | leads files, queue items | scouts; now also started on a plateau or when the hot kernel changes |
+| Release (READY-FOR-DEV-PUSH, push dev, promote main only with a devtest verdict and the user's OK) | by hand | `ready-for-release` event when `loom_finish` passes; `loom-pi release dev|main` runs the configured command, main only with `--approved` |
+| Judgment calls on progress | the supervisor's own reading | **overseer** (optional, off by default): a companion model woken by events, which may steer with evidence, start scouts, or tell the user; never edits code, never answers the user's questions, never publishes |
+
+## Design rules
+
+- Deterministic first. Everything above except the overseer is plain code: the agent's own model does the work and
+  the harness only moves messages, keeps state and raises events.
+- Events come from the harness's observations (a run ended in a question, a trial was kept, a tool has run three
+  times its usual time), never from the agent remembering to echo a line.
+- Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
+- The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
+- Delivery never interrupts a tool call: `--now` arrives at the next turn boundary (pi's steer); the default waits for
+  the run to end; `--after` waits until the current queue item is finished.
+
+## Tested end to end (2026-11-23)
+
+A real pi session (DeepSeek V4.1 Flash) under `loom-pi` in a scratch workspace, driven only with `loom-pi queue`,
+`tell` and `events --wait`, never by reading or typing into the pane except to decline one dialog:
+- it worked q1 and q2, asked about q3 with `loom_ask_user` (event `question`, no auto-continue), took the answer from
+  `loom-pi tell` and raised `queue-empty`;
+- an item that told it to stop without finishing was continued by the harness and closed;
+- found and fixed in this run: a session idle after finishing was not woken by new queue items; standing rules did
+  not reach a restarted session (now in the system prompt); a blocking dialog from a user extension (a memory
+  confirm) would have waited forever unseen (now an event);
+- the overseer (Sonnet through the companion runner), woken by an injected `kept` event describing the Inkling
+  lever 1a numbers, steered the agent to split the bundled change and find what slowed the untouched q1 path, and
+  noticed the ledger had no such trial.
+
+## Stall alarms (per-trial expectation)
+
+A running trial is `stalled` when it has run `supervise.stallFactor` (2) times what a trial like it takes at its stage:
+the recent ledger's p75 up to the end of perf while it is still there, of whole guarded trials once it reached the
+guards, long-context trials (focus long or a `-long` lever) apart. Backstops whatever the expectation: no progress
+update (the runner stamps each run) for `stallNoProgressMin` (30), or a run past `stallCeilingMin` (240). While a trial
+waits for the GPU only the ceiling applies. The old single median (8-12 min) made every guarded trial a false stall.
