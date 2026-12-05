@@ -233,6 +233,9 @@ export function plan(opts, env, cwd, { exists = fs.existsSync, home = os.homedir
     runEnv.LOOM_VENV = venv;
     runEnv.PATH = env.PATH ? `${venv}/bin${path.delimiter}${env.PATH}` : `${venv}/bin`;
   }
+  // Inside herdr, pi writes its OSC 7501 state even though herdr 0.9.5 does not answer pi's support query;
+  // extensions/herdr.ts forwards it to herdr (lib/herdrstate.ts). An explicit PI_PROGRAM_STATUS wins.
+  if (env.HERDR_ENV === "1" && env.PI_PROGRAM_STATUS === undefined) runEnv.PI_PROGRAM_STATUS = "1";
   if (!exists(path.join(workspace, "loom-distro.json"))) notes.push(`no loom-distro.json in ${workspace}; defaults apply (run \`loom-pi init\` to write one)`);
   const state = {};
   if (opts.budget) state.budgetMin = parseBudget(opts.budget);
