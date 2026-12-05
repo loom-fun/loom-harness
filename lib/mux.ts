@@ -20,6 +20,15 @@ export function paneDraft(screen: string): string | undefined {
   return lines.slice(a + 1, b).map((l) => l.replace(/^\s*❯\s?/, "").trim()).join("").trim();
 }
 
+/**
+ * A pi or Claude screen that is mid-turn (the test the orchestration monitor used on tmux screens). It also overrides
+ * herdr's state: herdr 0.9.5 said idle while pi showed Working… (pilot, 2026-12-05); its OSC 7501 support is unreleased.
+ */
+const BUSY = /(?:Working|Thinking|Compacting)(?:…|\.\.\.)/;
+
+/** A pi selector dialog waiting on a decision (its footer; seen on pi's "Trust project folder?" prompt). */
+const DIALOG = /↑↓ navigate\s+enter select/;
+
 export const isTmuxTarget = (target: string): boolean => /^%\d+$/.test(target);
 
 /** The herdr API socket, resolved as herdr does (src/config/io.rs config_dir, docs socket-api "Socket paths"). */
@@ -82,8 +91,8 @@ async function herdrPing(target: string, text: string, o: PingOpts): Promise<str
   try {
     const pane = await herdrPane(target, socket);
     const { pane: info } = await herdrCall("pane.get", { pane_id: pane }, socket);
-    if (info?.agent_status === "blocked") return `pane ${target} is blocked on a decision, not typing into it`;
     const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
+    if (info?.agent_status === "blocked" || DIALOG.test(read?.text ?? "")) return `pane ${target} is blocked on a decision, not typing into it`;
     const draft = paneDraft(read?.text ?? "");
     if (draft === undefined) return `pane ${target}: no input box found, not typing into it`;
     if (draft) return `pane ${target} has a draft (${draft.slice(0, 60)}), not typing over it`;
@@ -99,6 +108,7 @@ async function herdrPing(target: string, text: string, o: PingOpts): Promise<str
 function tmuxPing(pane: string, text: string): string | undefined {
   const cap = spawnSync("tmux", ["capture-pane", "-p", "-t", pane], { encoding: "utf-8" });
   if (cap.status !== 0) return `tmux capture-pane ${pane} failed: ${cap.stderr.trim()}`;
+  if (DIALOG.test(cap.stdout)) return `pane ${pane} is blocked on a decision, not typing into it`;
   const draft = paneDraft(cap.stdout);
   if (draft === undefined) return `pane ${pane}: no input box found, not typing into it`;
   if (draft) return `pane ${pane} has a draft (${draft.slice(0, 60)}), not typing over it`;
@@ -126,11 +136,6 @@ export interface PaneStatus {
   draft?: string;
 }
 
-/**
- * A pi or Claude screen that is mid-turn (the test the orchestration monitor used on tmux screens). It also overrides
- * herdr's state: herdr 0.9.5 said idle while pi showed Working… (pilot, 2026-12-05); its OSC 7501 support is unreleased.
- */
-const BUSY = /(?:Working|Thinking|Compacting)(?:…|\.\.\.)/;
 
 function tmux(args: string[]): string {
   const r = spawnSync("tmux", args, { encoding: "utf-8" });
@@ -155,6 +160,7 @@ export async function paneStatus(target: string, o: PingOpts = {}): Promise<Pane
     const screen = tmux(["capture-pane", "-p", "-t", target]);
     const title = tmux(["display-message", "-p", "-t", target, "#{pane_title}"]).trim();
     if (BUSY.test(screen)) return { pane: target, ...(title ? { agent: title } : {}), state: "working" };
+    if (DIALOG.test(screen)) return { pane: target, ...(title ? { agent: title } : {}), state: "blocked" };
     const draft = paneDraft(screen);
     return { pane: target, ...(title ? { agent: title } : {}), state: draft === undefined ? "unknown" : "idle", draft };
   }
@@ -166,6 +172,7 @@ export async function paneStatus(target: string, o: PingOpts = {}): Promise<Pane
   const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
   const agent = a?.name || a?.agent;
   if (BUSY.test(read?.text ?? "")) return { pane, ...(agent ? { agent } : {}), state: "working" };
+  if (DIALOG.test(read?.text ?? "")) return { pane, ...(agent ? { agent } : {}), state: "blocked" };
   const state: AgentState = ["idle", "working", "blocked", "done"].includes(status) ? status : "unknown";
   return { pane, ...(agent ? { agent } : {}), state, draft: paneDraft(read?.text ?? "") };
 }

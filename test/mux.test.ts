@@ -62,13 +62,15 @@ test("herdr: a draft, a missing input box or a blocked agent is never typed into
   const draft = await fakeHerdr(idle("half a sentence"));
   const nobox = await fakeHerdr({ ...idle(), "pane.read": { type: "pane_read", read: { text: "$ " } } });
   const blocked = await fakeHerdr({ ...idle(), "pane.get": { type: "pane_info", pane: { agent_status: "blocked" } } });
+  const dialog = await fakeHerdr({ ...idle(), "pane.read": { type: "pane_read", read: { text: `${RULE}\n Trust project folder?\n ↑↓ navigate  enter select\n${RULE}\n` } } });
   try {
     assert.match((await ping("w1:p2", "x", { socket: draft.socket, enterDelayMs: 0 }))!, /has a draft \(half a sentence\)/);
     assert.match((await ping("w1:p2", "x", { socket: nobox.socket, enterDelayMs: 0 }))!, /no input box found/);
     assert.match((await ping("w1:p2", "x", { socket: blocked.socket, enterDelayMs: 0 }))!, /blocked on a decision/);
-    for (const h of [draft, nobox, blocked]) assert.ok(!h.calls.some((c) => c.method.startsWith("pane.send")), "nothing sent");
+    assert.match((await ping("w1:p2", "x", { socket: dialog.socket, enterDelayMs: 0 }))!, /blocked on a decision/);
+    for (const h of [draft, nobox, blocked, dialog]) assert.ok(!h.calls.some((c) => c.method.startsWith("pane.send")), "nothing sent");
   } finally {
-    await Promise.all([draft.close(), nobox.close(), blocked.close()]);
+    await Promise.all([draft.close(), nobox.close(), blocked.close(), dialog.close()]);
   }
 });
 
@@ -144,6 +146,9 @@ test("tmux paneStatus: the pane title is the agent; a busy screen is working, an
     fs.writeFileSync(shot, "user@box:~$ ");
     assert.equal((await paneStatus("%99999")).state, "unknown");
     assert.equal(await readPane("%99999"), "user@box:~$ ");
+    fs.writeFileSync(shot, `${RULE}\n Trust project folder?\n → Trust\n\n ↑↓ navigate  enter select  escape/ctrl+c cancel\n${RULE}\n`);
+    assert.equal((await paneStatus("%99999")).state, "blocked");
+    assert.match((await ping("%99999", "x"))!, /blocked on a decision/);
   } finally {
     process.env.PATH = saved.PATH;
     delete process.env.FAKE_TMUX_SCREEN;
