@@ -392,7 +392,7 @@ async function doPane(opts) {
     const s = await mux.paneStatus(target);
     if (o["--json"]) return void console.log(JSON.stringify(s));
     const draft = s.draft === undefined ? "no input box" : s.draft ? `draft: ${s.draft.slice(0, 60)}` : "input empty";
-    return void console.log(`${s.pane} ${s.agent ?? "(no agent)"}: ${s.state}, ${draft}`);
+    return void console.log(`${s.pane} ${s.agent ?? "(no agent)"}: ${s.state}${s.state === "working" ? "" : `, ${draft}`}`);
   }
   const msg = text.join(" ").trim();
   if (!msg) throw new Error("usage: loom-pi pane ping TARGET TEXT");

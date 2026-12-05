@@ -122,11 +122,14 @@ export interface PaneStatus {
   /** herdr's agent name, else its kind; under tmux, the pane title (pi and Claude set it, e.g. "π - dual-bench"). */
   agent?: string;
   state: AgentState;
-  /** The input box's text ("" when empty); undefined when no input box is on screen. */
+  /** The input box's text ("" when empty); undefined when no input box is on screen or the agent is working. */
   draft?: string;
 }
 
-/** A pi or Claude screen that is mid-turn (the same test the orchestration monitor used on tmux screens). */
+/**
+ * A pi or Claude screen that is mid-turn (the test the orchestration monitor used on tmux screens). It also overrides
+ * herdr's state: herdr 0.9.5 said idle while pi showed Working… (pilot, 2026-12-05); its OSC 7501 support is unreleased.
+ */
 const BUSY = /(?:Working|Thinking|Compacting)(?:…|\.\.\.)/;
 
 function tmux(args: string[]): string {
@@ -151,8 +154,9 @@ export async function paneStatus(target: string, o: PingOpts = {}): Promise<Pane
   if (isTmuxTarget(target)) {
     const screen = tmux(["capture-pane", "-p", "-t", target]);
     const title = tmux(["display-message", "-p", "-t", target, "#{pane_title}"]).trim();
+    if (BUSY.test(screen)) return { pane: target, ...(title ? { agent: title } : {}), state: "working" };
     const draft = paneDraft(screen);
-    return { pane: target, ...(title ? { agent: title } : {}), state: BUSY.test(screen) ? "working" : draft === undefined ? "unknown" : "idle", draft };
+    return { pane: target, ...(title ? { agent: title } : {}), state: draft === undefined ? "unknown" : "idle", draft };
   }
   const socket = o.socket ?? herdrSocket();
   const pane = await herdrPane(target, socket);
@@ -160,7 +164,8 @@ export async function paneStatus(target: string, o: PingOpts = {}): Promise<Pane
   const a = (agents ?? []).find((x: any) => x.pane_id === pane);
   const status = a?.agent_status ?? (await herdrCall("pane.get", { pane_id: pane }, socket)).pane?.agent_status;
   const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
-  const state: AgentState = ["idle", "working", "blocked", "done"].includes(status) ? status : "unknown";
   const agent = a?.name || a?.agent;
+  if (BUSY.test(read?.text ?? "")) return { pane, ...(agent ? { agent } : {}), state: "working" };
+  const state: AgentState = ["idle", "working", "blocked", "done"].includes(status) ? status : "unknown";
   return { pane, ...(agent ? { agent } : {}), state, draft: paneDraft(read?.text ?? "") };
 }

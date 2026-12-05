@@ -113,6 +113,16 @@ test("herdr paneStatus: the agent's name and herdr's state, and the input box; r
   } finally {
     await h.close();
   }
+  // herdr 0.9.5 said idle while pi showed Working… (pilot): the screen wins, and a working screen has no draft.
+  const lag = await fakeHerdr({
+    "agent.list": { type: "agent_list", agents: [{ agent: "pi", name: "scratch", pane_id: "w1:p1", agent_status: "idle" }] },
+    "pane.read": { type: "pane_read", read: { text: `${RULE}\nReply with one word.\n── ⠼ Working… 0s ──\n${RULE}\n` } },
+  });
+  try {
+    assert.deepEqual(await paneStatus("scratch", { socket: lag.socket }), { pane: "w1:p1", agent: "scratch", state: "working" });
+  } finally {
+    await lag.close();
+  }
   const bare = await fakeHerdr({ "agent.list": { type: "agent_list", agents: [] }, "pane.get": { type: "pane_info", pane: { agent_status: "unknown" } }, "pane.read": { type: "pane_read", read: { text: "$ " } } });
   try {
     assert.deepEqual(await paneStatus("w3:p1", { socket: bare.socket }), { pane: "w3:p1", state: "unknown", draft: undefined });
@@ -128,7 +138,7 @@ test("tmux paneStatus: the pane title is the agent; a busy screen is working, an
   Object.assign(process.env, { PATH: `${new URL("./fixtures/tmux", import.meta.url).pathname}:${saved.PATH}`, FAKE_TMUX_SCREEN: shot, FAKE_TMUX_TITLE: "π - dual-bench" });
   try {
     fs.writeFileSync(shot, `${screen("")}\n⠋ Working...\n`);
-    assert.deepEqual(await paneStatus("%99999"), { pane: "%99999", agent: "π - dual-bench", state: "working", draft: "" });
+    assert.deepEqual(await paneStatus("%99999"), { pane: "%99999", agent: "π - dual-bench", state: "working" });
     fs.writeFileSync(shot, screen("half"));
     assert.deepEqual(await paneStatus("%99999"), { pane: "%99999", agent: "π - dual-bench", state: "idle", draft: "half" });
     fs.writeFileSync(shot, "user@box:~$ ");
