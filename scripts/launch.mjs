@@ -31,6 +31,10 @@ usage:
                               message the running agent without touching its pane: delivered when its run ends
                               (default), at the next turn boundary (--now), after the current queue item (--after);
                               --rule adds a standing rule it keeps after every compaction
+  loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT]
+                              another agent's pane, under tmux (%N) or herdr (pane id or agent name): state shows the
+                              agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
+                              Enter unless a draft is there or the agent is blocked (docs/terminal-mux.md)
   loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]
                               the work queue the agent follows, in order (no arguments: list it)
   loom-pi events [--wait] [--from N] [--type T]... [--timeout MIN] [--json]
@@ -105,7 +109,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -378,6 +382,27 @@ function options(rest, valued, bare) {
   return out;
 }
 
+async function doPane(opts) {
+  const mux = await import("../lib/mux.ts");
+  const o = options(opts.rest, ["--lines"], ["--json"]);
+  const [sub, target, ...text] = o._;
+  if (!["state", "read", "ping"].includes(sub) || !target) throw new Error("usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT]");
+  if (sub === "read") return void console.log((await mux.readPane(target, o["--lines"] ? Number(o["--lines"][0]) : undefined)).replace(/\n$/, ""));
+  if (sub === "state") {
+    const s = await mux.paneStatus(target);
+    if (o["--json"]) return void console.log(JSON.stringify(s));
+    const draft = s.draft === undefined ? "no input box" : s.draft ? `draft: ${s.draft.slice(0, 60)}` : "input empty";
+    return void console.log(`${s.pane} ${s.agent ?? "(no agent)"}: ${s.state}, ${draft}`);
+  }
+  const msg = text.join(" ").trim();
+  if (!msg) throw new Error("usage: loom-pi pane ping TARGET TEXT");
+  const err = await mux.ping(target, msg);
+  if (err) {
+    console.error(err);
+    process.exitCode = 1;
+  } else console.log(`sent to ${target}`);
+}
+
 async function doTell(opts, cwd) {
   const { loadConfig } = await import("../lib/config.ts");
   const inbox = await import("../lib/inbox.ts");
@@ -630,6 +655,7 @@ export async function main(argv) {
   if (opts.cmd === "leads") return doLeads(opts, cwd);
   if (opts.cmd === "scout") return doScout(opts, cwd);
   if (opts.cmd === "tell") return doTell(opts, cwd);
+  if (opts.cmd === "pane") return doPane(opts);
   if (opts.cmd === "queue") return doQueue(opts, cwd);
   if (opts.cmd === "events") return doEvents(opts, cwd);
   if (opts.cmd === "release") return doRelease(opts, cwd);

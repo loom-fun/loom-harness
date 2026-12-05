@@ -1,9 +1,10 @@
 // lib/mux.ts against a fake herdr server on a Unix socket: what is sent, in what order, and what is refused.
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { test } from "node:test";
-import { herdrCall, herdrSocket, isTmuxTarget, ping } from "../lib/mux.ts";
+import { herdrCall, herdrSocket, isTmuxTarget, paneStatus, ping, readPane } from "../lib/mux.ts";
 import { tmp } from "./helpers.ts";
 
 const RULE = "─".repeat(20);
@@ -93,5 +94,45 @@ test("herdrCall times out on a server that never answers", async () => {
     await assert.rejects(herdrCall("ping", {}, socket, 50), /herdr ping: no answer in 50 ms/);
   } finally {
     server.close();
+  }
+});
+
+test("herdr paneStatus: the agent's name and herdr's state, and the input box; readPane returns the last lines", async () => {
+  const h = await fakeHerdr({
+    "agent.list": { type: "agent_list", agents: [{ agent: "devtest", pane_id: "w1:p2", agent_status: "working" }] },
+    "pane.read": { type: "pane_read", read: { text: screen("") } },
+  });
+  try {
+    assert.deepEqual(await paneStatus("devtest", { socket: h.socket }), { pane: "w1:p2", agent: "devtest", state: "working", draft: "" });
+    assert.deepEqual(await paneStatus("w1:p2", { socket: h.socket }), { pane: "w1:p2", agent: "devtest", state: "working", draft: "" });
+    assert.equal(await readPane("w1:p2", 2, { socket: h.socket }), `${RULE}\n  status line`);
+  } finally {
+    await h.close();
+  }
+  const bare = await fakeHerdr({ "agent.list": { type: "agent_list", agents: [] }, "pane.get": { type: "pane_info", pane: { agent_status: "unknown" } }, "pane.read": { type: "pane_read", read: { text: "$ " } } });
+  try {
+    assert.deepEqual(await paneStatus("w3:p1", { socket: bare.socket }), { pane: "w3:p1", state: "unknown", draft: undefined });
+  } finally {
+    await bare.close();
+  }
+});
+
+test("tmux paneStatus: the pane title is the agent; a busy screen is working, an input box idle, a shell unknown", async () => {
+  // A fixture dir, not tmp(): /tmp may be noexec, and then the real tmux would answer. %99999 fails there if it ever does.
+  const shot = path.join(tmp("faketmux-"), "screen");
+  const saved = { ...process.env };
+  Object.assign(process.env, { PATH: `${new URL("./fixtures/tmux", import.meta.url).pathname}:${saved.PATH}`, FAKE_TMUX_SCREEN: shot, FAKE_TMUX_TITLE: "π - dual-bench" });
+  try {
+    fs.writeFileSync(shot, `${screen("")}\n⠋ Working...\n`);
+    assert.deepEqual(await paneStatus("%99999"), { pane: "%99999", agent: "π - dual-bench", state: "working", draft: "" });
+    fs.writeFileSync(shot, screen("half"));
+    assert.deepEqual(await paneStatus("%99999"), { pane: "%99999", agent: "π - dual-bench", state: "idle", draft: "half" });
+    fs.writeFileSync(shot, "user@box:~$ ");
+    assert.equal((await paneStatus("%99999")).state, "unknown");
+    assert.equal(await readPane("%99999"), "user@box:~$ ");
+  } finally {
+    process.env.PATH = saved.PATH;
+    delete process.env.FAKE_TMUX_SCREEN;
+    delete process.env.FAKE_TMUX_TITLE;
   }
 });

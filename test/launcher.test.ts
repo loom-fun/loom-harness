@@ -29,6 +29,7 @@ test("arguments: workspace, options, and everything after -- belongs to pi", () 
 
 test("subcommands are recognised and unknown launcher options are errors, not passed to pi", () => {
   assert.equal(parseArgs(["doctor"]).cmd, "doctor");
+  assert.deepEqual([parseArgs(["pane", "state", "%6"]).cmd, parseArgs(["pane", "state", "%6"]).rest], ["pane", ["state", "%6"]]);
   assert.equal(parseArgs(["trace", "summary"]).cmd, "trace");
   assert.deepEqual(parseArgs(["trace", "summary"]).rest, ["summary"]);
   assert.throws(() => parseArgs(["--modle", "x"]), /unknown option --modle/);

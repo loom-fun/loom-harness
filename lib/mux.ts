@@ -3,7 +3,8 @@
  *
  * A target `%N` is a tmux pane. Anything else is a herdr pane id (`w1:p2`) or a herdr agent name, on the herdr server
  * of $HERDR_SOCKET_PATH, else $HERDR_SESSION, else the default session. Neither backend types over a draft in the
- * input box; herdr also refuses a pane whose agent is blocked on a decision. Errors come back as a string, never thrown.
+ * input box; herdr also refuses a pane whose agent is blocked on a decision. ping's errors come back as a string, never
+ * thrown; paneStatus and readPane throw.
  */
 import { spawnSync } from "node:child_process";
 import * as net from "node:net";
@@ -107,4 +108,54 @@ function tmuxPing(pane: string, text: string): string | undefined {
 /** Type one line into an agent's input box and press Enter; an error string when it was not done. */
 export async function ping(target: string, text: string, o: PingOpts = {}): Promise<string | undefined> {
   return isTmuxTarget(target) ? tmuxPing(target, text) : herdrPing(target, text, o);
+}
+
+export type AgentState = "idle" | "working" | "blocked" | "done" | "unknown";
+
+export interface PaneStatus {
+  /** The pane id (`%N` or `w1:p2`). */
+  pane: string;
+  /** herdr's agent name; under tmux, the pane title (pi and Claude set it, e.g. "π - dual-bench"). */
+  agent?: string;
+  state: AgentState;
+  /** The input box's text ("" when empty); undefined when no input box is on screen. */
+  draft?: string;
+}
+
+/** A pi or Claude screen that is mid-turn (the same test the orchestration monitor used on tmux screens). */
+const BUSY = /(?:Working|Thinking|Compacting)(?:…|\.\.\.)/;
+
+function tmux(args: string[]): string {
+  const r = spawnSync("tmux", args, { encoding: "utf-8" });
+  if (r.status !== 0) throw new Error(`tmux ${args[0]} ${args.at(-1)} failed: ${(r.stderr || "").trim()}`);
+  return r.stdout;
+}
+
+/** The visible screen of a pane (its last `lines` lines when given). */
+export async function readPane(target: string, lines?: number, o: PingOpts = {}): Promise<string> {
+  let text: string;
+  if (isTmuxTarget(target)) text = tmux(["capture-pane", "-p", "-t", target]);
+  else {
+    const socket = o.socket ?? herdrSocket();
+    text = (await herdrCall("pane.read", { pane_id: await herdrPane(target, socket), source: "visible" }, socket)).read?.text ?? "";
+  }
+  return lines ? text.replace(/\n+$/, "").split("\n").slice(-lines).join("\n") : text;
+}
+
+/** Which agent a pane holds and whether it is busy: herdr's own state, or under tmux the title and the screen. */
+export async function paneStatus(target: string, o: PingOpts = {}): Promise<PaneStatus> {
+  if (isTmuxTarget(target)) {
+    const screen = tmux(["capture-pane", "-p", "-t", target]);
+    const title = tmux(["display-message", "-p", "-t", target, "#{pane_title}"]).trim();
+    const draft = paneDraft(screen);
+    return { pane: target, ...(title ? { agent: title } : {}), state: BUSY.test(screen) ? "working" : draft === undefined ? "unknown" : "idle", draft };
+  }
+  const socket = o.socket ?? herdrSocket();
+  const pane = await herdrPane(target, socket);
+  const { agents } = await herdrCall("agent.list", {}, socket);
+  const a = (agents ?? []).find((x: any) => x.pane_id === pane);
+  const status = a?.agent_status ?? (await herdrCall("pane.get", { pane_id: pane }, socket)).pane?.agent_status;
+  const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
+  const state: AgentState = ["idle", "working", "blocked", "done"].includes(status) ? status : "unknown";
+  return { pane, ...(a?.agent ? { agent: a.agent } : {}), state, draft: paneDraft(read?.text ?? "") };
 }
