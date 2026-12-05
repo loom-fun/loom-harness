@@ -33,8 +33,8 @@ move one at a time. And messaging stays keystrokes in both: real delivery to pi 
 ## Agent state
 
 pi 1.5 reports its own state (idle, working, done, blocked, error) to the terminal over OSC 7501. herdr's main branch
-reads it (3e31b84e, #6349) but no release has it yet; until one does, herdr finds pi's state from the screen and misses
-`blocked`. Claude Code's state in herdr comes from screen rules.
+reads it (3e31b84e, #6349) but no release has it yet, so `extensions/herdr.ts` forwards it (delete it once a release
+does). Claude Code's state in herdr comes from screen rules.
 
 ## Pilot (2026-12-05)
 
@@ -45,8 +45,13 @@ A scratch pi agent in its own herdr session, driven only through `loom-pi pane`:
 - herdr 0.9.5 reported the agent `idle` while it showed `Working…`, and `idle` while pi's "Trust project folder?"
   dialog waited for an answer. `lib/mux.ts` therefore reads the screen too: a busy screen is `working`, a pi selector
   dialog (`↑↓ navigate  enter select`) is `blocked`, and ping refuses both.
-- So herdr's own state, sidebar and `agent wait` are not yet reliable for pi. They become so when pi's OSC 7501
-  reports reach herdr (next herdr release), or when pi reports to herdr itself (`pane.report_agent`).
+- So herdr's own state, sidebar and `agent wait` were not reliable for pi.
+
+With `extensions/herdr.ts` (pi's own OSC 7501 state forwarded with `pane.report_agent`; `loom-pi` sets
+`PI_PROGRAM_STATUS=1` inside herdr), a second pilot read herdr's own `agent.list`: idle, working from the moment a
+message landed, idle when the run ended; blocked while a confirm dialog waited and idle once it closed; and the agent
+released when pi quit. One gap: pi's project-trust prompt comes before pi loads extensions, so herdr still says idle
+there; `loom-pi pane state` reports it blocked from the screen.
 
 ## Order of work
 
