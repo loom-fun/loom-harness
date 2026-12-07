@@ -568,7 +568,9 @@ export default function (piBase: ExtensionAPI) {
       autoContinue: cfg.supervise.autoContinue,
       maxIdleContinues: cfg.supervise.maxIdleContinues,
       emptyAnnounced: memo().emptyVersion === queueVersion(cfg.stateDir),
-      keepFed: cfg.supervise.keepFed,
+      // Only where trials run (a perf command): lanes without loom_try got 298 nudges to submit one in the week of
+      // 2026-11-29, each answered with "no candidate to submit" (/tmp/costan/perf-review.md item 7).
+      keepFed: cfg.supervise.keepFed && !!cfg.commands.perf,
       retryTransient: cfg.supervise.retryTransient,
       profileHint: cfg.supervise.profileFirst ? profileHint(readState(cfg.stateDir)) : undefined,
       transientStops: readTransient(cfg.stateDir, Date.now(), transientWindowMs(cfg.supervise.transientBackoff)).stops,

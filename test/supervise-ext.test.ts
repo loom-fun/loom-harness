@@ -196,7 +196,7 @@ test("end of a run: nothing in the queue is idle, a finished queue is announced 
 });
 
 test("keep fed (on by default): an end with no trial measuring or queued gets one nudge to submit the next candidate, then idle as before", async () => {
-  const h = harness();
+  const h = harness({ commands: { perf: "perf.sh {pkg}" } });
   await h.fire("session_start");
   await h.end("Analysed the profile; nothing submitted.");
   assert.equal(h.sent.length, 1);
@@ -308,12 +308,19 @@ test("transientBackoff: each rung waits a jittered 5-10 min instead of re-prompt
   }
 });
 
+test("no keep-fed nudge where trials do not run (no perf command): the lane has no loom_try to feed", async () => {
+  const h = harness();
+  await h.fire("session_start");
+  await h.end("Wrote the brief for the next kernel.");
+  assert.ok(!h.sent.some((m) => /loom_try|Keep the GPU fed/.test(m.content)), JSON.stringify(h.sent));
+});
+
 test("keep fed after a compaction before a wait: the settle skipped while the harness compacted is decided once it is done", async () => {
   mock.timers.enable({ apis: ["setInterval"] });
   try {
     const { markCompacting, clearCompacting } = await import("../lib/compaction.ts");
     const { enqueue, takeNext } = await import("../lib/queue.ts");
-    const h = harness();
+    const h = harness({ commands: { perf: "perf.sh {pkg}" } });
     await h.fire("session_start");
     enqueue(h.cfg.stateDir, { frozen: { trial: "t44", commit: "c", tree: "x", submittedAt: new Date().toISOString() }, input: { lever: "guards" } } as any);
     takeNext(h.cfg.stateDir);
@@ -734,7 +741,7 @@ test("keep fed per machine: three machines (local, rig2, rig3), two trials measu
     const { enqueue, takeNext } = await import("../lib/queue.ts");
     const boxes = ["rig2", "rig3"].map((name) => ({ name, host: `u@${name}`, enabled: true }));
     for (const [machines, want] of [[true, 1], [false, 0]] as const) {
-      const h = harness({ boxes, supervise: { keepFedMachines: machines } });
+      const h = harness({ boxes, commands: { perf: "perf.sh {pkg}" }, supervise: { keepFedMachines: machines } });
       await h.fire("session_start");
       for (const t of ["t5", "t6"]) {
         enqueue(h.cfg.stateDir, { frozen: { trial: t, commit: "c", tree: "x", submittedAt: new Date().toISOString() }, input: { lever: "guards" } } as any);
