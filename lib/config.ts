@@ -766,6 +766,11 @@ export interface LoomConfig {
    */
   fastTrack: { enabled: boolean; minLowerPct: number; floorMult: number };
   /**
+   * A trial whose lever names "transfer from <sibling>/<trial>" reports the share of that trial's measured gain it
+   * reproduced here, and flags a share under minPct (lib/transfer.ts). Off by default.
+   */
+  transferCheck: { enabled: boolean; minPct: number };
+  /**
    * Automatic shared closed-door lever log (user request 2026-11-28, lib/closeddoors.ts; process fix, never blocks).
    * Concluded rejected/worse/noise trials append to `file` (default `.loom-distro/closed-doors.jsonl`); sibling
    * workspaces listed in `share` are also consulted (matching families). Surfaced in post-compaction resume,
@@ -1060,6 +1065,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },
     fastTrack: { enabled: false, minLowerPct: 1, floorMult: 3, ...(raw.fastTrack ?? {}) },
+    transferCheck: { enabled: false, minPct: 90, ...(raw.transferCheck ?? {}) },
     closedDoors: { enabled: false, share: [], conditions: false, ...(raw.closedDoors ?? {}) },
     hfMessage: { rewrite: "off", ...(raw.hfMessage ?? {}) },
     autoRelease: { enabled: false, holdWhileTesting: false, minHours: 3, minGainPct: 1, target: "dev", ...(raw.autoRelease ?? {}), devtest: { inbox: "devtest/inbox", ...(raw.autoRelease?.devtest ?? {}) } },

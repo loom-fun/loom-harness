@@ -479,6 +479,14 @@ materially different mechanism or another hot spot; from `escalate` on it asks f
 first. A note on the result, never a refusal (the same-cause streak rule is the one that refuses). From KernelForge's
 search policy (AMD-AGI/Hyperloom, MIT).
 
+Transfer check (`transferCheck`: {enabled, minPct: 90}; off by default; lib/transfer.ts): a trial whose lever names
+"transfer from <sibling>/<trial>" (the auto-feed's sibling transfers do; an agent porting by hand can write it too) gets a
+line comparing its measured gain per metric with the gain that sibling trial measured when it was kept (the geometric
+mean of its paired rounds): "Transfer from qwen35/t91 reproduced dec_tps 80% (here +8.0%, there +10.0%)", and under
+minPct a reminder that the gain did not fully carry over. A note only; the trial is decided by its own measurement. From
+KernelForge's warm start, which adopts a past solution only when it reproduces 90% of its recorded speedup
+(AMD-AGI/Hyperloom, MIT).
+
 Both forms of `loom-pi init` also write the workspace's `.pi/settings.json` (merged into an existing one): every global `pi-cached-compaction` package pinned off with `"extensions": ["!**"]` (its summary would replace the harness's handoff, so the agent resumes nothing; qwen35 2026-11-26 05:50) and the mail extension. `loom-pi doctor` fails "compaction owner" when a global pi-cached-compaction is left on in the workspace (`compactionOwnerCheck`).
 `loom-pi box-setup [BOX...]` (lib/boxsetup.ts): this workspace's subtree on the boxes: creates the mapped workspace dir, ships and verifies the inputs of the box's commands, and checks that the model files cfg.json names (*.gguf) exist at their mapped paths, printing the rsync for missing ones (it does not copy models itself).
 `gpuShare` (default 1): a workspace's weight in the shared GPU queues: among waiters of the same priority the longer weighted wait goes first (equal weights: first come, first served); lock records and status show the workspace.

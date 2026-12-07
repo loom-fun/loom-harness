@@ -44,6 +44,7 @@ import { type Lead, deliverLeads, leadStates, recordLead } from "./leads.ts";
 import { diffSignature, formatCandidates, leadLocked, leadStreakBreached, nearDuplicate, policyReview, rankCandidates, staleHighValue } from "./creativity.ts";
 import { findPriorAttempts, formatPriorAttempts, recordTrialClosedDoor } from "./closeddoors.ts";
 import { diversifyNote } from "./diversify.ts";
+import { claimedGains, reproductionNote, transferSource } from "./transfer.ts";
 import { globToRegExp, verifyProtected } from "./protect.ts";
 import { overlap } from "./scout.ts";
 import { dirtyChoices, makeClean } from "./cleanchoices.ts";
@@ -700,6 +701,10 @@ export async function runFrozen(d: TrialDeps, input: TryInput, frozen: Frozen): 
   if (sn && result.status !== "kept" && result.status !== "baseline") result = { ...result, summary: `${result.summary}\n${sn}` };
   const dn = result.status === "kept" || result.status === "baseline" ? undefined : diversifyNote(d.cfg, d.ledger);
   if (dn) result = { ...result, summary: `${result.summary}\n${dn}` };
+  const port = d.cfg.transferCheck.enabled && result.comparisons ? transferSource(input.lever) : undefined;
+  const claimed = port && claimedGains(d.cfg, port);
+  const rn = port && claimed && reproductionNote(port, claimed, result.comparisons!, d.cfg.transferCheck.minPct);
+  if (rn) result = { ...result, summary: `${result.summary}\n${rn}` };
   return holder.notes.length ? { ...result, notes: holder.notes, summary: `${result.summary}\n${holder.notes.join("\n")}` } : result;
 }
 
