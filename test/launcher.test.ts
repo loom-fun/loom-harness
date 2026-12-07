@@ -266,3 +266,21 @@ test("launch: the agent's pi gets the workspace's configured venv first (LOOM_VE
   assert.equal(p.env.LOOM_VENV, "/h/loom/.venv03");
   assert.equal(p.env.PATH, "/h/loom/.venv03/bin:/usr/bin");
 });
+
+test("every start turns a global pi-cached-compaction off in the workspace, keeping the project's other settings", () => {
+  const ws = tmp("ws-");
+  const agentDir = tmp("agent-");
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: "." }));
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-cached-compaction@0.2.0", "npm:pi-todo-lite@0.3.0"] }));
+  fs.mkdirSync(path.join(ws, ".pi"));
+  // A lane's own settings, written without the pin (qwen38dual, 2026-12-03).
+  fs.writeFileSync(path.join(ws, ".pi", "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 40000 } }));
+  const r = spawnSync(`${ROOT}/bin/loom-pi`, [ws], { cwd: ws, encoding: "utf-8", env: { ...process.env, LOOM_PI_BIN: "/bin/true", PI_CODING_AGENT_DIR: agentDir } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /pi-cached-compaction@0\.2\.0 was on in this workspace/);
+  const s = JSON.parse(fs.readFileSync(path.join(ws, ".pi", "settings.json"), "utf-8"));
+  assert.deepEqual(s.packages, [{ source: "npm:pi-cached-compaction@0.2.0", extensions: ["!**"] }]);
+  assert.equal(s.compaction.keepRecentTokens, 40000);
+  const again = spawnSync(`${ROOT}/bin/loom-pi`, [ws], { cwd: ws, encoding: "utf-8", env: { ...process.env, LOOM_PI_BIN: "/bin/true", PI_CODING_AGENT_DIR: agentDir } });
+  assert.doesNotMatch(again.stderr, /was on in this workspace/, "pinned: nothing to do");
+});

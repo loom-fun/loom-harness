@@ -557,12 +557,30 @@ async function doInitFrom(opts, cwd) {
   await writePiSettings(ws);
 }
 
-async function writePiSettings(ws) {
+/**
+ * Before every start: a global pi-cached-compaction left on in this workspace replaces the harness's compaction summary
+ * (the handoff the agent resumes from). The qwen38dual lanes had a .pi/settings.json written without the pin and logged
+ * that incident on every compaction (2026-12-03..05), so the launcher writes the pin itself, as init does.
+ */
+async function ensureCompactionOwner(ws, agentDir) {
+  const { cachedCompactionLeftOn } = await import("../lib/initws.ts");
+  const read = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf-8")) : undefined);
+  let left = [];
+  try {
+    left = cachedCompactionLeftOn(read(path.join(agentDir, "settings.json")), read(path.join(ws, ".pi", "settings.json")));
+  } catch (e) {
+    return void console.error(`loom-pi: could not check the compaction owner: ${e.message}`);
+  }
+  if (!left.length) return;
+  console.error(`loom-pi: ${left.join(", ")} was on in this workspace (its summary would replace the harness's handoff); turning it off here:`);
+  await writePiSettings(ws, agentDir);
+}
+
+async function writePiSettings(ws, agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent")) {
   // .pi/settings.json: the global pi-cached-compaction off in this project (its summary would replace the harness's
   // handoff) and the mail extension; an existing file is merged, not replaced.
   const { piProjectSettings } = await import("../lib/initws.ts");
   const read = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf-8")) : undefined);
-  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
   const file = path.join(ws, ".pi", "settings.json");
   const next = piProjectSettings(read(path.join(agentDir, "settings.json")), read(file), ROOT);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -618,6 +636,7 @@ async function doHeadless(opts, cwd) {
   const totalMin = state.budget?.totalMin;
   const sessionDir = path.join(cfg.stateDir, "sessions");
   fs.mkdirSync(sessionDir, { recursive: true });
+  await ensureCompactionOwner(p.cwd, p.env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent"));
   const r = await runTask({
     cmd: p.cmd,
     cwd: p.cwd,
@@ -971,6 +990,7 @@ export async function main(argv) {
   }
   applyState(await loadLib(), p.cwd, p.state);
   recordLaunch(await loadLib(), p.cwd, argv, opts);
+  await ensureCompactionOwner(p.cwd, p.env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent"));
   const child = spawn(p.cmd, p.args, { cwd: p.cwd, env: { ...process.env, ...p.env }, stdio: "inherit" });
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 }
