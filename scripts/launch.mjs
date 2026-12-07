@@ -76,9 +76,10 @@ usage:
                               research rounds (lib/researchround.ts): --question records a question for the next round;
                               --once runs one round now; otherwise starts the scheduled loop (job supervise-research)
   loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority P] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait S]
-              | unlock GPU ID | run GPU [lock options] -- CMD...
+              | unlock GPU ID | run GPU [lock options] -- CMD... | halt-clear BOX --reason TEXT
                               one lock per GPU (lib/gpulock.ts): waiters by priority (trial, quality, replay, other)
-                              then first come; lock follows --pid (default: the calling shell); run holds it for CMD
+                              then first come; lock follows --pid (default: the calling shell); run holds it for CMD;
+                              halt-clear: a box runner's HALT, after a health check (lib/boxrun.ts)
   loom-pi lint PKG [--vs PKG | --all]
                               the static lint of a built package (lib/lint.ts): concurrent write/read hazards and
                               approximate math; findings new vs --vs (default: the champion's package), or --all;

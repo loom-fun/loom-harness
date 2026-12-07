@@ -40,6 +40,7 @@ test("with no such herdr workspace it is created and its first tab named; a name
   assert.deepEqual(f.calls[3], ["tab", "rename", "w2:t1", "system"]);
   assert.throws(() => startInHerdr({ name: "system", dir: "/w", label: "x", loomPi: "l", herdr: fakeHerdr({ agents: [{ name: "system" }] }).herdr }), /already has an agent named system/);
   assert.throws(() => startInHerdr({ name: "bad name", dir: "/w", label: "x", loomPi: "l", herdr: f.herdr }), /agent name must match/);
+  assert.throws(() => startInHerdr({ name: "Kernels", dir: "/w", label: "x", loomPi: "l", herdr: f.herdr }), /\[a-z\]\[a-z0-9_-\]\{0,31\}/, "herdr takes lowercase names only");
 });
 
 test("the agent is named once herdr detects it in its pane, or the caller is told it did not appear", async () => {

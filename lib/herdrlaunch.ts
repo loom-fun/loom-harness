@@ -52,7 +52,8 @@ const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** Open the tab and start the agent; returns its pane id. `loomPi` is the launcher, `piArgs` go to pi after `--`. */
 export function startInHerdr(o: { name: string; dir: string; label: string; loomPi: string; piArgs?: string[]; herdr?: Herdr }): { pane: string; workspace: string; created: boolean } {
   const herdr = o.herdr ?? herdrCli;
-  if (!/^[\w.-]{1,40}$/.test(o.name)) throw new Error(`agent name must match [\\w.-]{1,40}: ${o.name}`);
+  // herdr's own rule for agent names (herdr --skill): lowercase, unique among live agents.
+  if (!/^[a-z][a-z0-9_-]{0,31}$/.test(o.name)) throw new Error(`agent name must match [a-z][a-z0-9_-]{0,31} (herdr's rule): ${o.name}`);
   if ((herdr(["agent", "list"]).agents ?? []).some((a: any) => a.name === o.name)) throw new Error(`herdr already has an agent named ${o.name}`);
   const env = ["--env", `LOOM_MAIL_ROLE=${o.name}`];
   const ws = (herdr(["workspace", "list"]).workspaces ?? []).find((w: any) => w.label === o.label);

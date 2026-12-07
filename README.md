@@ -21,6 +21,7 @@ harness roles: companions, orchestrator, research rounds and release-note rewrit
 
 ## Docs
 
+- `docs/getting-started.md`: start a project's agents in herdr, open them, watch them, talk to them
 - `DESIGN.md`: the design and the evidence behind it
 - `docs/architecture.md`: how the pieces fit
 - `docs/trace-schema.md`: the trace format

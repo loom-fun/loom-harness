@@ -1,0 +1,136 @@
+# Getting started: run and watch your agents
+
+How to start a project's agents, open them, see what they are doing and talk to them. The agents run in
+[herdr](https://github.com/herdrdev/herdr), a terminal workspace manager that knows about agents; `loom-pi` (this
+repo's `bin/loom-pi`) starts and drives them. Why things work the way they do is in DESIGN.md and
+docs/architecture.md; this page is only the how.
+
+## 1. Once per machine
+
+You need:
+- **Node.js** and **pi** 1.5 or newer (`pi --version`), with your model provider set up in `~/.pi/agent/models.json`.
+- **This repo**, and `bin/loom-pi` on your PATH (or call it by its full path), e.g.
+  `ln -s ~/Projects/loom-harness/bin/loom-pi ~/.local/bin/loom-pi`.
+- **herdr** 0.9.5 or newer (`herdr --version`). Start its server once: running `herdr` starts it and attaches you.
+  Closing the terminal or detaching (`ctrl+b q`) leaves every agent running; `herdr server stop` stops them all.
+
+## 2. A project is a workspace; its agents are named herdr agents
+
+A **workspace** is a directory with a `loom-distro.json` (start from `config/loom-distro.example.json`; `loom-pi init`
+writes one). One herdr **workspace** per project holds that project's agents, one tab each:
+
+```sh
+loom-pi pane new NAME DIR --herdr-workspace PROJECT -- --model provider/main-model --thinking xhigh
+```
+
+- `NAME` is the agent's name: lowercase letters, digits, `-` and `_` (herdr's rule). Everything else addresses it by
+  this name: `loom-pi pane ...`, mail and posts.
+- `DIR` is the workspace. `--herdr-workspace` is the herdr workspace (created when missing; default: DIR's parent
+  folder name). Everything after `--` goes to pi; add `--continue` to pick up that workspace's last conversation.
+- It opens a tab `NAME`, starts loom-pi there, trusts the folder for pi, sets the agent's mail role to `NAME`, and
+  names it in herdr once it is up. The agent then waits for its first message:
+
+```sh
+loom-pi pane ping NAME "Read KICKOFF.md, then start the work queue."
+```
+
+The current fleet (2026-12-06), for example:
+
+| herdr workspace | agent | workspace directory | what it does |
+|---|---|---|---|
+| `qwen38dual` | `kernels` | `~/Projects/loom/work/qwen38dual-mains/kernels` | main for tracks gfx1201, igpu, prof, bench |
+| `qwen38dual` | `system` | `~/Projects/loom/work/qwen38dual-mains/system` | main for tracks platform, longctx, design, research |
+| `qwen4` | `qwen4` | `~/Projects/loom/work/qwen4-35b` | queue: review HF PR #1, then idea scouting |
+
+## 3. Open your agents
+
+```sh
+herdr                      # attach to herdr (starts it if needed)
+herdr agent attach kernels # go straight to one agent's terminal
+```
+
+Inside herdr (prefix `ctrl+b`: press it, release, then the key; `ctrl+b ?` lists every binding):
+
+| keys | does |
+|---|---|
+| `ctrl+b w` | pick a workspace (one per project) |
+| `ctrl+b g` | goto picker: every agent by name, jump to one |
+| `ctrl+b 1`..`9`, `n`, `p` | tab by number, next, previous |
+| `ctrl+b b` | toggle the sidebar (agents and their state: idle, working, blocked) |
+| `ctrl+b z` | zoom the pane |
+| `ctrl+b q` | detach; the agents keep running |
+
+In an agent's pane you are typing to pi: `esc` interrupts the current run, `ctrl+c` twice (or `ctrl+d` on an empty
+input) quits that agent. Typing into a pane works, but prefer the commands below: they never clobber a half-typed
+draft and they do not wake an agent for nothing.
+
+## 4. See what they are doing without opening them
+
+```sh
+loom-pi pane state kernels           # idle / working / blocked, and any draft in its input
+loom-pi pane read kernels --lines 40 # its screen
+loom-pi pane wait kernels            # block until it is idle, done or blocked
+loom-pi digest --changed ~/Projects/loom/work/qwen38dual-mains/* ~/Projects/loom/work/qwen4-35b
+                                     # one line per workspace and its new events, or "no changes"
+loom-pi status                       # in a workspace: champion, queue, trials, jobs, events
+loom-pi gpu status dualrig            # who holds the box and who is queued
+node scripts/mail.mjs posts          # what the agents told each other (loom_post)
+python3 tools/cost-week.py --since 2026-12-06   # what it cost, and why
+```
+
+## 5. Talk to them
+
+From inside the agent's workspace directory:
+
+```sh
+loom-pi tell "TEXT"         # delivered when its current run ends
+loom-pi tell --now "TEXT"   # at its next turn boundary
+loom-pi tell --wake "TEXT"  # with its next wake-up if it is idle waiting on a job (notes that can wait: cheaper)
+loom-pi tell --rule "TEXT"  # a standing rule it keeps for the rest of the run
+loom-pi queue add "TITLE" --detail "..."   # work items, done in order; loom-pi queue lists them
+```
+
+Or from anywhere, by name: `loom-pi pane ping NAME "TEXT"` (types it in; refuses over a draft or a dialog).
+
+When an agent needs you it says so: a `question` or `stalled` event (`loom-pi status`, `loom-pi digest`), or a
+`loom_block` it raised (an approval with its recommendation). Answer with `loom-pi tell` in its workspace; the
+answer wakes it and ends the block.
+
+## 6. GPU boxes
+
+GPU work on a box with its own runner (`boxes[].safeRun` in loom-distro.json, e.g. dualrig's safe-run) goes through
+the harness: agents call `job_start` with `box`, it queues by priority, runs, and wakes them with the result. When a
+run halts the box, the agent that hit it gets a fault report, and clearing the halt is your call:
+
+```sh
+loom-pi gpu halt-clear dualrig --reason "reviewed dmesg; the faulting script is in DENY"
+```
+
+It shows the HALT, checks the box's health and moves the HALT aside with your reason.
+
+## 7. One main for several lanes
+
+A main agent can drive several lane clones as **tracks** instead of one agent per lane. In the main's
+loom-distro.json:
+
+```json
+"tracks": { "gfx1201": "../../qwen38dual-lanes/dual-gfx1201", "igpu": "../../qwen38dual-lanes/dual-igpu" },
+"companions": { "implementer": { "model": "provider/implementer-model" } },
+"locks": { "root": "~/.cache/loom-locks/qwen38dual" }
+```
+
+The main passes `track` to `job_start`, `job_status`, `loom_note` and `loom_implement`; implementers (a cheaper model,
+one per track at once) make the edits and builds while the main keeps thinking. Two mains on one box share
+`locks.root` so they queue on the same lock. A KICKOFF.md in the main's directory tells it its tracks and rules;
+`~/Projects/loom/work/qwen38dual-mains/*/KICKOFF.md` are examples.
+
+## 8. Stop and restart
+
+```sh
+loom-pi pause --reason "TEXT"   # in the workspace: it checkpoints and writes a handoff, then stays idle
+loom-pi resume                  # checks what changed while paused, then continues
+```
+
+To restart an agent: quit it in its pane (`ctrl+c` twice), then `loom-pi pane new NAME DIR ... -- ... --continue`
+in a new tab, or plain `loom-pi DIR -- --continue` in the same pane. `loom-pi reload` loads new harness code into
+running agents at a safe moment.
