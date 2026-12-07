@@ -849,6 +849,11 @@ export interface LoomConfig {
    * (companions.implementer: its model, effort, timeout; default piModel). Off: the tool and its guidance are gone.
    */
   implement: { enabled: boolean };
+  /**
+   * Lane workspaces this main agent drives (lib/tracks.ts): name -> directory (relative to this workspace in the file,
+   * absolute here). job_start, job_status, job_stop, loom_note and loom_implement take `track` to act there.
+   */
+  tracks: Record<string, string>;
   compaction: {
     enabled: boolean;
     softTokens: number;
@@ -1012,6 +1017,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     },
     companions: { ...(raw.companions ?? {}) },
     implement: { enabled: true, ...(raw.implement ?? {}) },
+    tracks: Object.fromEntries(Object.entries((raw.tracks ?? {}) as Record<string, string>).map(([k, v]) => [k, path.resolve(workspace, String(v))])),
     resume: { reanchorAfterH: 6, reanchorRuns: 3, ...(raw.resume ?? {}) },
     queue: { refuseRecipes: false, ...(raw.queue ?? {}) },
     jobs: {

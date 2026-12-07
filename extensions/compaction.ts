@@ -11,6 +11,7 @@
  *   survive compaction.
  */
 
+import { track as findTrack, trackSummary, tracks } from "../lib/tracks.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -127,10 +128,14 @@ export default function (piBase: ExtensionAPI) {
       evidence: Type.Optional(Type.String({ description: "file:line, ledger id or number that supports it" })),
       supersedes: Type.Optional(Type.String({ description: "Id of an earlier note this replaces" })),
       artifact: Type.Optional(Type.String({ description: "The results file that backs a quality number in the note (KL, TV, n/N identical, bit-identical, lossless): required for such a claim; its hash is recorded" })),
+      track: Type.Optional(Type.String({ description: "A track of this main (tracks in loom-distro.json): record it in that lane's ledger, where the track's history lives; omit for this workspace" })),
     }),
     async execute(_id, params, _signal, _update, ctx: any) {
-      const c = loadConfig(ctx?.cwd ?? process.cwd());
-      if (!ledger) ledger = new Ledger(c.ledgerPath);
+      const main = loadConfig(ctx?.cwd ?? process.cwd());
+      const t = findTrack(main, (params as any).track);
+      const c = t ? t.cfg : main;
+      if (!ledger) ledger = new Ledger(main.ledgerPath);
+      const into = t ? new Ledger(c.ledgerPath) : ledger;
       // A quality number needs its artifact (quality.evidence); a named artifact is hashed either way.
       let artifact: { path: string; sha256: string; bytes: number } | undefined;
       if (c.quality.evidence || (params as any).artifact) {
@@ -139,9 +144,10 @@ export default function (piBase: ExtensionAPI) {
           if (c.quality.evidence) throw new Error(`not recorded: ${ev.why}`);
         } else artifact = ev.artifact;
       }
-      const e = recordNote(ledger, { ...(params as any), artifact });
-      traceEmit("note", { id: e.id, kind: params.kind, lever: params.lever, outcome: params.outcome, chars: (params.text ?? "").length });
-      const counts = `${ledger.notes().length} notes, ${ledger.levers().length} levers`;
+      const { track: _track, ...note } = params as any;
+      const e = recordNote(into, { ...note, artifact });
+      traceEmit("note", { id: e.id, kind: params.kind, lever: params.lever, outcome: params.outcome, chars: (params.text ?? "").length, ...(t ? { track: t.name } : {}) });
+      const counts = `${t ? `track ${t.name}: ` : ""}${into.notes().length} notes, ${into.levers().length} levers`;
       return { content: [{ type: "text", text: `recorded ${e.id} (${counts})` }], details: { id: e.id } };
     },
   });
@@ -302,6 +308,7 @@ export default function (piBase: ExtensionAPI) {
       modifiedFiles,
       closedDoors: closedDoorsForQueueItem(cfg, active, 6),
       includeHandoff: fresh,
+      tracks: tracks(cfg).map(trackSummary),
     });
     traceEmit("compaction_plan", { action: "custom-summary", chars: summary.length, reason: event.reason, tokensBefore: prep.tokensBefore, handoffFresh: fresh, forced });
     return {
@@ -343,6 +350,7 @@ export default function (piBase: ExtensionAPI) {
       budget: state.budget ? { leftMin: budgetLeftMin(state), totalMin: state.budget.totalMin } : undefined,
       includeHandoff: false,
       maxChars: 8000,
+      tracks: tracks(cfg).map(trackSummary),
     });
     pi.sendMessage({ customType: "loom-orientation", content: pack, display: false }, { deliverAs: "nextTurn" });
   });

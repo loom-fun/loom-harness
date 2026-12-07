@@ -21,6 +21,7 @@ import { defaultRunner } from "../lib/exec.ts";
 import { type LoomEvent, emitEvent, eventCursor, formatEvent, readEvents } from "../lib/events.ts";
 import { withFeature } from "../lib/features.ts";
 import { formatMessage, post, standingRules, take, wakeDue } from "../lib/inbox.ts";
+import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
 import { highValue, leadLocked, rankCandidates } from "../lib/creativity.ts";
 import { checkGuardInputs } from "../lib/doctor.ts";
 import { DEFAULT_PROMPT, applyPrompt, limitsSection, loadPrompt } from "../lib/prompt.ts";
@@ -291,7 +292,7 @@ export default function (piBase: ExtensionAPI) {
     for (const m of take(cfg.stateDir, ["next"])) send("loom-inbox", formatMessage(m), "followUp");
     // "wake" messages ride on the agent's next wake-up while it waits on a trial or job (lib/inbox.ts wakeDue).
     const busy = ctxRef?.isIdle?.() === false || !!ctxRef?.hasPendingMessages?.();
-    const waiting = inFlight(cfg.stateDir).length > 0 || store.list().some((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-"));
+    const waiting = inFlight(cfg.stateDir).length > 0 || workerJobs(store).length > 0 || trackJobsRunning(cfg).length > 0;
     for (const m of take(cfg.stateDir, ["wake"], (x) => wakeDue(x, { idle: !busy, waiting, maxHoldMin: cfg.supervise.wakeMaxHoldMin }))) send("loom-inbox", formatMessage(m), "followUp");
     // An "after" message for an agent that is idle with no item in progress has nothing left to wait for.
     if (ctxRef?.isIdle?.() && !activeItem(items(cfg.stateDir))) for (const m of take(cfg.stateDir, ["after"])) send("loom-inbox", formatMessage(m), "followUp");
@@ -558,7 +559,8 @@ export default function (piBase: ExtensionAPI) {
       pending: !!ctx?.hasPendingMessages?.(),
       inFlight: inFlight(cfg.stateDir).length,
       // The agent's own jobs: the harness's runners and the supervisor's jobs are not something it waits on.
-      jobsRunning: store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-")).map((j) => j.name),
+      // A main's tracks' jobs (lib/tracks.ts) wake it too: it is waiting on them.
+      jobsRunning: [...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-")).map((j) => j.name), ...trackJobsRunning(cfg)],
       queue,
       progressMark: m,
       lastMark,

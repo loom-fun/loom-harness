@@ -17,6 +17,7 @@ import { PollWatch } from "../lib/polling.ts";
 import { JobCoalescer, type JobMessage } from "../lib/jobcoalesce.ts";
 import { FINISH_JOB } from "../lib/status.ts";
 import { inFlight } from "../lib/queue.ts";
+import { track as findTrack, tracks, workerJobs } from "../lib/tracks.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 
@@ -28,8 +29,14 @@ export default function (piBase: ExtensionAPI) {
   let timer: NodeJS.Timeout | undefined;
   let watch: PollWatch | undefined;
   let coalescer = new JobCoalescer(0);
-  /** The worker's own jobs still running (not the harness's runners, supervisor jobs or autonomous release). */
-  const workerJobsRunning = () => store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-") && !j.name.startsWith("loom-champion-check")).length;
+  /** The worker's own jobs still running (not the harness's runners, supervisor jobs or autonomous release), its tracks' too. */
+  const workerJobsRunning = () => workerJobs(store).length + tracks(cfg).reduce((n, t) => n + workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs"))).length, 0);
+  /** Where a job lives: the main's own store and workspace, or a track's (lib/tracks.ts). */
+  const at = (name: string | undefined) => {
+    const t = findTrack(cfg, name);
+    return t ? { store: new JobStore(path.join(t.cfg.stateDir, "jobs"), Date.now, cfg.jobs.memoryMaxGB), cwd: t.dir, label: `[track ${t.name}] `, track: t.name } : { store, cwd: undefined, label: "", track: undefined };
+  };
+  const TRACK = Type.Optional(Type.String({ description: "A track of this main (tracks in loom-distro.json): run or look in that lane's workspace and job store; omit for this workspace" }));
 
   // The polling detector (jobs.pollNudge): turns of only status checks while something runs.
   pi.on("turn_start", () => watch?.turnStart());
@@ -57,7 +64,9 @@ export default function (piBase: ExtensionAPI) {
     timer = setInterval(() => {
       for (const s of store.list()) if (s.state !== "running") gate.open(`job:${s.name}`);
       const finished: JobMessage[] = [];
-      for (const s of store.takeFinished()) {
+      const sources = [{ st: store, label: "" }, ...tracks(cfg).map((t) => ({ st: new JobStore(path.join(t.cfg.stateDir, "jobs")), label: `[track ${t.name}] ` }))];
+      for (const { st: src, label } of sources)
+      for (const s of src.takeFinished()) {
         traceEmit("job_end", { name: s.name, state: s.state, exitCode: s.exitCode, seconds: s.seconds });
         if (s.name.startsWith("loom-trials") && s.state === "done") continue; // each trial's result is delivered on its own
         if (s.name.startsWith("supervise-")) continue; // the supervisor's own scouts and overseer report through events
@@ -65,8 +74,8 @@ export default function (piBase: ExtensionAPI) {
         if (s.name.startsWith("loom-champion-check")) continue; // reports through state and a champion-failed event
         // A companion's answer is the head of the log; a failure carries its error.
         // loom_finish's job ends with its whole summary (every stage, the first failure's detail): a longer tail.
-        const body = s.name.startsWith("companion-") ? store.head(s.name, 3800) : store.tail(s.name, s.name === FINISH_JOB ? 3000 : 800);
-        finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}` });
+        const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name === FINISH_JOB ? 3000 : 800);
+        finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: label + (s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}`) });
       }
       // One wake-up for clean CPU-job completions that land close together (jobs.coalesce); urgent ones go at once.
       for (const m of coalescer.step(Date.now(), finished, workerJobsRunning())) {
@@ -93,8 +102,15 @@ export default function (piBase: ExtensionAPI) {
       memMaxGiB: Type.Optional(Type.Number({ description: "Memory cap in GiB (systemd scope when available)" })),
       gpu: Type.Optional(Type.Boolean({ description: "True if the job uses the GPU (benchmark, serve, gates). With a local agent model, your next request is held until the job ends so your own generation cannot spoil the measurement." })),
       box: Type.Optional(Type.String({ description: "Run the command on this configured box (e.g. rig2) instead of here: it waits for the box's trial runner, holds the box while it runs, and you are told when it ends. Use it instead of starting remote jobs by hand and polling their logs." })),
+      track: TRACK,
     }),
     async execute(_id, p: any, _s, _u, ctx: any) {
+      let w: ReturnType<typeof at>;
+      try {
+        w = at(p.track);
+      } catch (e) {
+        return text(String((e as Error).message), { status: "refused" });
+      }
       let cmd = p.cmd;
       if (p.box) {
         if (!cfg?.jobs.box) return text(`box jobs are off (jobs.box in loom-distro.json); nothing was started`, { status: "refused" });
@@ -114,11 +130,11 @@ export default function (piBase: ExtensionAPI) {
       // One lock per GPU (gpuLocks.enabled): a local GPU job waits its turn behind trials and other GPU users.
       const locked = !!(p.gpu && !p.box && cfg?.gpuLocks.enabled);
       if (locked) cmd = gpuRunCommand(HARNESS_ROOT, "local", { purpose: `job ${p.name}`, who: "worker job" }, cmd);
-      const m = store.start({ name: p.name, cmd, cwd: ctx.cwd, memMaxGiB: p.memMaxGiB, memoryMax: cfg?.jobs.memoryMaxGB, systemdRun: true, gpu: !!(p.gpu || p.box), scratchDir: p.box ? undefined : cfg?.jobs.scratchDir });
-      traceEmit("job_start", { name: p.name, cmd: p.cmd.slice(0, 300), pid: m.pid, gpu: !!p.gpu, box: p.box });
+      const m = w.store.start({ name: p.name, cmd, cwd: w.cwd ?? ctx.cwd, memMaxGiB: p.memMaxGiB, memoryMax: cfg?.jobs.memoryMaxGB, systemdRun: true, gpu: !!(p.gpu || p.box), scratchDir: p.box ? undefined : cfg?.jobs.scratchDir });
+      traceEmit("job_start", { name: p.name, cmd: p.cmd.slice(0, 300), pid: m.pid, gpu: !!p.gpu, box: p.box, ...(w.track ? { track: w.track } : {}) });
       // The local agent's requests are held for a GPU job on this machine only.
       if (p.gpu && !p.box) gate.close(`job:${p.name}`, `GPU job ${p.name} running`);
-      return text(`started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}`);
+      return text(`${w.label}started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}`);
     },
   });
 
@@ -127,8 +143,15 @@ export default function (piBase: ExtensionAPI) {
     label: "Job status",
     description:
       "Status of one job (with its log tail) or, with no name, of all jobs. With a name it waits for the job by default (jobs.defaultWaitS); any wait returns early with a reminder when a machine is idle with nothing queued for it, so submit trials before you wait. With name and wait (seconds, up to jobs.maxWaitS, default 3600), it waits until that job ends instead of answering at once; it returns early when anything else needs you (a trial result, a message, another job ending). Prefer waiting once over polling.",
-    parameters: Type.Object({ name: Type.Optional(Type.String()), lines: Type.Optional(Type.Number()), wait: Type.Optional(Type.Number({ description: "Seconds to wait for the job to end (max jobs.maxWaitS, default 3600); returns early when something else needs you" })) }),
+    parameters: Type.Object({ name: Type.Optional(Type.String()), lines: Type.Optional(Type.Number()), wait: Type.Optional(Type.Number({ description: "Seconds to wait for the job to end (max jobs.maxWaitS, default 3600); returns early when something else needs you" })), track: TRACK }),
     async execute(_id, p: any, signal: AbortSignal | undefined, _u: unknown, ctx: any) {
+      let w: ReturnType<typeof at>;
+      try {
+        w = at(p.track);
+      } catch (e) {
+        return text(String((e as Error).message));
+      }
+      const store = w.store;
       if (p.name) {
         let s = store.status(p.name);
         if (!s) return text(`no job named ${p.name}`);
@@ -164,12 +187,13 @@ export default function (piBase: ExtensionAPI) {
         const eta = s.state === "running" ? `\n${jobEta(store.dir, store.list(), s)}` : "";
         return text(`${formatJob(s)}${eta}\n${store.tail(p.name, 1500)}`);
       }
+      // No name: this store's jobs, and with no track named, every track's running jobs as well.
       const all = store.list();
-      if (!all.length) return text("no jobs");
       const { shown, omittedFinished } = selectJobsForStatus(all, 15);
-      const lines = shown.map(formatJob);
+      const lines = shown.map((j) => w.label + formatJob(j));
       if (omittedFinished > 0) lines.push(`(${omittedFinished} older finished job${omittedFinished === 1 ? "" : "s"} omitted)`);
-      return text(lines.join("\n"));
+      if (!w.track) for (const t of tracks(cfg)) for (const j of workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs")))) lines.push(`[track ${t.name}] ${formatJob(j)}`);
+      return text(lines.length ? lines.join("\n") : "no jobs");
     },
   });
 
@@ -177,9 +201,15 @@ export default function (piBase: ExtensionAPI) {
     name: "job_stop",
     label: "Job stop",
     description: "Stop a job you started (its whole process group). Never use pkill.",
-    parameters: Type.Object({ name: Type.String() }),
+    parameters: Type.Object({ name: Type.String(), track: TRACK }),
     async execute(_id, p: any) {
-      const stopped = await store.stop(p.name);
+      let w: ReturnType<typeof at>;
+      try {
+        w = at(p.track);
+      } catch (e) {
+        return text(String((e as Error).message));
+      }
+      const stopped = await w.store.stop(p.name);
       gate.open(`job:${p.name}`);
       return text(stopped ? `stopped ${p.name}` : `${p.name} is not running`);
     },

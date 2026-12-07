@@ -56,6 +56,17 @@ report ends with what it cost (requests, tokens, $ at pi's prices) and `<id>.usa
 (docs/cost-analysis-2026-12.md). Its effect on kept wins is unmeasured: compare workspaces with `implement.enabled`
 on and off on kept wins and trials to target, not on tokens alone.
 
+**Tracks** (lib/tracks.ts, `tracks` in loom-distro.json: name -> lane directory). One main agent drives several lane
+workspaces instead of one agent per lane. Each lane keeps its clone, branch, ledger and job store; the main's
+`job_start`, `job_status`, `job_stop`, `loom_note` and `loom_implement` take `track` to act there. Job and implementer
+ends from every lane wake the main, prefixed `[track NAME]`; `job_status` with no name lists every lane's running
+jobs; the supervisor counts them as waits. One implementer runs per lane at once, so the main hands out work on
+several lanes and keeps working while they run (a busy main keeps its prompt cache warm), and an implementer locks only
+its own lane's files. The compaction summary has a Tracks section per lane: branch, running jobs, last handoff and the
+notes since. On the main's own track the implementer runs with the main's companion settings (its model). Why: the
+qwen38dual lanes ran 7-8 Neon sessions at once in the week of 2026-11-29, each idling between waits
+(docs/cost-analysis-2026-12.md).
+
 **Orchestrator.** extensions/supervise.ts runs inside the worker's session: it decides at each `agent_settled`
 whether to continue, wait for a trial or ask the user; it delivers inbox messages and standing rules, detects
 stalls and long tools, pauses and resumes (docs/pause-resume.md), and resumes after compaction. An optional overseer

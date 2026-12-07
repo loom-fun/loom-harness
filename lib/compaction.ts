@@ -265,6 +265,8 @@ export interface SummaryInput {
   maxChars?: number;
   /** Only handoffs and findings newer than this ISO time count as "since the last compaction" in the header. */
   sinceIso?: string;
+  /** A main's tracks (lib/tracks.ts trackSummary): each lane's branch, running jobs, last handoff and newest notes. */
+  tracks?: string[][];
 }
 
 const trim = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -323,6 +325,11 @@ export function buildSummary(i: SummaryInput): string {
   if (i.dirtyFiles?.length) state.push(`uncommitted changes since the champion: ${i.dirtyFiles.slice(0, 15).join(", ")}${i.dirtyFiles.length > 15 ? ` (+${i.dirtyFiles.length - 15})` : ""}`);
   if (i.jobs?.length) state.push(`running jobs: ${i.jobs.join("; ")}`);
   sections.push({ title: "State", lines: state, priority: 10, keep: state.length });
+
+  if (i.tracks?.length) {
+    const lines = i.tracks.flat();
+    sections.push({ title: "Tracks (lane workspaces this main drives; pass track to act there)", lines, priority: 10, keep: lines.length });
+  }
 
   const levers = i.ledger.levers();
   sections.push({

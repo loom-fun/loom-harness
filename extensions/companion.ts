@@ -13,6 +13,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Companion, execute, formatDone, prepare, resolveCompanions, saveBrief } from "../lib/companion.ts";
 import { HARNESS_ROOT, type LoomConfig, loadConfig } from "../lib/config.ts";
 import { gpuRunCommand } from "../lib/gpulock.ts";
+import { track as findTrack, trackOf } from "../lib/tracks.ts";
 import { defaultRunner } from "../lib/exec.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { Ledger } from "../lib/ledger.ts";
@@ -59,7 +60,8 @@ export default function (piBase: ExtensionAPI) {
   // The overseer and other internal companions are run by the harness, not asked by the agent; the implementer is
   // reached through loom_implement.
   const companions = (): Record<string, Companion> => Object.fromEntries(Object.entries(resolveCompanions(cfg, readOverrides(cfg))).filter(([n, c]) => !c.internal && n !== "implementer"));
-  const implementing = () => new JobStore(path.join(cfg.stateDir, "jobs")).list().find((j) => j.state === "running" && j.name.startsWith(IMPLEMENT_JOB));
+  /** The implementer running on a workspace (the main's own, or a track's), if any. */
+  const implementing = (c: LoomConfig = cfg) => new JobStore(path.join(c.stateDir, "jobs")).list().find((j) => j.state === "running" && j.name.startsWith(IMPLEMENT_JOB));
 
   pi.on("session_start", (_e, ctx) => {
     cfg = loadConfig(ctx.cwd);
@@ -72,25 +74,30 @@ export default function (piBase: ExtensionAPI) {
     }
   });
 
-  // While the implementer works on the tree, the main agent neither edits it nor freezes it into a trial.
-  pi.on("tool_call", (event: any) => {
+  // While an implementer works on a tree, the main agent neither edits that tree nor freezes it into a trial. With
+  // tracks, only the track the edit lands in is locked: the others stay free.
+  pi.on("tool_call", (event: any, ctx: any) => {
     if (!cfg || !["edit", "write", "replace_range", "clone_block", "loom_try"].includes(event.toolName)) return undefined;
-    const j = implementing();
+    const target = event.toolName === "clone_block" ? event.input?.to?.path : event.input?.path;
+    const t = event.toolName === "loom_try" || typeof target !== "string" ? undefined : trackOf(cfg, ctx?.cwd ?? cfg.workspace, target);
+    const j = implementing(t?.cfg ?? cfg);
     if (!j) return undefined;
-    return { block: true, reason: `The implementer is still working on the tree (job ${j.name}): ${event.toolName === "loom_try" ? "a trial now would freeze its half-done edits" : "your edit could clash with its edits"}. Do GPU-free analysis meanwhile, or end your turn: its report wakes you. To stop it: job_stop ${j.name}.` };
+    const on = t ? ` on track ${t.name}` : "";
+    return { block: true, reason: `The implementer is still working${on} (job ${j.name}): ${event.toolName === "loom_try" ? "a trial now would freeze its half-done edits" : "your edit could clash with its edits"}. Work on another track or do GPU-free analysis meanwhile, or end your turn: its report wakes you. To stop it: job_stop ${j.name}${t ? ` track ${t.name}` : ""}.` };
   });
 
   pi.registerTool({
     name: "loom_implement",
     label: "Implement",
     description:
-      "Hand a change you have decided to the implementer: a cheaper model that makes the edits, builds and runs the checks you name in a fresh context, in the background, and reports what it changed and verified. Your context stays for analysis and decisions instead of edit arguments and build logs. Write the brief as for a capable engineer who has not seen your session: the goal and mechanism, the exact files and functions, what to change, constraints (lossless, what must not change), the commands to build and check, and what done looks like. One implementer at a time; while it works, the tree is its own (your edits and loom_try wait). Its report arrives as a message.",
+      "Hand a change you have decided to the implementer: a cheaper model that makes the edits, builds and runs the checks you name in a fresh context, in the background, and reports what it changed and verified. Your context stays for analysis and decisions instead of edit arguments and build logs. Write the brief as for a capable engineer who has not seen your session: the goal and mechanism, the exact files and functions, what to change, constraints (lossless, what must not change), the commands to build and check, and what done looks like. One implementer per workspace at a time: with tracks, one per track, so hand out work on several tracks and keep working while they run; while one works, its tree is its own (your edits there and loom_try wait). Its report arrives as a message.",
     promptGuidelines: [
       "Use loom_implement for implementation once you have decided a change: edits across more than a few lines, then build and checks. Keep reading, searching, profiling, analysis, design and every decision yourself; make one- or two-line edits and fixes you have already diagnosed yourself.",
       "After a loom_implement report, review its diff (git diff --stat, then the changed ranges) before loom_try; if it went wrong, say what in a new loom_implement brief or fix it yourself.",
     ],
     parameters: Type.Object({
       task: Type.String({ description: "The brief: goal and mechanism, files and functions, the change, constraints, build and check commands, what done looks like" }),
+      track: Type.Optional(Type.String({ description: "A track of this main (tracks in loom-distro.json): the implementer works in that lane's clone; omit for this workspace" })),
       files: Type.Optional(
         Type.Array(Type.Union([Type.String(), Type.Object({ path: Type.String(), symbol: Type.Optional(Type.String()), start: Type.Optional(Type.Number()), end: Type.Optional(Type.Number()) })]), {
           description: "Files or {path, symbol} / {path, start, end} to include in the brief; the implementer can also read files itself",
@@ -98,21 +105,30 @@ export default function (piBase: ExtensionAPI) {
       ),
     }),
     async execute(_id, p: any) {
+      // The main's implementer settings (its model) apply on every track.
       const c = resolveCompanions(cfg, readOverrides(cfg)).implementer;
-      const busy = implementing();
-      if (busy) return text(`the implementer is already working (job ${busy.name}); wait for its report, or job_stop ${busy.name} first`, { status: "refused" });
+      let t: ReturnType<typeof findTrack>;
+      try {
+        t = findTrack(cfg, p.track);
+      } catch (e) {
+        return text(String((e as Error).message), { status: "refused" });
+      }
+      const w = t?.cfg ?? cfg;
+      const on = t ? ` on track ${t.name}` : "";
+      const busy = implementing(w);
+      if (busy) return text(`the implementer is already working${on} (job ${busy.name}); wait for its report, give work on another track, or job_stop ${busy.name} first`, { status: "refused" });
       if (++implemented > MAX_IMPLEMENT_PER_SESSION) throw new Error(`loom_implement limit for this session reached (${MAX_IMPLEMENT_PER_SESSION})`);
       const ledger = new Ledger(cfg.ledgerPath);
-      const prep = await prepare(defaultRunner, cfg, ledger, c, { name: c.name, question: implementBrief(cfg, String(p.task)), files: p.files });
+      const prep = await prepare(defaultRunner, w, new Ledger(w.ledgerPath), c, { name: c.name, question: implementBrief(w, String(p.task)), files: p.files });
       saveBrief(prep);
-      const store = new JobStore(path.join(cfg.stateDir, "jobs"));
-      const reqFile = path.join(cfg.stateDir, "companion", `${prep.id}.req.json`);
-      fs.writeFileSync(reqFile, JSON.stringify({ workspace: cfg.workspace, name: c.name, id: prep.id }));
+      const store = new JobStore(path.join(w.stateDir, "jobs"));
+      const reqFile = path.join(w.stateDir, "companion", `${prep.id}.req.json`);
+      fs.writeFileSync(reqFile, JSON.stringify({ workspace: w.workspace, name: c.name, id: prep.id, companion: c }));
       const jobName = `${IMPLEMENT_JOB}${prep.id.slice(0, 6)}`;
-      const m = store.start({ name: jobName, cmd: `node --disable-warning=ExperimentalWarning "${ROOT}/scripts/companion-run.mjs" "${reqFile}"`, cwd: cfg.workspace });
-      ledger.append({ kind: "consult", label: `${c.name}:${c.model}`, text: String(p.task).slice(0, 300), evidence: prep.file, verdict: "started" });
-      getTrace()?.emit("companion", { name: c.name, model: c.model, effort: c.effort, id: prep.id, background: true, pid: m.pid });
-      return text(`The implementer (${c.model}${c.effort ? ` ${c.effort}` : ""}) is working on it in the background (job ${jobName}, up to ${Math.round(c.timeoutS / 60)} min). Its report will arrive as a message and is saved to ${prep.file}. Until then the tree is its own: do GPU-free analysis or end your turn; do not poll.`, { job: jobName, id: prep.id });
+      const m = store.start({ name: jobName, cmd: `node --disable-warning=ExperimentalWarning "${ROOT}/scripts/companion-run.mjs" "${reqFile}"`, cwd: w.workspace });
+      ledger.append({ kind: "consult", label: `${c.name}:${c.model}${t ? `@${t.name}` : ""}`, text: String(p.task).slice(0, 300), evidence: prep.file, verdict: "started" });
+      getTrace()?.emit("companion", { name: c.name, model: c.model, effort: c.effort, id: prep.id, background: true, pid: m.pid, ...(t ? { track: t.name } : {}) });
+      return text(`The implementer (${c.model}${c.effort ? ` ${c.effort}` : ""}) is working on it${on} in the background (job ${jobName}, up to ${Math.round(c.timeoutS / 60)} min). Its report will arrive as a message and is saved to ${prep.file}. Until then that tree is its own: give work on another track, do GPU-free analysis, or end your turn; do not poll.`, { job: jobName, id: prep.id, ...(t ? { track: t.name } : {}) });
     },
   });
 

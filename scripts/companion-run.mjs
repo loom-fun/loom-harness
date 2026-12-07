@@ -20,7 +20,8 @@ const { execute, resolveCompanions, formatDone } = await import("../lib/companio
 const cfg = loadConfig(req.workspace);
 const overridesFile = path.join(cfg.stateDir, "companions.json");
 const overrides = fs.existsSync(overridesFile) ? JSON.parse(fs.readFileSync(overridesFile, "utf-8")) : {};
-const companion = resolveCompanions(cfg, overrides)[req.name];
+// A main's implementer on a track runs with the main's settings (its model), carried in the request.
+const companion = req.companion ?? resolveCompanions(cfg, overrides)[req.name];
 if (!companion) {
   console.error(`unknown companion ${req.name}`);
   process.exit(2);
