@@ -244,6 +244,9 @@ export function plan(opts, env, cwd, { exists = fs.existsSync, home = os.homedir
     runEnv.LOOM_VENV = venv;
     runEnv.PATH = env.PATH ? `${venv}/bin${path.delimiter}${env.PATH}` : `${venv}/bin`;
   }
+  // Scratch inside the workspace's state directory (ignored by git): pi-distro's guard refuses recursive deletes outside
+  // the workspace, which blocked 112 cleanups of /tmp/pkg_* in the qwen38dual lanes. An explicit TMPDIR wins.
+  if (env.TMPDIR === undefined) runEnv.TMPDIR = path.join(workspace, ".loom-distro", "tmp");
   // Inside herdr, pi writes its OSC 7501 state even though herdr 0.9.5 does not answer pi's support query;
   // extensions/herdr.ts forwards it to herdr (lib/herdrstate.ts). An explicit PI_PROGRAM_STATUS wins.
   if (env.HERDR_ENV === "1" && env.PI_PROGRAM_STATUS === undefined) runEnv.PI_PROGRAM_STATUS = "1";
@@ -1021,6 +1024,7 @@ export async function main(argv) {
   }
   applyState(await loadLib(), p.cwd, p.state);
   recordLaunch(await loadLib(), p.cwd, argv, opts);
+  if (p.env.TMPDIR) fs.mkdirSync(p.env.TMPDIR, { recursive: true });
   await ensureCompactionOwner(p.cwd, p.env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent"));
   const child = spawn(p.cmd, p.args, { cwd: p.cwd, env: { ...process.env, ...p.env }, stdio: "inherit" });
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));

@@ -284,3 +284,11 @@ test("every start turns a global pi-cached-compaction off in the workspace, keep
   const again = spawnSync(`${ROOT}/bin/loom-pi`, [ws], { cwd: ws, encoding: "utf-8", env: { ...process.env, LOOM_PI_BIN: "/bin/true", PI_CODING_AGENT_DIR: agentDir } });
   assert.doesNotMatch(again.stderr, /was on in this workspace/, "pinned: nothing to do");
 });
+
+test("launch: the agent's scratch is the workspace's .loom-distro/tmp (deletable there), unless TMPDIR is set", () => {
+  const exists = (p: string) => p === "/w/loom-distro.json" || p === "/usr/bin/pi";
+  const p = plan({ ...parseArgs(["/w"]) }, { PATH: "/usr/bin" }, "/", { exists, read: () => "{}" });
+  assert.equal(p.env.TMPDIR, "/w/.loom-distro/tmp");
+  const q = plan({ ...parseArgs(["/w"]) }, { PATH: "/usr/bin", TMPDIR: "/scratch" }, "/", { exists, read: () => "{}" });
+  assert.equal(q.env.TMPDIR, undefined, "the user's own TMPDIR is inherited as it is");
+});
