@@ -54,6 +54,11 @@ const finish = (rc, extra = "") => {
 // 1. Preflight: the box is not halted; the scripts exist and parse. No GPU, no lock.
 const pre = ssh(br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
 if (pre.code !== 0) finish(pre.code === 255 ? 255 : pre.code);
+if (req.dryRun) {
+  if (!sr.dryRunEnv) finish(2, `: box ${boxName} has no safeRun.dryRunEnv (its scripts' dry-run variable)`);
+  const dry = ssh(br.dryRunScript(sr, req.cmd), { tries: 3 });
+  if (dry.code !== 0) finish(dry.code === 255 ? 255 : 5);
+}
 
 // 2. The box's queue: the harness GPU lock for this box, by priority (loom-pi gpu status BOX shows it).
 const lock = await acquire(
@@ -83,6 +88,21 @@ try {
   }
 } finally {
   lock.release();
+}
+
+// The run's result files as a table, last in the output, so the job's end message carries it (lib/results.ts).
+if (req.results?.length && rc !== 255) {
+  const { remoteCat, resultsTable, splitRemote } = await import("../lib/results.ts");
+  const r = ssh(remoteCat(req.results), { tries: 3, quiet: true });
+  const files = r.code === 0 ? splitRemote(r.out) : [];
+  const parsed = files.flatMap((f) => {
+    try {
+      return [{ name: f.name, data: JSON.parse(f.text) }];
+    } catch {
+      return [];
+    }
+  });
+  console.log(parsed.length ? `== results\n${resultsTable(parsed, { keys: req.keys, maxRows: 40 })}` : `== results: none of ${req.results.join(" ")} found on ${boxName}`);
 }
 
 // 4. A halt: the fault report and an incident; the script denied when the box says so.

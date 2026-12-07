@@ -193,7 +193,11 @@ export interface BoxConfig {
    * (`wait TAG MAX_S`: its exit code is the run's, 124 while still running, 99 on a halt), locks is the directory with
    * HALT and DENY. denyOnFault adds a run's script to DENY when that run halted the box.
    */
-  safeRun?: { bg: string; wait: string; locks: string; denyOnFault?: boolean };
+  /**
+   * dryRunEnv: the box's scripts honor it (e.g. DRY_RUN=1: static checks, then exit), so job_start dryRun runs the
+   * command with it first, without the queue and with the GPUs hidden from ROCm, and stops there if it fails.
+   */
+  safeRun?: { bg: string; wait: string; locks: string; denyOnFault?: boolean; dryRunEnv?: string };
   enabled: boolean;
 }
 

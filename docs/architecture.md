@@ -308,7 +308,11 @@ box: NAME` runs through it: a preflight without the GPU (not halted; the scripts
 shared across workspaces with one `locks.root`), a detached run (`bg TAG -d device -t timeoutS -- CMD`), and the wait
 (`wait TAG`), reconnecting when ssh drops. The job's end wakes the agent with the run's tail and a verdict line. A run
 that halts the box leaves a fault report (`.loom-distro/box-run/TAG.fault.md`: the HALT text, the kernel's GPU lines,
-the command), an `incident` event, and with `denyOnFault` its script in DENY. Clearing a halt stays a person's call:
+the command), an `incident` event, and with `denyOnFault` its script in DENY. With `dryRun` (boxes whose scripts honor
+`safeRun.dryRunEnv`, e.g. DRY_RUN=1) the command first runs with that variable, GPUs hidden from ROCm and HIP, outside
+the queue, and stops there if it fails. With `results` (globs on the box) and `keys`, the run's result files are read
+when it ends and their table (as `loom_results`) closes the job's message, e.g. a gate's A/B legs side by side; a
+gate is still the project's own script. Clearing a halt stays a person's call:
 `loom-pi gpu halt-clear BOX --reason TEXT` shows it, checks the box's health and moves HALT aside with the reason. Why:
 in the qwen38dual lanes 415 of 1,023 jobs were agent-written waits, there were 3,126 ssh status checks and a GPU queue
 kept by hand in HANDOFF.md, and 367 GPU jobs failed within a minute on a script or path error (/tmp/costan/perf-review.md).

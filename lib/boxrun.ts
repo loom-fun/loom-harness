@@ -29,6 +29,12 @@ export interface BoxRunRequest {
   /** safe-run -m, e.g. 140G. */
   memMax?: string;
   who: string;
+  /** Run the command with safeRun.dryRunEnv first (CPU only, no queue); stop if it fails. */
+  dryRun?: boolean;
+  /** Result files on the box (globs) to read when the run ends: a table of them closes the job's output. */
+  results?: string[];
+  /** Regex for the rows of that table. */
+  keys?: string;
 }
 
 export const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -98,6 +104,14 @@ export function describeExit(rc: number): string {
   if (rc === 96) return "refused: foreign GPU processes on the box";
   if (rc === 97) return "refused: the box is short of memory, disk or too hot";
   if (rc === 3 || rc === 4) return "refused by the preflight (missing or broken script)";
+  if (rc === 5) return "refused: its dry run failed";
   if (rc === 124 || rc === 137) return "timed out";
   return `failed (exit ${rc})`;
 }
+
+/**
+ * The dry run: the command with the box's dry-run variable, GPUs hidden from ROCm and HIP (a script that ignores the
+ * variable fails instead of reaching a GPU outside the runner), capped at 5 minutes. Exit 5 when it fails.
+ */
+export const dryRunScript = (sr: NonNullable<BoxConfig["safeRun"]>, cmd: string) =>
+  `env ${sr.dryRunEnv} ROCR_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 timeout 300 bash -c ${sq(cmd)} 2>&1 | tail -15; rc=\${PIPESTATUS[0]}; [ $rc -eq 0 ] && echo "dry run: ok" || { echo "dry run: failed (exit $rc)"; exit 5; }`;

@@ -78,7 +78,7 @@ export default function (piBase: ExtensionAPI) {
         if (s.name.startsWith("loom-champion-check")) continue; // reports through state and a champion-failed event
         // A companion's answer is the head of the log; a failure carries its error.
         // loom_finish's job ends with its whole summary (every stage, the first failure's detail): a longer tail.
-        const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name === FINISH_JOB ? 3000 : 800);
+        const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name === FINISH_JOB || s.cmd.includes("box-run.mjs") ? 3000 : 800);
         finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: label + (s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}`) });
       }
       // One wake-up for clean CPU-job completions that land close together (jobs.coalesce); urgent ones go at once.
@@ -109,6 +109,9 @@ export default function (piBase: ExtensionAPI) {
       track: TRACK,
       device: Type.Optional(Type.String({ description: "Box GPU work through the box's own runner (safeRun): which device(s), e.g. r9700, igpu or both (the runner's -d)" })),
       timeoutS: Type.Optional(Type.Number({ description: "Box GPU work through the box's own runner: its time limit in seconds (the runner's -t)" })),
+      dryRun: Type.Optional(Type.Boolean({ description: "Box GPU work: run the command with the box's dry-run variable first (CPU only, GPUs hidden, no queue) and stop if it fails; for scripts that honor it" })),
+      results: Type.Optional(Type.Array(Type.String(), { description: "Box GPU work: result files on the box (globs) to read when the run ends; their table (as loom_results) closes the job's message, e.g. the A/B legs of a gate" })),
+      keys: Type.Optional(Type.String({ description: "With results: regex for the rows to show" })),
       priority: Type.Optional(StringEnum(["release", "trial", "quality", "replay", "other"] as const, { description: "Box GPU work: its place in the box's queue (release > trial > quality > replay > other, then first come); loom-pi gpu status BOX shows the queue" })),
     }),
     async execute(_id, p: any, _s, _u, ctx: any) {
@@ -130,7 +133,7 @@ export default function (piBase: ExtensionAPI) {
           fs.mkdirSync(dir, { recursive: true });
           const tag = runTag(workspaceTag(w.cwd ?? cfg.workspace), p.name, Date.now().toString(36));
           const reqFile = path.join(dir, `${tag}.json`);
-          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
+          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, dryRun: !!p.dryRun, results: p.results, keys: p.keys, who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
           cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-run.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(reqFile)}`;
         } else cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-job.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(p.cmd)}`;
       }

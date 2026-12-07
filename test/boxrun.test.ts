@@ -36,7 +36,7 @@ function world(denyOnFault = false) {
   fs.writeFileSync(
     path.join(ws, "loom-distro.json"),
     // Through bash: the test machine's /tmp is mounted noexec.
-    JSON.stringify({ workspace: ".", jobs: { box: true }, boxes: [{ name: "dualrig", host: "amd@box", sshBin: "bash", sshArgs: [path.join(bin, "ssh")], safeRun: { bg: `bash ${path.join(bin, "bg")}`, wait: `bash ${path.join(bin, "wait")}`, locks, denyOnFault } }] }),
+    JSON.stringify({ workspace: ".", jobs: { box: true }, boxes: [{ name: "dualrig", host: "amd@box", sshBin: "bash", sshArgs: [path.join(bin, "ssh")], safeRun: { bg: `bash ${path.join(bin, "bg")}`, wait: `bash ${path.join(bin, "wait")}`, locks, denyOnFault, dryRunEnv: "DRY_RUN=1" } }] }),
   );
   return { ws, remote, locks };
 }
@@ -129,4 +129,27 @@ test("loom-pi gpu halt-clear: nothing to do without a HALT; never clears when th
   assert.match(r.stdout, /== HALT\namdgpu ring timeout[\s\S]*amd-smi does not answer: not clearing/);
   assert.ok(fs.existsSync(path.join(locks, "HALT")), "left in place");
   assert.ok(!fs.existsSync(path.join(ws, "pwned")) && !fs.existsSync("pwned"), "the reason is never run");
+});
+
+test("a dry run first (the box's variable, GPUs hidden, no queue): a failing one stops there; a passing one runs", () => {
+  const { ws, remote } = world();
+  fs.writeFileSync(path.join(remote, "gate.sh"), `if [ "$DRY_RUN" = 1 ]; then [ "$ROCR_VISIBLE_DEVICES" = -1 ] || exit 9; test -e ${remote}/deploy.json || { echo "MISSING: deploy.json"; exit 1; }; echo "DRY_RUN=1 PASS"; exit 0; fi\necho dec_tps=180\n`);
+  const bad = run(ws, { cmd: `bash ${remote}/gate.sh`, dryRun: true });
+  assert.equal(bad.status, 5);
+  assert.match(bad.stdout, /MISSING: deploy\.json[\s\S]*dry run: failed[\s\S]*refused: its dry run failed/);
+  assert.equal(fs.existsSync(path.join(ws, ".loom-distro", "gpu-locks.log")), false, "never queued");
+  fs.writeFileSync(path.join(remote, "deploy.json"), "{}");
+  const good = run(ws, { cmd: `bash ${remote}/gate.sh`, dryRun: true });
+  assert.equal(good.status, 0, good.stdout);
+  assert.match(good.stdout, /DRY_RUN=1 PASS\ndry run: ok[\s\S]*dec_tps=180/);
+});
+
+test("results: the run's result files close its output as a table, the legs side by side", () => {
+  const { ws, remote } = world();
+  const out = path.join(remote, "abba");
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(remote, "gate.sh"), `for leg in A1 B1; do v=100; [ $leg = B1 ] && v=103; echo "{\\"summary\\": {\\"dec_tps\\": {\\"median\\": $v}}}" > ${out}/$leg.json; done\n`);
+  const r = run(ws, { cmd: `bash ${remote}/gate.sh`, results: [`${out}/*.json`], keys: "median" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /== results\n\[1\] .*A1\.json\n\[2\] .*B1\.json\nkey \| \[1\] \| \[2\] \| Δ% last vs \[1\]\nsummary\.dec_tps\.median \| 100 \| 103 \| 3\.00%/);
 });
