@@ -6,14 +6,21 @@
  * `closedDoors.share` are read alongside it (filtered to matching kernel families when kits differ). Surfaced where
  * ideas are chosen: post-compaction resume message, `loom_status` / NEXT BY EXPECTED GAIN, and `loom_try` preflight
  * and result output as an informational "prior attempts" list.
+ *
+ * With `closedDoors.conditions`, a door also records what was held fixed when it closed (the SDK version and the
+ * champion's knobs related to the trial's own), and is tagged re-openable once those have changed: a negative result
+ * holds only under the conditions it was measured in (borrowed from KernelForge's measured-negatives list, which tags
+ * each negative in scope or re-openable by its held-fixed constants; AMD-AGI/Hyperloom, MIT).
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { LoomConfig } from "./config.ts";
 import type { Ledger, LedgerEntry } from "./ledger.ts";
+import { sdkVersion } from "./conditions.ts";
 import { fmtPct } from "./measure.ts";
 import { type Families, loadFamilies } from "./profile.ts";
+import { readState } from "./state.ts";
 import type { PairedComparison } from "./stats.ts";
 import type { WorkItem } from "./workqueue.ts";
 
@@ -30,6 +37,14 @@ export interface ClosedDoor {
   result: string;
   focus?: string;
   mechanism?: string;
+  /** What was held fixed when the door closed (closedDoors.conditions): the SDK and the champion's related knobs. */
+  held?: { sdk?: string; env: Record<string, string> };
+}
+
+/** The conditions now, to compare with a door's `held`. */
+export interface HeldNow {
+  sdk?: string;
+  env: Record<string, string>;
 }
 
 export interface PriorQuery {
@@ -47,6 +62,8 @@ export interface PriorMatch {
   door: ClosedDoor;
   score: number;
   why: string[];
+  /** Set when the door's held conditions have changed since it closed. */
+  reopen?: string;
 }
 
 export function closedDoorsFile(cfg: Pick<LoomConfig, "workspace" | "stateDir" | "closedDoors">): string {
@@ -181,13 +198,14 @@ export function readClosedDoors(cfg: Pick<LoomConfig, "workspace" | "stateDir" |
 }
 
 /** Compact one-line summary of a closed door for prompts, resume messages, and preflight notes. */
-export function formatClosedDoor(d: ClosedDoor): string {
+export function formatClosedDoor(d: ClosedDoor, now?: HeldNow): string {
   const knobs = Object.entries(d.knobs ?? {}).map(([k, v]) => `${k}=${v}`).join(",");
   const ks = [...new Set([...(d.newKernels ?? []), ...(d.kernels ?? [])])].slice(0, 3).join(",");
   const meta = [knobs, ks].filter(Boolean).join(" | ");
   const lever = d.lever.replace(/\s+/g, " ").trim().slice(0, 95);
   const res = d.result.replace(/\s+/g, " ").trim().slice(0, 120);
-  return `[${d.workspace} ${d.trial}] ${d.outcome}${meta ? ` (${meta})` : ""}: ${res} — ${lever}`;
+  const reopen = reopenReason(d, now);
+  return `[${d.workspace} ${d.trial}] ${d.outcome}${meta ? ` (${meta})` : ""}: ${res} — ${lever}${reopen ? ` [re-openable: ${reopen}]` : ""}`;
 }
 
 /** Format comparisons into a concise CI string (worse metrics first, up to 3). */
@@ -204,9 +222,37 @@ export function formatComparisonsCI(comparisons: Record<string, PairedComparison
     .join("; ");
 }
 
+type CondCfg = Pick<LoomConfig, "stateDir" | "closedDoors"> & Partial<Pick<LoomConfig, "venv">>;
+
+/** The SDK version and the champion's knobs now; undefined when conditions are not tracked. */
+export function heldNow(cfg: CondCfg): HeldNow | undefined {
+  if (!cfg.closedDoors.conditions) return undefined;
+  return { sdk: cfg.venv ? sdkVersion(cfg.venv) : undefined, env: { ...(readState(cfg.stateDir).champion?.env ?? {}) } };
+}
+
+/** Champion knobs related to a trial's own: the same name or the same prefix (MOE_TILE is related to MOE_R). */
+function relatedKnobs(env: Record<string, string>, knobs: string[]): Record<string, string> {
+  const prefixes = new Set(knobs.map(knobPrefix).filter((p) => p.length >= 3));
+  return Object.fromEntries(Object.entries(env).filter(([k]) => knobs.includes(k) || prefixes.has(knobPrefix(k))));
+}
+
+/** Why a door may be re-opened (its held conditions have changed), or undefined while it still holds. */
+export function reopenReason(d: ClosedDoor, now: HeldNow | undefined): string | undefined {
+  if (!d.held || !now) return undefined;
+  const why: string[] = [];
+  if (d.held.sdk && now.sdk && d.held.sdk !== now.sdk) why.push(`SDK ${d.held.sdk} -> ${now.sdk}`);
+  const related = relatedKnobs(now.env, Object.keys(d.knobs ?? {}));
+  for (const k of new Set([...Object.keys(d.held.env), ...Object.keys(related)])) {
+    const was = d.held.env[k];
+    const is = now.env[k];
+    if (was !== is) why.push(`${k} ${was ?? "unset"} -> ${is ?? "unset"}`);
+  }
+  return why.length ? why.join(", ") : undefined;
+}
+
 /** Record a concluded rejected/worse/noise trial automatically from `lib/trial.ts`. */
 export function recordTrialClosedDoor(
-  cfg: Pick<LoomConfig, "workspace" | "stateDir" | "profile" | "closedDoors">,
+  cfg: Pick<LoomConfig, "workspace" | "stateDir" | "profile" | "closedDoors"> & Partial<Pick<LoomConfig, "venv">>,
   o: {
     trial: string;
     lever: string;
@@ -228,6 +274,7 @@ export function recordTrialClosedDoor(
   const rawCause = (o.cause ?? "").replace(/\s+/g, " ").trim();
   const result = ci && (!rawCause || !rawCause.includes("[")) ? (rawCause ? `${rawCause} (${ci})` : ci) : rawCause || ci || o.outcome;
   const families = inferFamilies(cfg, [...kernels, ...newKernels], `${o.lever} ${o.mechanism ?? ""}`);
+  const now = heldNow(cfg);
   const door: ClosedDoor = {
     ts: o.ts ?? new Date().toISOString(),
     workspace: path.basename(cfg.workspace),
@@ -241,6 +288,7 @@ export function recordTrialClosedDoor(
     result: result.slice(0, 260),
     ...(o.focus ? { focus: o.focus } : {}),
     ...(o.mechanism ? { mechanism: o.mechanism.replace(/\s+/g, " ").trim().slice(0, 260) } : {}),
+    ...(now ? { held: { ...(now.sdk ? { sdk: now.sdk } : {}), env: relatedKnobs(now.env, Object.keys(o.knobs ?? {})) } } : {}),
   };
   appendClosedDoor(cfg, door);
   return door;
@@ -344,23 +392,27 @@ export function matchPriorAttempts(doors: ClosedDoor[], query: PriorQuery, opts:
 }
 
 /** Convenience wrapper: read workspace + sibling closed doors and return matching prior attempts. */
-export function findPriorAttempts(cfg: Pick<LoomConfig, "workspace" | "stateDir" | "profile" | "closedDoors">, query: PriorQuery, max = 5): PriorMatch[] {
+export function findPriorAttempts(cfg: Pick<LoomConfig, "workspace" | "stateDir" | "profile" | "closedDoors"> & Partial<Pick<LoomConfig, "venv">>, query: PriorQuery, max = 5): PriorMatch[] {
   if (!cfg.closedDoors.enabled) return [];
   const doors = readClosedDoors(cfg);
   if (!doors.length) return [];
   const families = query.families?.length ? query.families : inferFamilies(cfg, [...(query.kernels ?? []), ...(query.newKernels ?? [])], `${query.lever ?? ""} ${query.text ?? ""}`);
-  return matchPriorAttempts(doors, { ...query, families }, { max, workspace: path.basename(cfg.workspace) });
+  const now = heldNow(cfg);
+  return matchPriorAttempts(doors, { ...query, families }, { max, workspace: path.basename(cfg.workspace) }).map((m) => {
+    const reopen = reopenReason(m.door, now);
+    return reopen ? { ...m, reopen } : m;
+  });
 }
 
 /** Informational block appended to `loom_try` submission/result output; empty string when none match. */
 export function formatPriorAttempts(matches: PriorMatch[], heading = "Prior attempts (informational, not a rejection — check before investing further)"): string {
   if (!matches.length) return "";
-  return [heading + ":", ...matches.map((m) => `  - ${formatClosedDoor(m.door)}`)].join("\n");
+  return [heading + ":", ...matches.map((m) => `  - ${formatClosedDoor(m.door)}${m.reopen ? ` [re-openable: ${m.reopen}]` : ""}`)].join("\n");
 }
 
 /** Compact closed-door lines for the current queue item's families (used in post-compaction resume and status). */
 export function closedDoorsForQueueItem(
-  cfg: Pick<LoomConfig, "workspace" | "stateDir" | "profile" | "closedDoors">,
+  cfg: Pick<LoomConfig, "workspace" | "stateDir" | "profile" | "closedDoors"> & Partial<Pick<LoomConfig, "venv">>,
   item: WorkItem | undefined,
   max = 6,
 ): string[] {
@@ -368,6 +420,8 @@ export function closedDoorsForQueueItem(
   const doors = readClosedDoors(cfg);
   if (!doors.length) return [];
   const ws = path.basename(cfg.workspace);
+  const now = heldNow(cfg);
+  const fmt = (d: ClosedDoor) => formatClosedDoor(d, now);
   const sortNewestLocal = (xs: ClosedDoor[]) =>
     [...xs].sort((a, b) => {
       const al = a.workspace === ws ? 1 : 0;
@@ -375,7 +429,7 @@ export function closedDoorsForQueueItem(
       if (bl !== al) return bl - al;
       return b.ts.localeCompare(a.ts);
     });
-  if (!item) return sortNewestLocal(doors.filter((d) => d.workspace === ws)).slice(0, Math.min(max, 5)).map(formatClosedDoor);
+  if (!item) return sortNewestLocal(doors.filter((d) => d.workspace === ws)).slice(0, Math.min(max, 5)).map(fmt);
   const text = [item.title, item.goal, item.detail, item.metric].filter(Boolean).join(" ");
   const fams = inferFamilies(cfg, [], text);
   const buckets = new Set(fams.map(familyBucket).filter((x): x is string => !!x));
@@ -390,7 +444,7 @@ export function closedDoorsForQueueItem(
   if (!chosen.length) {
     for (const d of sortNewestLocal(doors.filter((x) => x.workspace === ws)).slice(0, Math.min(max, 4))) chosen.push(d);
   }
-  return chosen.map(formatClosedDoor);
+  return chosen.map(fmt);
 }
 
 /* ------------------------------------------------------------------------------------------ */

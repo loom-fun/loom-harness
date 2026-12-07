@@ -765,8 +765,10 @@ export interface LoomConfig {
    * Concluded rejected/worse/noise trials append to `file` (default `.loom-distro/closed-doors.jsonl`); sibling
    * workspaces listed in `share` are also consulted (matching families). Surfaced in post-compaction resume,
    * loom_status / NEXT BY EXPECTED GAIN, and loom_try preflight/result as informational prior attempts.
+   * `conditions` (default off) also records what was held fixed (SDK version, the champion's related knobs) and tags a
+   * door re-openable once those have changed.
    */
-  closedDoors: { enabled: boolean; file?: string; share: string[] };
+  closedDoors: { enabled: boolean; file?: string; share: string[]; conditions: boolean };
   /** The release's Hugging Face commit message (lib/hfmessage.ts): "off", "sonnet" (claude), or a pi `provider/id` model, or "on" (piModel) rewrites past changes' mechanisms into plain sentences. */
   hfMessage: { rewrite: "off" | "on" | "sonnet" | (string & {}) };
   /**
@@ -1053,7 +1055,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },
     fastTrack: { enabled: false, minLowerPct: 1, floorMult: 3, ...(raw.fastTrack ?? {}) },
-    closedDoors: { enabled: false, share: [], ...(raw.closedDoors ?? {}) },
+    closedDoors: { enabled: false, share: [], conditions: false, ...(raw.closedDoors ?? {}) },
     hfMessage: { rewrite: "off", ...(raw.hfMessage ?? {}) },
     autoRelease: { enabled: false, holdWhileTesting: false, minHours: 3, minGainPct: 1, target: "dev", ...(raw.autoRelease ?? {}), devtest: { inbox: "devtest/inbox", ...(raw.autoRelease?.devtest ?? {}) } },
     orchestrator: {

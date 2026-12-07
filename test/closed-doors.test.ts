@@ -13,6 +13,7 @@ import {
   findPriorAttempts,
   formatPriorAttempts,
   readClosedDoors,
+  recordTrialClosedDoor,
   seedClosedDoorsFromLedger,
 } from "../lib/closeddoors.ts";
 import { afterCompaction, buildSummary, recordNote } from "../lib/compaction.ts";
@@ -330,4 +331,42 @@ test("loomTry automatically appends a closed-door record on a concluded worse tr
   });
   assert.equal(r3.status, "kept", "prior attempts never block a winning trial");
   assert.match(r3.summary, /Prior attempts \(informational, not a rejection[\s\S]*\[qwen36 t2\]/);
+});
+
+test("closedDoors.conditions: a door records what was held fixed and is tagged re-openable once that changes", () => {
+  const root = tmp("cd-held-");
+  const venv = path.join(root, "venv");
+  const site = path.join(venv, "lib", "python3.12", "site-packages");
+  const sdk = (v: string) => {
+    fs.rmSync(site, { recursive: true, force: true });
+    fs.mkdirSync(path.join(site, `hrx_loom-${v}.dist-info`), { recursive: true });
+  };
+  sdk("0.2.0");
+  const champion = (env: Record<string, string>) =>
+    writeState(w.cfg.stateDir, { champion: { label: "t1", hash: "h", commit: "HEAD", env, metrics: {}, ts: "2026-12-07T00:00:00Z" } });
+  const w = makeWs(root, "qwen4", QWEN_FAMILIES, [], { venv, closedDoors: { enabled: true, share: [], conditions: true } });
+  champion({ MOE_TILE: "32", MOE_R: "2", GEMM_M256: "1" });
+  const door = recordTrialClosedDoor(w.cfg, { trial: "t7", lever: "MoE tile 64", knobs: { MOE_TILE: "64" }, kernels: ["g_moe_gu_q4k"], outcome: "worse", cause: "worse" })!;
+  // Only the champion's knobs related to the trial's own are held: MOE_*, not GEMM_*.
+  assert.deepEqual(door.held, { sdk: "0.2.0", env: { MOE_TILE: "32", MOE_R: "2" } });
+  const lines = () => closedDoorsForQueueItem(w.cfg, undefined, 5);
+  assert.doesNotMatch(lines()[0], /re-openable/);
+
+  champion({ MOE_TILE: "32", MOE_R: "2", GEMM_M256: "0" });
+  assert.doesNotMatch(lines()[0], /re-openable/, "an unrelated knob does not re-open the door");
+
+  champion({ MOE_TILE: "32", MOE_R: "4", MOE_SPLIT: "1", GEMM_M256: "0" });
+  assert.match(lines()[0], /\[re-openable: MOE_R 2 -> 4, MOE_SPLIT unset -> 1\]/);
+
+  sdk("0.3.0");
+  champion({ MOE_TILE: "32", MOE_R: "2" });
+  assert.match(lines()[0], /\[re-openable: SDK 0\.2\.0 -> 0\.3\.0\]/);
+  const prior = findPriorAttempts(w.cfg, { lever: "MoE tile 128", knobs: { MOE_TILE: "128" } });
+  assert.equal(prior[0]?.reopen, "SDK 0.2.0 -> 0.3.0");
+  assert.match(formatPriorAttempts(prior), /re-openable: SDK 0\.2\.0 -> 0\.3\.0/);
+
+  // Off by default: nothing held, nothing tagged.
+  const off = makeWs(root, "qwen5", QWEN_FAMILIES, [], { venv });
+  const d2 = recordTrialClosedDoor(off.cfg, { trial: "t1", lever: "x", knobs: { MOE_TILE: "64" }, outcome: "noise" })!;
+  assert.equal(d2.held, undefined);
 });
