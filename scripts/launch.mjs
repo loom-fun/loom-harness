@@ -27,6 +27,10 @@ usage:
   loom-pi leads [add [--update] FILE | link LEAD-ID TRIAL... | reject LEAD-ID --reason TEXT | credits]
                               list leads and their status; add cards from a JSON array or JSONL file (prose
                               ideas with credits; code is refused); print CREDITS.md
+  loom-pi digest [--changed] [--memo FILE] [WORKSPACE...]
+                              one line per workspace (session, champion, item, trials, jobs, inbox) and the events
+                              since the last --changed digest; --changed prints only what moved, else "no changes"
+                              (for an overseer's scheduled check: one call instead of reading panes)
   loom-pi tell [--now | --after | --wake | --rule] TEXT
                               message the running agent without touching its pane: delivered when its run ends
                               (default), at the next turn boundary (--now), after the current queue item (--after),
@@ -111,7 +115,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -688,6 +692,21 @@ export async function main(argv) {
     const st = storeForecasts(cfg.stateDir, r.answer, new Set(cands.map((x) => x.id)));
     console.log(`forecast ${st.stored.length} of ${cands.length}${st.refused.length ? `; refused: ${st.refused.join("; ")}` : ""} (${r.seconds.toFixed(0)} s)\n`);
     return void console.log(formatCandidates(rankCandidates(cfg.stateDir, ledger, cfg, champ), 12));
+  }
+  if (opts.cmd === "digest") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const dg = await import("../lib/digest.ts");
+    const o = options(opts.rest, ["--memo"], ["--changed"]);
+    const memoFile = o["--memo"]?.[0] ?? path.join(os.homedir(), ".cache", "loom-harness", "digest.json");
+    const memo = dg.readMemo(memoFile);
+    const ds = (o._.length ? o._ : [cwd]).map((d) => {
+      const c = loadConfig(findWorkspace(path.resolve(cwd, d)));
+      return dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex);
+    });
+    const r = dg.formatDigest(ds, memo, !!o["--changed"]);
+    // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.
+    if (o["--changed"]) dg.writeMemo(memoFile, r.memo);
+    return void console.log(r.text);
   }
   if (opts.cmd === "status") {
     const { loadConfig } = await import("../lib/config.ts");

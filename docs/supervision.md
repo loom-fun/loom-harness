@@ -30,6 +30,13 @@ reads, two cron watchers polling every 10 minutes.
   times its usual time), never from the agent remembering to echo a line.
 - Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
 - The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
+- An overseer on a schedule starts each check with `loom-pi digest --changed WORKSPACE...` (lib/digest.ts): one line
+  per workspace (session, champion, queue item, trials, jobs, inbox) and the events since its last check, or "no
+  changes in N workspaces", after which the check ends. Its memo is `~/.cache/loom-harness/digest.json` (`--memo`).
+  Without `--changed` it shows everything and moves nothing. The Claude overseer's 5- and 10-minute checks were a
+  quarter of its cache reads in the week of 2026-11-29, about 3.5 requests each at a ~540k context, mostly to learn
+  that nothing had changed (docs/cost-analysis-2026-12.md). For lanes that run without the harness it has nothing to
+  read; they still need `loom-pi pane state`.
 - Delivery never interrupts a tool call: `--now` arrives at the next turn boundary (pi's steer); the default waits for
   the run to end; `--after` waits until the current queue item is finished; `--wake` rides on the agent's next wake-up
   while it waits on a trial or job (at once if it is running or waiting on nothing, and after
