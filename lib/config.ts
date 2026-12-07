@@ -6,6 +6,7 @@
  * (`work/<model>/` beside `.agents/skills/`), and `~` expands.
  */
 
+import type { SpillCfg } from "./spill.ts";
 import type { NumericGateConfig } from "./numericgate.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -694,6 +695,8 @@ export interface LoomConfig {
    * gaps of about three warms (2025-11-25: 43 warms in one 45-min tool call cost $11.70 to save one $0.92 miss).
    */
   keepWarm: { enabled: boolean; maxWaitMin: number; maxWarms: number; maxMissPct: number; minWarms: number; maxRunningWarms: number };
+  /** Large tool results: head, error lines and tail in the context, the full text on disk (lib/spill.ts). */
+  spill: SpillCfg;
   /** status: a COST TODAY section in loom-pi status (lib/cost.ts); prices: $/M per "provider/model", over pi's models.json. */
   /**
    * The event-driven orchestrator (lib/orchestrator.ts): one wake-up per batch of these events (and every
@@ -1020,6 +1023,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     },
     researchRounds: { enabled: false, everyH: 8, plateauTrials: 6, maxPerDay: 4, model: String(raw.piModel ?? ""), effort: "high", maxEntries: 3, knowledge: "KNOWLEDGE.md", autoGoalPct: 5, tell: true, feedback: true, timeoutS: 1800, ...(raw.researchRounds ?? {}), ...(sdEnabled ? { enabled: false } : {}) },
     keepWarm: { enabled: false, maxWaitMin: 3, maxWarms: 3, maxMissPct: 20, minWarms: 5, maxRunningWarms: 3, ...(raw.keepWarm ?? {}) },
+    spill: { enabled: true, maxChars: 16_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },

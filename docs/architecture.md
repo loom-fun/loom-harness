@@ -275,6 +275,12 @@ message is pending for the worker; a completion it reported is not announced aga
 on the whole context, usually uncached after a long wait, so one long wait beats several short ones; the long-tool
 watchdog does not count a `job_status` wait.
 
+**Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
+stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
+compaction). Over maxChars the agent gets the first headChars (6000), up to errorLines (40) error lines from the middle
+and the last tailChars (6000), with the path of the full output under `.loom-distro/spill/`. Reads, edits and writes
+are never spilled. Measured on the week of 2026-11-29: 3% of results, $244 of re-sends (docs/cost-analysis-2026-12.md).
+
 **No waiting by sleeping** (lib/guard.ts sleepWait, `rules.maxSleepS`, default 60; 0 turns it off). A bash call that
 waits in the turn is refused with what to do instead (job_start, job_status wait, or end the turn): one sleep of at least
 maxSleepS, a counted loop whose sleeps add up to twice that, or a while/until loop sleeping a quarter of it per round.
