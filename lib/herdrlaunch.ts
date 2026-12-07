@@ -49,8 +49,12 @@ export function ensureTrusted(trustFile: string, dir: string): boolean {
 
 const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** Open the tab and start the agent; returns its pane id. `loomPi` is the launcher, `piArgs` go to pi after `--`. */
-export function startInHerdr(o: { name: string; dir: string; label: string; loomPi: string; piArgs?: string[]; herdr?: Herdr }): { pane: string; workspace: string; created: boolean } {
+/**
+ * Open the tab and start the agent; returns its pane id. kind "loom-pi" (default): `loomPi DIR -- piArgs`, named once
+ * herdr sees it (nameAgent). kind "claude": herdr starts Claude Code in the tab with `piArgs` as its arguments and
+ * names it itself (`herdr agent start --kind claude`), e.g. a project's overseer beside its agents.
+ */
+export function startInHerdr(o: { name: string; dir: string; label: string; loomPi: string; piArgs?: string[]; kind?: "loom-pi" | "claude"; herdr?: Herdr }): { pane: string; workspace: string; created: boolean; named: boolean } {
   const herdr = o.herdr ?? herdrCli;
   // herdr's own rule for agent names (herdr --skill): lowercase, unique among live agents.
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(o.name)) throw new Error(`agent name must match [a-z][a-z0-9_-]{0,31} (herdr's rule): ${o.name}`);
@@ -69,9 +73,13 @@ export function startInHerdr(o: { name: string; dir: string; label: string; loom
     workspace = r.workspace.workspace_id;
     herdr(["tab", "rename", r.tab.tab_id, o.name]);
   }
+  if (o.kind === "claude") {
+    herdr(["agent", "start", o.name, "--kind", "claude", "--pane", pane, "--timeout", "120000", ...(o.piArgs?.length ? ["--", ...o.piArgs] : [])]);
+    return { pane, workspace, created: !ws, named: true };
+  }
   const cmd = [sq(o.loomPi), sq(o.dir), ...(o.piArgs?.length ? ["--", ...o.piArgs.map(sq)] : [])].join(" ");
   herdr(["pane", "run", pane, cmd]);
-  return { pane, workspace, created: !ws };
+  return { pane, workspace, created: !ws, named: false };
 }
 
 /** Name the agent once herdr has detected it in `pane`; false when it did not appear within `timeoutMs`. */

@@ -34,6 +34,14 @@ loom-pi pane new NAME DIR --herdr-workspace PROJECT -- --model provider/main-mod
 loom-pi pane ping NAME "Read KICKOFF.md, then start the work queue."
 ```
 
+A project's overseer (Claude Code) lives in the same herdr workspace as its agents:
+
+```sh
+loom-pi pane new qwen4-overseer ~/Projects/loom --herdr-workspace qwen4 --kind claude -- --dangerously-skip-permissions "Read ~/Projects/loom/work/qwen4-35b/OVERSEER.md fully and follow it, starting with First steps."
+```
+
+With `--kind claude`, herdr starts Claude Code in the new tab and names it; the arguments after `--` go to claude.
+
 The current fleet (2026-12-06), for example:
 
 | herdr workspace | agent | workspace directory | what it does |
@@ -41,6 +49,8 @@ The current fleet (2026-12-06), for example:
 | `qwen38dual` | `kernels` | `~/Projects/loom/work/qwen38dual-mains/kernels` | main for tracks gfx1201, igpu, prof, bench |
 | `qwen38dual` | `system` | `~/Projects/loom/work/qwen38dual-mains/system` | main for tracks platform, longctx, design, research |
 | `qwen4` | `qwen4` | `~/Projects/loom/work/qwen4-35b` | queue: review HF PR #1, then idea scouting |
+| `qwen38dual` | `qwen38dual-overseer` | `~/Projects/loom` (Claude Code) | oversees kernels and system; brief `qwen38dual/OVERSEER.md` |
+| `qwen4` | `qwen4-overseer` | `~/Projects/loom` (Claude Code) | oversees qwen4; brief `qwen4-35b/OVERSEER.md` |
 
 ## 3. Open your agents
 

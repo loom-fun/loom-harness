@@ -41,9 +41,10 @@ usage:
                               another agent's pane, under tmux (%N) or herdr (pane id or agent name): state shows the
                               agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
                               Enter unless a draft is there or the agent is blocked (docs/terminal-mux.md)
-  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [-- PI-ARGS]
-                              start loom-pi DIR as a herdr agent named NAME, in a tab NAME of the herdr workspace
-                              LABEL (default: DIR's parent folder name; created when missing), mail role NAME
+  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS]
+                              start loom-pi DIR (or with --kind claude, Claude Code in DIR, e.g. the project's
+                              overseer; ARGS go to claude) as a herdr agent named NAME, in a tab NAME of the herdr
+                              workspace LABEL (default: DIR's parent folder name; created when missing)
   loom-pi pane wait TARGET [--until idle|working|blocked|done]... [--timeout MIN]
                               wait for a herdr agent's state (default: idle, done or blocked) instead of polling
   loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]
@@ -402,19 +403,21 @@ function options(rest, valued, bare) {
 
 async function doPane(opts, cwd) {
   const mux = await import("../lib/mux.ts");
-  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout"], ["--json"]);
+  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind"], ["--json"]);
   const [sub, target, ...text] = o._;
-  if (!["state", "read", "ping", "new", "wait"].includes(sub) || !target) throw new Error("usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [-- PI-ARGS] | wait TARGET [--until STATE]... [--timeout MIN]");
+  if (!["state", "read", "ping", "new", "wait"].includes(sub) || !target) throw new Error("usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN]");
   if (sub === "new") {
     // An agent in herdr, named: a tab NAME in the herdr workspace (default: the workspace directory's parent's name).
     const hl = await import("../lib/herdrlaunch.ts");
     const dir = findWorkspace(path.resolve(cwd, text[0] ?? "."));
     const label = o["--herdr-workspace"]?.[0] ?? path.basename(path.dirname(dir));
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
-    if (hl.ensureTrusted(path.join(agentDir, "trust.json"), dir)) console.log(`trusted ${dir} for pi (its trust prompt would come before the harness loads)`);
-    const r = hl.startInHerdr({ name: target, dir, label, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: opts.piArgs });
+    const kind = o["--kind"]?.[0] ?? "loom-pi";
+    if (!["loom-pi", "claude"].includes(kind)) throw new Error("--kind is loom-pi (default) or claude");
+    if (kind === "loom-pi" && hl.ensureTrusted(path.join(agentDir, "trust.json"), dir)) console.log(`trusted ${dir} for pi (its trust prompt would come before the harness loads)`);
+    const r = hl.startInHerdr({ name: target, dir, label, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: opts.piArgs, kind });
     console.log(`${target}: started in herdr workspace ${label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}`);
-    if (await hl.nameAgent({ pane: r.pane, name: target })) console.log(`${target}: named; reach it with loom-pi pane state|ping|wait ${target}, mail role ${target}`);
+    if (r.named || (await hl.nameAgent({ pane: r.pane, name: target }))) console.log(`${target}: named; reach it with loom-pi pane state|ping|wait ${target}${kind === "loom-pi" ? `, mail role ${target}` : ""}`);
     else {
       console.error(`${target}: herdr has not detected the agent in ${r.pane} yet; name it once it is up: herdr agent rename ${r.pane} ${target}`);
       process.exitCode = 1;

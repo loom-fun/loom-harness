@@ -27,7 +27,7 @@ function fakeHerdr(o: { workspaces?: any[]; agents?: any[] } = {}) {
 test("a new agent gets a tab in an existing herdr workspace, its mail role, and loom-pi on its directory", () => {
   const f = fakeHerdr({ workspaces: [{ label: "qwen38dual", workspace_id: "w1" }] });
   const r = startInHerdr({ name: "kernels", dir: "/w/q38/mains/kernels", label: "qwen38dual", loomPi: "/h/bin/loom-pi", piArgs: ["--model", "gw/neon"], herdr: f.herdr });
-  assert.deepEqual(r, { pane: "w1:p7", workspace: "w1", created: false });
+  assert.deepEqual(r, { pane: "w1:p7", workspace: "w1", created: false, named: false });
   assert.deepEqual(f.calls[2], ["tab", "create", "--workspace", "w1", "--cwd", "/w/q38/mains/kernels", "--label", "kernels", "--env", "LOOM_MAIL_ROLE=kernels", "--no-focus"]);
   assert.deepEqual(f.calls[3], ["pane", "run", "w1:p7", "'/h/bin/loom-pi' '/w/q38/mains/kernels' -- '--model' 'gw/neon'"]);
 });
@@ -35,7 +35,7 @@ test("a new agent gets a tab in an existing herdr workspace, its mail role, and 
 test("with no such herdr workspace it is created and its first tab named; a name already taken is refused", () => {
   const f = fakeHerdr();
   const r = startInHerdr({ name: "system", dir: "/w/sys", label: "qwen38dual", loomPi: "/h/bin/loom-pi", herdr: f.herdr });
-  assert.deepEqual(r, { pane: "w2:p1", workspace: "w2", created: true });
+  assert.deepEqual(r, { pane: "w2:p1", workspace: "w2", created: true, named: false });
   assert.deepEqual(f.calls.map((c) => c.slice(0, 2).join(" ")), ["agent list", "workspace list", "workspace create", "tab rename", "pane run"]);
   assert.deepEqual(f.calls[3], ["tab", "rename", "w2:t1", "system"]);
   assert.throws(() => startInHerdr({ name: "system", dir: "/w", label: "x", loomPi: "l", herdr: fakeHerdr({ agents: [{ name: "system" }] }).herdr }), /already has an agent named system/);
@@ -61,4 +61,12 @@ test("a workspace is trusted for pi unless the user decided for it or a folder a
   assert.equal(ensureTrusted(file, "/home/u/Projects/loom/work/a"), false, "a trusted folder above it");
   assert.equal(ensureTrusted(file, "/srv/x/y"), false, "the user said no above it: left alone");
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, "utf-8"))), ["/home/u/Projects", "/srv/x"]);
+});
+
+test("--kind claude: herdr starts Claude Code in the new tab and names it; the arguments go to claude", () => {
+  const f = fakeHerdr({ workspaces: [{ label: "qwen4", workspace_id: "w5" }] });
+  const r = startInHerdr({ name: "qwen4-overseer", dir: "/h/Projects/loom", label: "qwen4", loomPi: "/h/bin/loom-pi", kind: "claude", piArgs: ["--dangerously-skip-permissions", "Read OVERSEER.md"], herdr: f.herdr });
+  assert.deepEqual(r, { pane: "w1:p7", workspace: "w5", created: false, named: true });
+  assert.deepEqual(f.calls.at(-1), ["agent", "start", "qwen4-overseer", "--kind", "claude", "--pane", "w1:p7", "--timeout", "120000", "--", "--dangerously-skip-permissions", "Read OVERSEER.md"]);
+  assert.ok(!f.calls.some((c) => c[0] === "pane" && c[1] === "run"), "no loom-pi");
 });
