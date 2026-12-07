@@ -50,7 +50,8 @@ behind Neon). It makes the edits, builds and runs the checks in a fresh context,
 the GPU lock when `gpuLocks.enabled`, and ends with a report (STATUS, CHANGED, VERIFIED, LOGS, NOTES) that reaches the
 worker as a companion message. One at a time; while it runs, the worker's edits and `loom_try` are refused, so the two
 never touch the tree at once. The worker keeps reading, searching, profiling, analysis and every decision, and reviews
-the diff before `loom_try`. Why: edit, build, bench and poll turns were two thirds of Neon's spend in the week of
+the diff before `loom_try`. Its session is kept (`.loom-distro/companion/sessions/<id>/`, `keepSession`), and its
+report ends with what it cost (requests, tokens, $ at pi's prices) and `<id>.usage.json` beside it. Why: edit, build, bench and poll turns were two thirds of Neon's spend in the week of
 2026-11-29, each carrying a ~335k context they do not need; the week replayed with them on the implementer model cost 20-26% less
 (docs/cost-analysis-2026-12.md). Its effect on kept wins is unmeasured: compare workspaces with `implement.enabled`
 on and off on kept wins and trials to target, not on tokens alone.

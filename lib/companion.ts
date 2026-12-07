@@ -59,6 +59,11 @@ export interface Companion {
   cache: boolean;
   /** kind pi: extension files loaded with -e although discovery is off (-ne), e.g. the guard for a companion that edits. */
   extensions: string[];
+  /**
+   * kind pi: keep the session file (companion/sessions/<id>/) instead of --no-session, so its requests and cost are
+   * on record (the answer gets a cost line; <id>.usage.json). The implementer's spend is half of what it replaces.
+   */
+  keepSession: boolean;
 }
 
 const SLOW = new Set(["xhigh", "max"]);
@@ -139,6 +144,7 @@ export function builtinCompanions(model = ""): Record<string, Partial<Companion>
       statePacket: false,
       timeoutS: 3600,
       cache: false,
+      keepSession: true,
       extensions: [HARNESS_EXT("loom-guard.ts"), HARNESS_EXT("spill.ts")],
     },
     reviewer: {
@@ -183,6 +189,7 @@ export function resolveCompanions(cfg: Pick<LoomConfig, "companions"> & { piMode
       internal: raw.internal === true,
       cache: raw.cache !== false,
       extensions: Array.isArray(raw.extensions) ? raw.extensions.map(String) : [],
+      keepSession: raw.keepSession === true,
     };
   }
   return out;
@@ -198,6 +205,8 @@ export interface BuildCommandOpts {
   noContext?: boolean;
   /** Trailing user prompt appended after stdin for pi. */
   prompt?: string;
+  /** pi: keep the session in this directory instead of --no-session. */
+  sessionDir?: string;
 }
 
 /** The exact command for a companion. The brief is passed on stdin, never on the command line. */
@@ -212,7 +221,7 @@ export function buildCommand(c: Companion, cwd: string, opts: BuildCommandOpts =
     return { cmd: "claude", args };
   }
   if (c.kind === "pi") {
-    const args = ["--print", "--no-session", "-ne", "-ns", "--no-mcp"];
+    const args = ["--print", ...(opts.sessionDir ? ["--session-dir", opts.sessionDir] : ["--no-session"]), "-ne", "-ns", "--no-mcp"];
     if (opts.noContext) args.push("-nc");
     if (opts.skillsDir && fs.existsSync(opts.skillsDir)) args.push("--skill", opts.skillsDir);
     args.push("--model", c.model);
@@ -348,7 +357,8 @@ export async function execute(run: Runner, cfg: LoomConfig, p: Prepared, now: ()
   if (p.cached !== undefined) return { answer: p.cached, cached: true, id: p.id, file: p.file, seconds: 0 };
   const c = p.companion;
   const t0 = now();
-  const spec = buildCommand(c, cfg.workspace, { skillsDir: !c.internal && (c.tools?.length ?? 1) > 0 ? cfg.skillsDir : undefined });
+  const sessionDir = c.kind === "pi" && c.keepSession ? path.join(cfg.stateDir, "companion", "sessions", p.id) : undefined;
+  const spec = buildCommand(c, cfg.workspace, { skillsDir: !c.internal && (c.tools?.length ?? 1) > 0 ? cfg.skillsDir : undefined, sessionDir });
   const r = await run(spec.cmd, spec.args, { input: p.brief, timeoutMs: c.timeoutS * 1000, cwd: cfg.workspace, env: spec.env });
   const seconds = (now() - t0) / 1000;
   const errFile = p.file.replace(/\.md$/, ".err");
@@ -361,11 +371,59 @@ export async function execute(run: Runner, cfg: LoomConfig, p: Prepared, now: ()
     fs.writeFileSync(errFile, msg);
     throw new Error(msg);
   }
-  const answer = redact(r.stdout.trim());
+  let answer = redact(r.stdout.trim());
+  if (sessionDir) {
+    const u = sessionUsage(sessionDir);
+    fs.writeFileSync(p.file.replace(/\.md$/, ".usage.json"), JSON.stringify({ ...u, model: c.model, seconds, sessionDir }));
+    answer += `\n\n[${c.name} cost: ${formatUsage(u)}; session ${sessionDir}]`;
+  }
   fs.writeFileSync(p.file, answer);
   fs.rmSync(errFile, { force: true });
   return { answer, cached: false, id: p.id, file: p.file, seconds };
 }
+
+export interface Usage {
+  requests: number;
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  /** pi's cost from ~/.pi/agent/models.json prices. */
+  cost: number;
+}
+
+/** The summed usage of every assistant message in the pi session files under `dir`. */
+export function sessionUsage(dir: string): Usage {
+  const u: Usage = { requests: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0 };
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".jsonl"));
+  } catch {
+    return u;
+  }
+  for (const f of files) {
+    for (const line of fs.readFileSync(path.join(dir, f), "utf-8").split("\n")) {
+      if (!line.includes('"usage"')) continue;
+      let m: any;
+      try {
+        m = JSON.parse(line).message;
+      } catch {
+        continue;
+      }
+      if (m?.role !== "assistant" || !m.usage) continue;
+      u.requests++;
+      u.input += m.usage.input ?? 0;
+      u.cacheRead += m.usage.cacheRead ?? 0;
+      u.cacheWrite += m.usage.cacheWrite ?? 0;
+      u.output += m.usage.output ?? 0;
+      u.cost += m.usage.cost?.total ?? 0;
+    }
+  }
+  return u;
+}
+
+export const formatUsage = (u: Usage) =>
+  `${u.requests} requests, ${((u.input + u.cacheRead + u.cacheWrite) / 1e3).toFixed(0)}k tokens in (${(u.cacheRead / 1e3).toFixed(0)}k cached), ${(u.output / 1e3).toFixed(1)}k out, $${u.cost.toFixed(2)}`;
 
 /** Save the brief beside the answer, so a failed or timed-out question can be replayed without retyping. */
 export function saveBrief(p: Prepared): void {

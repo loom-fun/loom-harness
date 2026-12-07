@@ -357,3 +357,22 @@ test("implement.enabled false removes loom_implement (and with it its prompt gui
   handlers.session_start.forEach((h) => h({}, { cwd: ws }));
   assert.deepEqual(active, ["read", "companion"]);
 });
+
+test("the implementer keeps its session, and its report ends with what it cost", async () => {
+  const { cfg, ledger } = world();
+  const c = resolveCompanions(cfg).implementer;
+  const prep = await prepare(defaultRunner, cfg, ledger, c, { name: "implementer", question: "fuse the passes" });
+  // A stand-in pi that writes a session file where it is told to, as pi --session-dir does.
+  const run: Runner = async (_cmd, args) => {
+    const dir = args[args.indexOf("--session-dir") + 1];
+    fs.mkdirSync(dir, { recursive: true });
+    const msg = (input: number, cacheRead: number, output: number, total: number) => JSON.stringify({ type: "message", message: { role: "assistant", usage: { input, cacheRead, cacheWrite: 0, output, cost: { total } } } });
+    fs.writeFileSync(path.join(dir, "s.jsonl"), [JSON.stringify({ type: "session" }), msg(20000, 0, 1000, 0.0375), msg(3000, 20000, 500, 0.0097)].join("\n"));
+    return { code: 0, stdout: "STATUS: done", stderr: "", timedOut: false };
+  };
+  const r = await execute(run, cfg, prep);
+  assert.match(r.answer, /^STATUS: done\n\n\[implementer cost: 2 requests, 43k tokens in \(20k cached\), 1\.5k out, \$0\.05; session .*companion\/sessions\/\w+\]$/);
+  const u = JSON.parse(fs.readFileSync(prep.file.replace(/\.md$/, ".usage.json"), "utf-8"));
+  assert.deepEqual([u.requests, u.input, u.cacheRead, u.output, u.model], [2, 23000, 20000, 1500, "gw/model-x"]);
+  assert.ok(!buildCommand(resolveCompanions(cfg).designer, "/ws").args.includes("--session-dir"), "other companions stay ephemeral");
+});
