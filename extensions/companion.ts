@@ -11,7 +11,8 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Companion, execute, formatDone, prepare, resolveCompanions, saveBrief } from "../lib/companion.ts";
-import { type LoomConfig, loadConfig } from "../lib/config.ts";
+import { HARNESS_ROOT, type LoomConfig, loadConfig } from "../lib/config.ts";
+import { gpuRunCommand } from "../lib/gpulock.ts";
 import { defaultRunner } from "../lib/exec.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { Ledger } from "../lib/ledger.ts";
@@ -21,6 +22,24 @@ import { withFeature } from "../lib/features.ts";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 const MAX_PER_SESSION = 60;
+const MAX_IMPLEMENT_PER_SESSION = 200;
+/** Jobs named companion-* deliver their answer's head as a loom-companion message (extensions/jobs.ts). */
+const IMPLEMENT_JOB = "companion-implementer-";
+
+/** The brief's harness part: where the implementer works, and how GPU work is run here. */
+function implementBrief(cfg: LoomConfig, task: string): string {
+  const gpu = cfg.gpuLocks.enabled
+    ? `- Run GPU work (servers, benchmarks, gates, GPU microbenchmarks) only through the GPU lock: ${gpuRunCommand(HARNESS_ROOT, "local", { purpose: "implementer", who: "implementer" }, "CMD")} (CMD is your command). It waits for trials already on the GPU.`
+    : "- GPU work is refused while a trial measures; if that happens, report it instead of retrying in a loop.";
+  return [
+    task.trim(),
+    "",
+    "# How to work here",
+    `- Workspace: ${cfg.workspace}. Do not commit, push, stash or reset: the engineer reviews your diff and submits it.`,
+    gpu,
+    `- Put long logs under ${path.join(cfg.stateDir, "implement")} and name them in your report.`,
+  ].join("\n");
+}
 
 const overridesPath = (cfg: LoomConfig) => path.join(cfg.stateDir, "companions.json");
 const readOverrides = (cfg: LoomConfig): Record<string, Record<string, unknown>> => {
@@ -35,13 +54,66 @@ export default function (piBase: ExtensionAPI) {
   const pi = withFeature("companions", piBase);
   let cfg: LoomConfig;
   let asked = 0;
+  let implemented = 0;
 
-  // The overseer and other internal companions are run by the harness, not asked by the agent.
-  const companions = (): Record<string, Companion> => Object.fromEntries(Object.entries(resolveCompanions(cfg, readOverrides(cfg))).filter(([, c]) => !c.internal));
+  // The overseer and other internal companions are run by the harness, not asked by the agent; the implementer is
+  // reached through loom_implement.
+  const companions = (): Record<string, Companion> => Object.fromEntries(Object.entries(resolveCompanions(cfg, readOverrides(cfg))).filter(([n, c]) => !c.internal && n !== "implementer"));
+  const implementing = () => new JobStore(path.join(cfg.stateDir, "jobs")).list().find((j) => j.state === "running" && j.name.startsWith(IMPLEMENT_JOB));
 
   pi.on("session_start", (_e, ctx) => {
     cfg = loadConfig(ctx.cwd);
     asked = 0;
+    implemented = 0;
+    // implement.enabled off: no tool, and so none of its guidance in the prompt (an A/B against the agent alone).
+    if (!cfg.implement.enabled) {
+      const active = (pi as any).getActiveTools?.() as string[] | undefined;
+      if (active?.includes("loom_implement")) (pi as any).setActiveTools(active.filter((n) => n !== "loom_implement"));
+    }
+  });
+
+  // While the implementer works on the tree, the main agent neither edits it nor freezes it into a trial.
+  pi.on("tool_call", (event: any) => {
+    if (!cfg || !["edit", "write", "replace_range", "clone_block", "loom_try"].includes(event.toolName)) return undefined;
+    const j = implementing();
+    if (!j) return undefined;
+    return { block: true, reason: `The implementer is still working on the tree (job ${j.name}): ${event.toolName === "loom_try" ? "a trial now would freeze its half-done edits" : "your edit could clash with its edits"}. Do GPU-free analysis meanwhile, or end your turn: its report wakes you. To stop it: job_stop ${j.name}.` };
+  });
+
+  pi.registerTool({
+    name: "loom_implement",
+    label: "Implement",
+    description:
+      "Hand a change you have decided to the implementer: a cheaper model that makes the edits, builds and runs the checks you name in a fresh context, in the background, and reports what it changed and verified. Your context stays for analysis and decisions instead of edit arguments and build logs. Write the brief as for a capable engineer who has not seen your session: the goal and mechanism, the exact files and functions, what to change, constraints (lossless, what must not change), the commands to build and check, and what done looks like. One implementer at a time; while it works, the tree is its own (your edits and loom_try wait). Its report arrives as a message.",
+    promptGuidelines: [
+      "Use loom_implement for implementation once you have decided a change: edits across more than a few lines, then build and checks. Keep reading, searching, profiling, analysis, design and every decision yourself; make one- or two-line edits and fixes you have already diagnosed yourself.",
+      "After a loom_implement report, review its diff (git diff --stat, then the changed ranges) before loom_try; if it went wrong, say what in a new loom_implement brief or fix it yourself.",
+    ],
+    parameters: Type.Object({
+      task: Type.String({ description: "The brief: goal and mechanism, files and functions, the change, constraints, build and check commands, what done looks like" }),
+      files: Type.Optional(
+        Type.Array(Type.Union([Type.String(), Type.Object({ path: Type.String(), symbol: Type.Optional(Type.String()), start: Type.Optional(Type.Number()), end: Type.Optional(Type.Number()) })]), {
+          description: "Files or {path, symbol} / {path, start, end} to include in the brief; the implementer can also read files itself",
+        }),
+      ),
+    }),
+    async execute(_id, p: any) {
+      const c = resolveCompanions(cfg, readOverrides(cfg)).implementer;
+      const busy = implementing();
+      if (busy) return text(`the implementer is already working (job ${busy.name}); wait for its report, or job_stop ${busy.name} first`, { status: "refused" });
+      if (++implemented > MAX_IMPLEMENT_PER_SESSION) throw new Error(`loom_implement limit for this session reached (${MAX_IMPLEMENT_PER_SESSION})`);
+      const ledger = new Ledger(cfg.ledgerPath);
+      const prep = await prepare(defaultRunner, cfg, ledger, c, { name: c.name, question: implementBrief(cfg, String(p.task)), files: p.files });
+      saveBrief(prep);
+      const store = new JobStore(path.join(cfg.stateDir, "jobs"));
+      const reqFile = path.join(cfg.stateDir, "companion", `${prep.id}.req.json`);
+      fs.writeFileSync(reqFile, JSON.stringify({ workspace: cfg.workspace, name: c.name, id: prep.id }));
+      const jobName = `${IMPLEMENT_JOB}${prep.id.slice(0, 6)}`;
+      const m = store.start({ name: jobName, cmd: `node --disable-warning=ExperimentalWarning "${ROOT}/scripts/companion-run.mjs" "${reqFile}"`, cwd: cfg.workspace });
+      ledger.append({ kind: "consult", label: `${c.name}:${c.model}`, text: String(p.task).slice(0, 300), evidence: prep.file, verdict: "started" });
+      getTrace()?.emit("companion", { name: c.name, model: c.model, effort: c.effort, id: prep.id, background: true, pid: m.pid });
+      return text(`The implementer (${c.model}${c.effort ? ` ${c.effort}` : ""}) is working on it in the background (job ${jobName}, up to ${Math.round(c.timeoutS / 60)} min). Its report will arrive as a message and is saved to ${prep.file}. Until then the tree is its own: do GPU-free analysis or end your turn; do not poll.`, { job: jobName, id: prep.id });
+    },
   });
 
   pi.registerTool({

@@ -55,11 +55,34 @@ export interface Companion {
   command?: string[];
   /** Run by the harness only (the overseer), not offered to the agent. */
   internal?: boolean;
+  /** Reuse a saved answer to the same brief (default true). The implementer's work is never a cached answer. */
+  cache: boolean;
+  /** kind pi: extension files loaded with -e although discovery is off (-ne), e.g. the guard for a companion that edits. */
+  extensions: string[];
 }
 
 const SLOW = new Set(["xhigh", "max"]);
 
 const PI_READ_TOOLS = ["read", "grep", "find", "ls"];
+const HARNESS_EXT = (f: string) => path.resolve(import.meta.dirname, "..", "extensions", f);
+
+/**
+ * The implementer (loom_implement): a cheaper model that carries out a change the main agent decided, in a fresh
+ * context, and reports back. In the week of 2026-11-29, edit, build, bench and poll turns were two thirds of Neon's
+ * spend, each riding a ~335k context they do not need; replayed with these episodes on the implementer model, -20 to -26%
+ * (docs/cost-analysis-2026-12.md). The main agent keeps reading, analysis and every decision.
+ */
+export const IMPLEMENTER_ROLE = `You implement one change that a senior engineer has already designed, in an AMD Loom model port (GPU kernels in Loom IR and the serving code around them). The brief says what to change, where, and how to check it. Do exactly that:
+- Read only what you need to make the change. Do not redesign, widen the scope, or "improve" nearby code; if the brief is wrong or impossible, stop and say why instead of guessing.
+- Edit with small exact replacements; write whole files only for new files.
+- Build and run the checks the brief names (compile, lint, CPU tests, microbenchmarks). Fix your own build errors. Do not run trials, commit, push, stash, reset or delete work you did not create, kill processes by name, or upload anything.
+- Keep long output in log files and read only the lines that matter.
+End with this report and nothing after it (at most 3000 characters):
+STATUS: done | partial | blocked
+CHANGED: one line per file: path and what changed
+VERIFIED: each command you ran and its result (pass/fail, the numbers that matter)
+LOGS: paths of full logs
+NOTES: deviations from the brief, doubts, anything the engineer must check`;
 
 /** Built-ins, used when the config does not define a companion of that name. `model` is the config's piModel. */
 export function builtinCompanions(model = ""): Record<string, Partial<Companion>> {
@@ -105,6 +128,19 @@ export function builtinCompanions(model = ""): Record<string, Partial<Companion>
       internal: true,
       timeoutS: 1800,
     },
+    // loom_implement, not the companion tool: edits, builds and checks, then a structured report (IMPLEMENTER_ROLE).
+    implementer: {
+      kind: "pi",
+      model,
+      effort: "high",
+      role: IMPLEMENTER_ROLE,
+      tools: [...PI_READ_TOOLS, "edit", "write", "bash"],
+      background: true,
+      statePacket: false,
+      timeoutS: 3600,
+      cache: false,
+      extensions: [HARNESS_EXT("loom-guard.ts"), HARNESS_EXT("spill.ts")],
+    },
     reviewer: {
       kind: "pi",
       model,
@@ -145,6 +181,8 @@ export function resolveCompanions(cfg: Pick<LoomConfig, "companions"> & { piMode
       context: Array.isArray(raw.context) ? raw.context.map(String) : [],
       command: raw.command,
       internal: raw.internal === true,
+      cache: raw.cache !== false,
+      extensions: Array.isArray(raw.extensions) ? raw.extensions.map(String) : [],
     };
   }
   return out;
@@ -185,6 +223,7 @@ export function buildCommand(c: Companion, cwd: string, opts: BuildCommandOpts =
       const mapped = [...new Set((c.tools ?? PI_READ_TOOLS).map((t) => CLAUDE_TO_PI_TOOL[t] ?? t))];
       args.push("--tools", mapped.join(","));
     }
+    for (const e of c.extensions ?? []) args.push("-e", e);
     if (c.role) args.push("--append-system-prompt", c.role);
     args.push(opts.prompt ?? "Answer the question in the input above.");
     return { cmd: "pi", args, env: { PI_SUBAGENT_DEPTH: "1" } };
@@ -296,11 +335,12 @@ export async function prepare(run: Runner, cfg: LoomConfig, ledger: Ledger, c: C
   const mem = readWorkspaceMemory(cfg.workspace);
   const brief = redact([packet, ctx, mem, body].filter(Boolean).join("\n\n---\n\n"));
   const identity = JSON.stringify([c.kind, c.model, c.effort, c.role, c.tools, input.question.trim(), fileKey, packet, ctx, mem]);
-  const id = createHash("sha256").update(identity).digest("hex").slice(0, 16);
+  // An uncached companion's brief is never the same request twice: the workspace it acts on has changed.
+  const id = createHash("sha256").update(c.cache ? identity : `${identity}${Date.now()}${Math.random()}`).digest("hex").slice(0, 16);
   const dir = path.join(cfg.stateDir, "companion");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${id}.md`);
-  return { id, file, companion: c, brief, cached: fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : undefined };
+  return { id, file, companion: c, brief, cached: c.cache && fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : undefined };
 }
 
 /** Run the companion and write the answer to disk before returning it, so it is never lost. */

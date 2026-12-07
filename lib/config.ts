@@ -844,6 +844,11 @@ export interface LoomConfig {
   piModel: string;
   /** Named companions: other models the agent can consult (see lib/companion.ts). Merged over the built-ins. */
   companions: Record<string, Record<string, unknown>>;
+  /**
+   * loom_implement (extensions/companion.ts): the main agent hands a decided change to the implementer companion
+   * (companions.implementer: its model, effort, timeout; default piModel). Off: the tool and its guidance are gone.
+   */
+  implement: { enabled: boolean };
   compaction: {
     enabled: boolean;
     softTokens: number;
@@ -1006,6 +1011,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       ...(sdEnabled ? { model: undefined } : {}),
     },
     companions: { ...(raw.companions ?? {}) },
+    implement: { enabled: true, ...(raw.implement ?? {}) },
     resume: { reanchorAfterH: 6, reanchorRuns: 3, ...(raw.resume ?? {}) },
     queue: { refuseRecipes: false, ...(raw.queue ?? {}) },
     jobs: {

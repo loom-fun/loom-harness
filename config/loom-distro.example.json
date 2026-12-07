@@ -2,6 +2,7 @@
   "workspace": ".",
   "model": "my-model",
   "piModel": "anthropic/claude-sonnet-5.5",
+  "companions": { "implementer": { "model": "anthropic/claude-haiku-5.5" } },
   "source": ["kit"],
   "protect": ["bench/golden*.json"],
   "features": { "trace": true, "compaction": true, "memshare": true, "jobs": true, "bench": true, "guard": true, "editTools": true, "companions": true },

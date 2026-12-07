@@ -41,6 +41,20 @@ which idea gets tried next, so the helpers feed one ranked queue, and that queue
 It stays the author of its changes; the rest of the system only decides what it sees first. Its own ideas come first
 on a hot spot until it is stuck (docs/creativity.md).
 
+**Implementer** (`loom_implement`, extensions/companion.ts; `implement.enabled`, on by default). Once the worker has
+decided a change, it hands it over with a brief (goal and mechanism, files and functions, the change, constraints,
+build and check commands, what done looks like). The built-in `implementer` companion runs it in the background: pi in
+print mode with edit, write and bash, the harness guard and spill loaded with `-e`, effort high, timeout 60 min, no
+state packet and no cached answers; its model is `companions.implementer.model` (default piModel; the implementer model
+behind Neon). It makes the edits, builds and runs the checks in a fresh context, never commits, runs GPU work through
+the GPU lock when `gpuLocks.enabled`, and ends with a report (STATUS, CHANGED, VERIFIED, LOGS, NOTES) that reaches the
+worker as a companion message. One at a time; while it runs, the worker's edits and `loom_try` are refused, so the two
+never touch the tree at once. The worker keeps reading, searching, profiling, analysis and every decision, and reviews
+the diff before `loom_try`. Why: edit, build, bench and poll turns were two thirds of Neon's spend in the week of
+2026-11-29, each carrying a ~335k context they do not need; the week replayed with them on the implementer model cost 20-26% less
+(docs/cost-analysis-2026-12.md). Its effect on kept wins is unmeasured: compare workspaces with `implement.enabled`
+on and off on kept wins and trials to target, not on tokens alone.
+
 **Orchestrator.** extensions/supervise.ts runs inside the worker's session: it decides at each `agent_settled`
 whether to continue, wait for a trial or ask the user; it delivers inbox messages and standing rules, detects
 stalls and long tools, pauses and resumes (docs/pause-resume.md), and resumes after compaction. An optional overseer

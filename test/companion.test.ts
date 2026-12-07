@@ -244,7 +244,7 @@ function fakePi() {
   const commands: Record<string, any> = {};
   const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), registerTool: (t: any) => (tools[t.name] = t), registerCommand: (n: string, c: any) => (commands[n] = c) };
   companionExt(pi);
-  return { tools, commands, start: (cwd: string) => handlers.session_start.forEach((h) => h({}, { cwd })) };
+  return { tools, commands, handlers, start: (cwd: string) => handlers.session_start.forEach((h) => h({}, { cwd })) };
 }
 
 test("the agent can pick a companion and a question, but has no way to set model, effort or timeout", () => {
@@ -281,4 +281,79 @@ test("a consultation shows up in the compaction summary so a restart does not as
   ledger.append({ kind: "consult", label: "designer:opus", text: "Can head_select be one pass?", evidence: "/s/abc.md", verdict: "252s, 6000 chars" });
   const s = buildSummary({ userMessages: [], ledger });
   assert.match(s, /Companion consultations.*\n- designer:opus: Can head_select be one pass\? \[252s, 6000 chars; \/s\/abc\.md\]/s);
+});
+
+test("the built-in implementer edits and builds (write tools), under the harness guard, and never answers from a cache", async () => {
+  const c = resolveCompanions({ companions: {}, piModel: "gw/model-x" }).implementer;
+  assert.deepEqual([c.kind, c.model, c.effort, c.background, c.cache, c.statePacket], ["pi", "gw/model-x", "high", true, false, false]);
+  assert.deepEqual(c.tools, ["read", "grep", "find", "ls", "edit", "write", "bash"]);
+  const implCompanion = resolveCompanions({ companions: { implementer: { model: "gw/impl-model" } }, piModel: "gw/model-x" }).implementer;
+  assert.equal(implCompanion.model, "gw/impl-model", "its model is set like any companion's");
+  const { cmd, args } = buildCommand(c, "/ws");
+  assert.equal(cmd, "pi");
+  assert.ok(args.includes("-ne"), "no discovered extensions");
+  const exts = args.flatMap((a, i) => (args[i - 1] === "-e" ? [a] : []));
+  assert.deepEqual(exts.map((e) => path.basename(e)), ["loom-guard.ts", "spill.ts"]);
+  for (const e of exts) assert.ok(fs.existsSync(e), e);
+  assert.match(args.join(" "), /--tools read,grep,find,ls,edit,write,bash/);
+  assert.match(args[args.indexOf("--append-system-prompt") + 1], /^You implement one change[\s\S]*STATUS: done \| partial \| blocked/);
+
+  const { cfg, ledger } = world();
+  const a = await prepare(defaultRunner, cfg, ledger, c, { name: "implementer", question: "fuse the two passes" });
+  fs.writeFileSync(a.file, "STATUS: done");
+  const b = await prepare(defaultRunner, cfg, ledger, c, { name: "implementer", question: "fuse the two passes" });
+  assert.notEqual(a.id, b.id);
+  assert.equal(b.cached, undefined, "the same brief twice is two pieces of work");
+});
+
+test("loom_implement runs the implementer as a background job whose report is saved; the companion tool does not offer it", async () => {
+  const { ws, cfg } = world();
+  const f = fakePi();
+  f.start(ws);
+  const r0 = await f.tools.companion.execute("0", { name: "implementer", question: "q" });
+  assert.match(r0.content[0].text, /no companion named implementer/);
+  const [path0, bin0] = [process.env.PATH, process.env.LOOM_DISTRO_FAKE_BIN];
+  process.env.PATH = `${FIXTURES}:${path0}`;
+  process.env.LOOM_DISTRO_FAKE_BIN = FIXTURES;
+  try {
+    const r = await f.tools.loom_implement.execute("1", { task: "In k.py make head_select return x + 0. Check: python3 -c 'import k'." });
+    assert.match(r.content[0].text, /working on it in the background \(job companion-implementer-\w{6}/);
+    const brief = fs.readFileSync(path.join(cfg.stateDir, "companion", `${r.details.id}.brief.md`), "utf-8");
+    assert.match(brief, /make head_select return x \+ 0[\s\S]*# How to work here[\s\S]*Do not commit/);
+    const exit = path.join(cfg.stateDir, "jobs", `${r.details.job}.exit`);
+    for (let i = 0; i < 300 && !fs.existsSync(exit); i++) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(fs.readFileSync(exit, "utf-8").trim(), "0");
+    assert.match(fs.readFileSync(path.join(cfg.stateDir, "companion", `${r.details.id}.md`), "utf-8"), /ANSWER/);
+  } finally {
+    process.env.PATH = path0;
+    if (bin0 === undefined) delete process.env.LOOM_DISTRO_FAKE_BIN;
+    else process.env.LOOM_DISTRO_FAKE_BIN = bin0;
+  }
+});
+
+test("while the implementer works, the main agent's edits and loom_try are refused, and a second implementer is too", async () => {
+  const { ws, cfg } = world();
+  const f = fakePi();
+  f.start(ws);
+  const call = (toolName: string) => f.handlers.tool_call.map((h: Function) => h({ toolName, input: {} })).find(Boolean);
+  assert.equal(call("edit"), undefined, "nothing running: allowed");
+  const jobs = path.join(cfg.stateDir, "jobs");
+  fs.mkdirSync(jobs, { recursive: true });
+  fs.writeFileSync(path.join(jobs, "companion-implementer-abc123.meta"), JSON.stringify({ name: "companion-implementer-abc123", cmd: "x", cwd: ws, pid: process.pid, startedAt: new Date().toISOString() }));
+  assert.match(call("edit").reason, /implementer is still working.*clash/);
+  assert.match(call("loom_try").reason, /freeze its half-done edits/);
+  assert.equal(call("read"), undefined);
+  assert.equal(call("bash"), undefined);
+  const r = await f.tools.loom_implement.execute("2", { task: "another change" });
+  assert.match(r.content[0].text, /already working \(job companion-implementer-abc123\)/);
+});
+
+test("implement.enabled false removes loom_implement (and with it its prompt guidance)", () => {
+  const ws = tmp("cmp-");
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ".", piModel: "gw/model-x", implement: { enabled: false } }));
+  let active = ["read", "companion", "loom_implement"];
+  const handlers: Record<string, Function[]> = {};
+  companionExt({ on: (e: string, fn: Function) => (handlers[e] ??= []).push(fn), registerTool: () => {}, registerCommand: () => {}, getActiveTools: () => active, setActiveTools: (t: string[]) => (active = t) } as any);
+  handlers.session_start.forEach((h) => h({}, { cwd: ws }));
+  assert.deepEqual(active, ["read", "companion"]);
 });
