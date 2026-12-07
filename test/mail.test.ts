@@ -23,12 +23,14 @@ test("send, inbox, delivered and read receipts; mail to an inbox role goes to it
   ack("supervisor", m.id, root);
   assert.equal(status(m.id, root).state, "read");
   assert.throws(() => send({ from: "harness", to: "x", text: "  " }, root));
-  // neon: its workspace inbox, the path loom-pi tell uses (urgent: now, else next).
+  // neon: its workspace inbox, the path loom-pi tell uses (urgent: now, else with its next wake-up).
   const ws = tmp("ws-");
   fs.writeFileSync(path.join(root, "roles.json"), JSON.stringify({ neon: { workspace: ws } }));
   const n = send({ from: "supervisor", to: "neon", text: "submit t101 first" }, root);
   assert.equal(status(n.id, root).state, "delivered");
-  assert.deepEqual(take(path.join(ws, ".loom-distro"), ["next"]).map((x) => x.text), ["submit t101 first"]);
+  send({ from: "supervisor", to: "neon", text: "stop the bench", urgent: true }, root);
+  assert.deepEqual(take(path.join(ws, ".loom-distro"), ["wake"]).map((x) => x.text), ["submit t101 first"]);
+  assert.deepEqual(take(path.join(ws, ".loom-distro"), ["now"]).map((x) => x.text), ["stop the bench"]);
 });
 
 test("the extension delivers a role's mail as a message (urgent: steer), once, never through the editor; no role or print mode: nothing", async () => {

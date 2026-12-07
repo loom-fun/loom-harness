@@ -27,10 +27,12 @@ usage:
   loom-pi leads [add [--update] FILE | link LEAD-ID TRIAL... | reject LEAD-ID --reason TEXT | credits]
                               list leads and their status; add cards from a JSON array or JSONL file (prose
                               ideas with credits; code is refused); print CREDITS.md
-  loom-pi tell [--now | --after | --rule] TEXT
+  loom-pi tell [--now | --after | --wake | --rule] TEXT
                               message the running agent without touching its pane: delivered when its run ends
-                              (default), at the next turn boundary (--now), after the current queue item (--after);
-                              --rule adds a standing rule it keeps after every compaction
+                              (default), at the next turn boundary (--now), after the current queue item (--after),
+                              or with its next wake-up while it waits on a trial or job (--wake: for notes that can
+                              wait; waking an idle agent re-sends its whole context); --rule adds a standing rule it
+                              keeps after every compaction
   loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT]
                               another agent's pane, under tmux (%N) or herdr (pane id or agent name): state shows the
                               agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
@@ -410,17 +412,17 @@ async function doTell(opts, cwd) {
   const { loadConfig } = await import("../lib/config.ts");
   const inbox = await import("../lib/inbox.ts");
   const cfg = loadConfig(findWorkspace(cwd));
-  const o = options(opts.rest, [], ["--now", "--after", "--rule"]);
+  const o = options(opts.rest, [], ["--now", "--after", "--wake", "--rule"]);
   const msg = o._.join(" ").trim();
-  if (!msg) throw new Error("usage: loom-pi tell [--now | --after | --rule] TEXT");
+  if (!msg) throw new Error("usage: loom-pi tell [--now | --after | --wake | --rule] TEXT");
   if (o["--rule"]) {
     inbox.addRule(cfg.stateDir, msg);
     inbox.post(cfg.stateDir, `New standing rule (it stays in force, and is kept in every compaction summary): ${msg}`, { when: "now" });
     return void console.log("rule added; the agent gets it at its next turn boundary");
   }
-  const when = o["--now"] ? "now" : o["--after"] ? "after" : "next";
+  const when = o["--now"] ? "now" : o["--after"] ? "after" : o["--wake"] ? "wake" : "next";
   inbox.post(cfg.stateDir, msg, { when });
-  console.log({ now: "queued for the next turn boundary", next: "queued for when the current run ends", after: "queued for when the current queue item is finished" }[when]);
+  console.log({ now: "queued for the next turn boundary", next: "queued for when the current run ends", after: "queued for when the current queue item is finished", wake: "queued for the agent's next wake-up (at once if it is running or waiting on nothing)" }[when]);
 }
 
 async function doQueue(opts, cwd) {

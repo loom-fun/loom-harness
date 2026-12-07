@@ -20,7 +20,7 @@ import { HARNESS_ROOT, type LoomConfig, fillTemplate, loadConfig } from "../lib/
 import { defaultRunner } from "../lib/exec.ts";
 import { type LoomEvent, emitEvent, eventCursor, formatEvent, readEvents } from "../lib/events.ts";
 import { withFeature } from "../lib/features.ts";
-import { formatMessage, post, standingRules, take } from "../lib/inbox.ts";
+import { formatMessage, post, standingRules, take, wakeDue } from "../lib/inbox.ts";
 import { highValue, leadLocked, rankCandidates } from "../lib/creativity.ts";
 import { checkGuardInputs } from "../lib/doctor.ts";
 import { DEFAULT_PROMPT, applyPrompt, limitsSection, loadPrompt } from "../lib/prompt.ts";
@@ -289,6 +289,10 @@ export default function (piBase: ExtensionAPI) {
     if (!holdsWork(cfg.stateDir)) ensureRunners(cfg, store, queued(cfg.stateDir).map((i) => i.input));
     for (const m of take(cfg.stateDir, ["now"])) send("loom-inbox", formatMessage(m), "steer");
     for (const m of take(cfg.stateDir, ["next"])) send("loom-inbox", formatMessage(m), "followUp");
+    // "wake" messages ride on the agent's next wake-up while it waits on a trial or job (lib/inbox.ts wakeDue).
+    const busy = ctxRef?.isIdle?.() === false || !!ctxRef?.hasPendingMessages?.();
+    const waiting = inFlight(cfg.stateDir).length > 0 || store.list().some((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-"));
+    for (const m of take(cfg.stateDir, ["wake"], (x) => wakeDue(x, { idle: !busy, waiting, maxHoldMin: cfg.supervise.wakeMaxHoldMin }))) send("loom-inbox", formatMessage(m), "followUp");
     // An "after" message for an agent that is idle with no item in progress has nothing left to wait for.
     if (ctxRef?.isIdle?.() && !activeItem(items(cfg.stateDir))) for (const m of take(cfg.stateDir, ["after"])) send("loom-inbox", formatMessage(m), "followUp");
     // A reload requested while the agent is idle, once the cache is cold anyway (reloadDue): now is a safe moment.

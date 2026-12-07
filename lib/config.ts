@@ -583,6 +583,8 @@ export interface LoomConfig {
     notifyOn: string[];
     /** At the end of a run with open queue items and no question, tell the agent to continue. */
     autoContinue: boolean;
+    /** An inbox message sent with when "wake" (loom-pi tell --wake, non-urgent mail) waits at most this long for a wake-up. */
+    wakeMaxHoldMin: number;
     /** Auto-continues in a row without progress (no new ledger row, no queue change) before raising stalled. */
     maxIdleContinues: number;
     /**
@@ -1065,6 +1067,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       notifyOn: ["question", "stalled", "queue-empty", "kept", "fix", "ready-for-release", "overseer", "inputs"],
       reloadMaxDelayMin: 60,
       autoContinue: true,
+      wakeMaxHoldMin: 120,
       maxIdleContinues: 2,
       keepFed: true,
       keepFedMachines: true,

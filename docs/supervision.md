@@ -9,7 +9,7 @@ reads, two cron watchers polling every 10 minutes.
 | Job | How the supervisor did it | In the harness |
 |---|---|---|
 | Queue the user's work, in order | follow-ups typed into the pane, until they contradicted each other; then `QUEUE.md` as "the single source of truth" | **work queue**: `loom-pi queue add`, `loom_queue` for the agent; in every compaction summary |
-| Deliver a message to a running agent | tmux `send-keys`, Alt+Enter vs Enter, clearing the input box with 40 backspaces; one message sat unread through a 15-minute bench | **inbox**: `loom-pi tell [--now / --after]`, delivered as a steer or follow-up |
+| Deliver a message to a running agent | tmux `send-keys`, Alt+Enter vs Enter, clearing the input box with 40 backspaces; one message sat unread through a 15-minute bench | **inbox**: `loom-pi tell [--now / --after / --wake]`, delivered as a steer or follow-up |
 | Standing rules added mid-run (seeded T=1.0 sweeps, low-level hrx ops, commit after each change) | appended to a hand-kept AGENTS.md, then a steer | `loom-pi tell --rule`: steered in at once, then in the system prompt of every run (a restarted session's too) and in every compaction summary |
 | Keep it going | "Continue with the next open item in QUEUE.md" whenever it stopped without a question | **auto-continue** at the end of a run with open queue items; stops after two runs without progress |
 | Escalate, don't answer | BLOCKED lines summarized to the user | `loom_ask_user` (and a run that ends in a question) stops auto-continue and raises an event |
@@ -31,7 +31,12 @@ reads, two cron watchers polling every 10 minutes.
 - Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
 - The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
 - Delivery never interrupts a tool call: `--now` arrives at the next turn boundary (pi's steer); the default waits for
-  the run to end; `--after` waits until the current queue item is finished.
+  the run to end; `--after` waits until the current queue item is finished; `--wake` rides on the agent's next wake-up
+  while it waits on a trial or job (at once if it is running or waiting on nothing, and after
+  `supervise.wakeMaxHoldMin`, 120, in any case). Use `--wake` for notes and rules that can wait: waking an idle agent
+  re-sends its whole context uncached, about $1 at Neon's ~350k, and one broadcast to every lane cost that per lane.
+  Non-urgent mail (`loom-pi mail send` without `--urgent`) to an agent's inbox goes as `--wake`. Text typed into a pane
+  (`loom-pi pane ping`, tmux) always wakes the agent.
 
 ## Tested end to end (2026-11-23)
 

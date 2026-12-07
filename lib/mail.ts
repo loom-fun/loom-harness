@@ -66,8 +66,9 @@ export function send(m: { from: string; to: string; text: string; urgent?: boole
   const mail: Mail = { id: `${now.toISOString().replace(/[-:.TZ]/g, "").slice(0, 17)}-${String(seq).padStart(4, "0")}-${m.from}-${crypto.randomBytes(3).toString("hex")}`, from: m.from, to: m.to, urgent: !!m.urgent, text: m.text, ...(m.refs?.length ? { refs: m.refs } : {}), sentAt: now.toISOString() };
   const inbox = inboxRoles(root)[m.to];
   if (inbox) {
-    // The agent's own inbox: urgent mail is delivered at its next turn boundary, other mail after its current run.
-    post(path.join(inbox.workspace, ".loom-distro"), mail.text, { when: mail.urgent ? "now" : "next", from: mail.from });
+    // The agent's own inbox: urgent mail is delivered at its next turn boundary; other mail rides on its next wake-up
+    // (lib/inbox.ts "wake"), so a note does not wake an agent that is waiting on a trial or job.
+    post(path.join(inbox.workspace, ".loom-distro"), mail.text, { when: mail.urgent ? "now" : "wake", from: mail.from });
     writeAtomic(path.join(dirOf(root, m.to, "receipts"), `${mail.id}.json`), { delivered: now.toISOString(), via: "workspace inbox" });
   }
   writeAtomic(path.join(dirOf(root, m.to, "mail"), `${mail.id}.json`), mail);

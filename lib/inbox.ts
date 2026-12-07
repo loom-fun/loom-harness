@@ -6,6 +6,11 @@
  *   now    at the next turn boundary (pi's steer), never in the middle of a tool call
  *   next   when the current run ends (a follow-up), the default
  *   after  when the current queue item is finished (or at the end of a run with no item in progress)
+ *   wake   with the agent's next wake-up for another reason (a trial result, a job's end, another message): while it is
+ *          idle waiting on a trial or job the message waits too, instead of re-sending its whole context uncached
+ *          for a note that can wait (an idle wake-up cost about $1 at Neon's ~350k context, and one overseer broadcast
+ *          woke 15-20 lanes; docs/cost-analysis-2026-12.md). Delivered at once when nothing is in flight to wake it,
+ *          and after supervise.wakeMaxHoldMin in any case
  * Delivered messages move to inbox/delivered/, so nothing is delivered twice and the record stays.
  * Standing rules are kept apart (rules.jsonl): they are steered in once and then repeated in every compaction summary.
  */
@@ -13,7 +18,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export type When = "now" | "next" | "after";
+export type When = "now" | "next" | "after" | "wake";
 
 export interface InboxMessage {
   id: string;
@@ -52,10 +57,10 @@ export function pending(stateDir: string): InboxMessage[] {
   });
 }
 
-/** Take the pending messages for these delivery moments, oldest first, marking them delivered. */
-export function take(stateDir: string, when: When[]): InboxMessage[] {
+/** Take the pending messages for these delivery moments (and `due`, if given), oldest first, marking them delivered. */
+export function take(stateDir: string, when: When[], due: (m: InboxMessage) => boolean = () => true): InboxMessage[] {
   const out: InboxMessage[] = [];
-  for (const m of pending(stateDir).filter((x) => when.includes(x.when))) {
+  for (const m of pending(stateDir).filter((x) => when.includes(x.when) && due(x))) {
     const from = path.join(dir(stateDir), `${m.id}.json`);
     const to = path.join(dir(stateDir), "delivered", `${m.id}.json`);
     fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -67,6 +72,14 @@ export function take(stateDir: string, when: When[]): InboxMessage[] {
     }
   }
   return out;
+}
+
+/**
+ * Whether a "wake" message goes now: the agent is running or about to (its context is warm, or a wake-up is already
+ * coming), nothing in flight would wake it, or it has waited maxHoldMin.
+ */
+export function wakeDue(m: Pick<InboxMessage, "ts">, o: { idle: boolean; waiting: boolean; maxHoldMin: number }, now = Date.now()): boolean {
+  return !o.idle || !o.waiting || now - Date.parse(m.ts) >= o.maxHoldMin * 60_000;
 }
 
 /** How a message reads to the agent. */

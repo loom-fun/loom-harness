@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { mock, test } from "node:test";
 import supervise from "../extensions/supervise.ts";
 import { emitEvent, readEvents } from "../lib/events.ts";
-import { addRule, post } from "../lib/inbox.ts";
+import { addRule, post, wakeDue } from "../lib/inbox.ts";
 import { resolveConfig } from "../lib/config.ts";
 import { addItem, items } from "../lib/workqueue.ts";
 import { tmp } from "./helpers.ts";
@@ -79,6 +79,41 @@ test("inbox: now is steered in, next is a follow-up, after waits for the item in
   } finally {
     mock.timers.reset();
   }
+});
+
+test("inbox: a wake message waits while the idle agent waits on a job, and rides on its next wake-up", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const h = harness({ supervise: { wakeMaxHoldMin: 120 } });
+    await h.fire("session_start");
+    // A job of the agent's own still running (its pid is alive, no exit file yet).
+    const jobs = path.join(h.cfg.stateDir, "jobs");
+    fs.mkdirSync(jobs, { recursive: true });
+    fs.writeFileSync(path.join(jobs, "bench.meta"), JSON.stringify({ name: "bench", cmd: "x", cwd: h.ws, pid: process.pid, startedAt: new Date().toISOString() }));
+    post(h.cfg.stateDir, "credit rule: name the lead in every commit", { when: "wake", from: "overseer" });
+    h.ctx.idle = true;
+    await tick();
+    assert.equal(h.sent.length, 0, "held: the job's end will wake the agent");
+    h.ctx.pending = true; // the job's end (or a trial result) is about to start a run
+    await tick();
+    assert.deepEqual(h.sent.map((s) => [s.as, s.content.replace(/\(\d\d:\d\d UTC\)/, "(t)")]), [["followUp", "Message from overseer (t): credit rule: name the lead in every commit"]]);
+
+    // Waiting on nothing: nothing else will wake it, so the message goes at once.
+    fs.writeFileSync(path.join(jobs, "bench.exit"), "0\n");
+    h.ctx.pending = false;
+    post(h.cfg.stateDir, "dev push 12 is live", { when: "wake", from: "overseer" });
+    await tick();
+    assert.equal(h.sent.length, 2);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("inbox: a wake message is not held past wakeMaxHoldMin", () => {
+  const ts = new Date(0).toISOString();
+  assert.equal(wakeDue({ ts }, { idle: true, waiting: true, maxHoldMin: 120 }, 119 * 60_000), false);
+  assert.equal(wakeDue({ ts }, { idle: true, waiting: true, maxHoldMin: 120 }, 120 * 60_000), true);
+  assert.equal(wakeDue({ ts }, { idle: false, waiting: true, maxHoldMin: 120 }, 0), true, "a running agent takes it as a follow-up");
 });
 
 test("end of a run: the queue is continued, and a question stops that and wakes the user", async () => {
