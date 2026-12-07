@@ -10,7 +10,7 @@ test("the shipped prompt: role is the preamble, method, evidence and tool_usage 
   const p = loadPrompt(DEFAULT_PROMPT)!;
   assert.match(p.preamble, /^You are Neon, a GPU performance engineer/);
   assert.deepEqual(Object.keys(p.sections), ["method", "evidence", "tool_usage"]);
-  assert.match(p.sections.tool_usage, /one exact replacement per edit call/);
+  assert.match(p.sections.tool_usage, /at most 4 exact replacements per edit call/);
   assert.doesNotMatch(p.preamble, /<|>/);
 });
 

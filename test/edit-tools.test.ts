@@ -107,17 +107,18 @@ test("a failed edit gets the nearest-match hint from the file as it is now", () 
   assert.equal(editFailureHint(dir, { path: "gen.py" }, "Could not find edits[0]"), undefined);
 });
 
-test("an edit call with more than one replacement is refused, through the extension's tool_call hook, with what to do instead", async () => {
+test("an edit call with up to four replacements goes through; a longer batch is refused with what to do instead", async () => {
   const { multiEditDenial } = await import("../lib/edits.ts");
-  assert.equal(multiEditDenial({ path: "a.py", edits: [{ oldText: "x", newText: "y" }] }), undefined);
+  const edits = (n: number) => Array.from({ length: n }, (_, i) => ({ oldText: `x${i}`, newText: `y${i}` }));
+  assert.equal(multiEditDenial({ path: "a.py", edits: edits(1) }), undefined);
+  assert.equal(multiEditDenial({ path: "a.py", edits: edits(4) }), undefined, "a few replacements cost less than a refused turn");
   assert.equal(multiEditDenial({ path: "a.py", oldText: "x", newText: "y" }), undefined, "the single-replacement shape");
   const handlers = new Map<string, (e: any) => any>();
   const pi: any = { on: (e: string, fn: any) => handlers.set(e, fn), registerTool() {}, registerCommand() {} };
   (await import("../extensions/edit-economy.ts")).default(pi);
-  const two = { toolName: "edit", input: { path: "a.py", edits: [{ oldText: "x", newText: "y" }, { oldText: "z", newText: "w" }] } };
-  const r = handlers.get("tool_call")!(two);
+  assert.equal(handlers.get("tool_call")!({ toolName: "edit", input: { path: "a.py", edits: edits(2) } }), undefined);
+  const r = handlers.get("tool_call")!({ toolName: "edit", input: { path: "a.py", edits: edits(6) } });
   assert.equal(r.block, true);
-  assert.match(r.reason, /One replacement per edit call: this one has 2\. Send them as 2 separate edit calls/);
-  assert.equal(handlers.get("tool_call")!({ toolName: "edit", input: { path: "a.py", edits: [{ oldText: "x", newText: "y" }] } }), undefined);
+  assert.match(r.reason, /At most 4 replacements per edit call: this one has 6.*Split them into calls of 4 or fewer/);
   assert.equal(handlers.get("tool_call")!({ toolName: "write", input: { path: "a.py", content: "" } }), undefined);
 });

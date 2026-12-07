@@ -99,14 +99,18 @@ export function nearestMatch(file: string, oldText: string): string | undefined 
 }
 
 /**
- * One replacement per edit call. In the Inkling run 6 of 26 edit calls with several replacements failed (one bad
- * oldText fails the whole call, and the retry resends them all) against 2 of 19 single ones; the same model under a
- * single-target edit tool failed 1 edit in 60. Returns why an edit call is refused, or undefined.
+ * At most MAX_EDITS replacements per edit call. In the Inkling run 6 of 26 edit calls with several replacements failed
+ * (one bad oldText fails the whole call) against 2 of 19 single ones, so calls were held to one replacement; but in the
+ * qwen38dual lanes that refusal fired 265 times, each a whole extra turn, while a combined call fails about a quarter
+ * of the time (/tmp/costan/perf-review.md item 8). A few replacements per call cost less; a long batch still fails too
+ * often to retry. Returns why an edit call is refused, or undefined.
  */
+export const MAX_EDITS = 4;
+
 export function multiEditDenial(input: any): string | undefined {
   const n = Array.isArray(input?.edits) ? input.edits.length : 0;
-  if (n <= 1) return undefined;
-  return `One replacement per edit call: this one has ${n}. Send them as ${n} separate edit calls (each with its own oldText, so one mismatch does not fail the rest), use replace_range for a line range, or write the whole file for a large rewrite. Nothing was changed.`;
+  if (n <= MAX_EDITS) return undefined;
+  return `At most ${MAX_EDITS} replacements per edit call: this one has ${n}, and one mismatch fails them all. Split them into calls of ${MAX_EDITS} or fewer (each oldText unique), use replace_range for a line range, or write the whole file for a large rewrite. Nothing was changed.`;
 }
 
 /** The nudge appended to a tool result when its arguments were large. Undefined when within budget. */
