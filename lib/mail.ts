@@ -7,7 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { post } from "./inbox.ts";
+import { post as postToInbox } from "./inbox.ts";
 
 export interface Mail {
   id: string;
@@ -68,7 +68,7 @@ export function send(m: { from: string; to: string; text: string; urgent?: boole
   if (inbox) {
     // The agent's own inbox: urgent mail is delivered at its next turn boundary; other mail rides on its next wake-up
     // (lib/inbox.ts "wake"), so a note does not wake an agent that is waiting on a trial or job.
-    post(path.join(inbox.workspace, ".loom-distro"), mail.text, { when: mail.urgent ? "now" : "wake", from: mail.from });
+    postToInbox(path.join(inbox.workspace, ".loom-distro"), mail.text, { when: mail.urgent ? "now" : "wake", from: mail.from });
     writeAtomic(path.join(dirOf(root, m.to, "receipts"), `${mail.id}.json`), { delivered: now.toISOString(), via: "workspace inbox" });
   }
   writeAtomic(path.join(dirOf(root, m.to, "mail"), `${mail.id}.json`), mail);
@@ -119,3 +119,69 @@ export function status(id: string, root = mailRoot()): { to?: string; state: "un
 
 /** How a message reads in the recipient's session. */
 export const formatMail = (m: Mail) => `Mail from ${m.from}${m.urgent ? " (urgent)" : ""} [${m.id}]: ${m.text}${m.refs?.length ? `\nRefs: ${m.refs.join(", ")}` : ""}\n(Reply: loom-pi mail send ${m.from} "..."; acknowledge: loom-pi mail ack ${m.id})`;
+
+/* ------------------------------------------------------------------------------------------ */
+/* posts: short coordination messages between lanes and mains (loom_post)                      */
+
+export type PostKind = "request" | "result" | "blocker" | "fact";
+export const POST_MAX_CHARS = 1500;
+
+export interface Post {
+  ts: string;
+  from: string;
+  to: string[];
+  kind: PostKind;
+  text: string;
+  ids: string[];
+}
+
+/** Every role with a mailbox or a workspace inbox under the root. */
+export function knownRoles(root = mailRoot()): string[] {
+  let dirs: string[] = [];
+  try {
+    dirs = fs.readdirSync(root).filter((d) => fs.existsSync(path.join(root, d, "mail")) || fs.existsSync(path.join(root, d, "receipts")));
+  } catch {
+    // no mail yet
+  }
+  return [...new Set([...dirs, ...Object.keys(inboxRoles(root))])].sort();
+}
+
+/**
+ * A post: one short message to some roles ("all": every known role but the sender), delivered as mail (non-urgent
+ * mail rides on the addressee's next wake-up), and logged in <root>/posts.jsonl, the one place to read the traffic.
+ * Instead of qwen38dual's HANDOFF.md: 2.3 MB, 915 entries of 2.1 KB median, 8-23% of each lane's generation spent on
+ * coordination (/tmp/costan/perf-review.md item 6). Over POST_MAX_CHARS is refused: put the detail in a file and
+ * name it.
+ */
+export function post(p: { from: string; to: string[]; kind: PostKind; text: string; urgent?: boolean }, root = mailRoot(), now = new Date()): Post {
+  const text = p.text.trim();
+  if (!text) throw new Error("empty post");
+  if (text.length > POST_MAX_CHARS) throw new Error(`a post is at most ${POST_MAX_CHARS} characters (this one is ${text.length}): put the detail in a file and name it in the post`);
+  const to = p.to.includes("all") ? knownRoles(root).filter((r) => r !== p.from) : [...new Set(p.to)];
+  if (!to.length) throw new Error("nobody to post to: name roles (e.g. kernels, system) or all");
+  const ids = to.map((r) => send({ from: p.from, to: r, text: `[${p.kind}] ${text}`, urgent: p.urgent }, root, now).id);
+  const entry: Post = { ts: now.toISOString(), from: p.from, to, kind: p.kind, text, ids };
+  fs.mkdirSync(root, { recursive: true });
+  fs.appendFileSync(path.join(root, "posts.jsonl"), `${JSON.stringify(entry)}\n`);
+  return entry;
+}
+
+/** Recent posts, newest last; with `role`, only those from or to it. */
+export function posts(root = mailRoot(), o: { role?: string; limit?: number } = {}): Post[] {
+  let lines: string[] = [];
+  try {
+    lines = fs.readFileSync(path.join(root, "posts.jsonl"), "utf-8").split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+  const all = lines.flatMap((l) => {
+    try {
+      return [JSON.parse(l) as Post];
+    } catch {
+      return [];
+    }
+  });
+  return all.filter((p) => !o.role || p.from === o.role || p.to.includes(o.role)).slice(-(o.limit ?? 30));
+}
+
+export const formatPost = (p: Post) => `${p.ts.slice(5, 16).replace("T", " ")} [${p.kind}] ${p.from} -> ${p.to.join(",")}: ${p.text}`;

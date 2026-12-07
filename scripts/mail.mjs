@@ -4,7 +4,8 @@
 //   mail.mjs inbox [ROLE] [--all]                           (unread by default)
 //   mail.mjs status <id>
 //   mail.mjs ack <id> [ROLE]
-const { ack, inbox, myRole, send, status } = await import("../lib/mail.ts");
+//   mail.mjs posts [ROLE] [--limit N]                      (loom_post traffic, newest last)
+const { ack, formatPost, inbox, myRole, posts, send, status } = await import("../lib/mail.ts");
 const args = process.argv.slice(2);
 const flag = (f) => {
   const i = args.indexOf(f);
@@ -43,8 +44,12 @@ try {
     if (!role || !rest[0]) throw new Error("usage: ack <id> [ROLE]");
     ack(role, rest[0]);
     console.log(`read ${rest[0]}`);
+  } else if (cmd === "posts") {
+    const limit = Number(flag("--limit") ?? 30);
+    const ps = posts(undefined, { role: args[1], limit });
+    console.log(ps.length ? ps.map(formatPost).join("\n") : "no posts");
   } else {
-    throw new Error("usage: mail.mjs send|inbox|status|ack ...");
+    throw new Error("usage: mail.mjs send|inbox|status|ack|posts ...");
   }
 } catch (e) {
   console.error(e.message);

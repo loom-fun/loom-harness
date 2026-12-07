@@ -43,6 +43,7 @@ test("the extension delivers a role's mail as a message (urgent: steer), once, n
     on: (e: string, f: Function) => (handlers[e] ??= []).push(f),
     sendMessage: (m: any, o: any) => sent.push({ type: m.customType, as: o.deliverAs, content: m.content }),
     sendUserMessage: (t: string) => editor.push(t),
+    registerTool() {},
   };
   (await import("../extensions/mail.ts")).default(pi);
   const fire = async (e: string, ctx: any = {}) => {
@@ -93,4 +94,50 @@ test("a session's role: LOOM_MAIL_ROLE, else its tmux or herdr pane in roles.jso
   assert.equal(myRole(root, { LOOM_MAIL_ROLE: "x", TMUX_PANE: "%59" }), "x");
   assert.equal(myRole(root, { HERDR_PANE_ID: "w1:p2" }), "supervisor");
   assert.equal(myRole(root, { HERDR_PANE_ID: "w9:p9" }), undefined);
+});
+
+test("a post goes to each addressee as mail (all: every known role but the sender), is capped, and logged once", async () => {
+  const { post, posts, formatPost, inbox: inboxOf, POST_MAX_CHARS } = await import("../lib/mail.ts");
+  const root = tmp("mail-");
+  send({ from: "x", to: "kernels", text: "hello" }, root);
+  send({ from: "x", to: "system", text: "hello" }, root);
+  const e = post({ from: "kernels", to: ["all"], kind: "result", text: "Gate #63 B1-Fused: +2.1% decode, 48/48 0-ULP; merged as 7847491" }, root);
+  assert.deepEqual(e.to, ["system"], "every role with a mailbox but the sender (x only sent)");
+  assert.match(inboxOf("system", {}, root).at(-1)!.text, /^\[result\] Gate #63/);
+  assert.throws(() => post({ from: "kernels", to: ["system"], kind: "fact", text: "x".repeat(POST_MAX_CHARS + 1) }, root), /at most 1500 characters.*put the detail in a file/);
+  assert.throws(() => post({ from: "kernels", to: ["all"], kind: "fact", text: "x" }, tmp("mail-")), /nobody to post to/);
+  const log = posts(root, { role: "system" });
+  assert.equal(log.length, 1);
+  assert.match(formatPost(log[0]), /\[result\] kernels -> system: Gate #63/);
+});
+
+test("non-urgent mail waits while the role's agent is idle waiting on a job; urgent mail and a running agent do not", async () => {
+  const root = tmp("mail-");
+  const ws = tmp("mailws-");
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: "." }));
+  fs.mkdirSync(path.join(ws, ".loom-distro", "jobs"), { recursive: true });
+  fs.writeFileSync(path.join(ws, ".loom-distro", "jobs", "bench.meta"), JSON.stringify({ name: "bench", cmd: "x", cwd: ws, pid: process.pid, startedAt: new Date().toISOString() }));
+  process.env.LOOM_MAIL_ROOT = root;
+  process.env.LOOM_MAIL_ROLE = "kernels";
+  const sent: Array<{ as: string; content: string }> = [];
+  const handlers: Record<string, Function[]> = {};
+  const tools: Record<string, any> = {};
+  const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), sendMessage: (m: any, o: any) => sent.push({ as: o.deliverAs, content: m.content }), registerTool: (t: any) => (tools[t.name] = t) };
+  (await import("../extensions/mail.ts")).default(pi);
+  const ctx: any = { mode: "tui", cwd: ws, idle: true, isIdle: () => ctx.idle, hasPendingMessages: () => false };
+  try {
+    send({ from: "system", to: "kernels", text: "[fact] the R9700 link is Gen3 x4" }, root);
+    send({ from: "system", to: "kernels", text: "stop the bench: HALT incoming", urgent: true }, root);
+    for (const f of handlers.session_start ?? []) await f({}, ctx);
+    assert.deepEqual(sent.map((s) => s.as), ["steer"], "urgent at once; the fact waits for the job's end");
+    ctx.idle = false;
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.deepEqual(sent.map((s) => s.as), ["steer", "followUp"], "the agent is running: delivered");
+    const r = await tools.loom_post.execute("1", { to: ["system"], kind: "request", text: "rebase on main@06eb69c before gate #64" }, undefined, undefined, ctx);
+    assert.match(r.content[0].text, /posted to system/);
+  } finally {
+    for (const f of handlers.session_shutdown ?? []) await f({}, {});
+    delete process.env.LOOM_MAIL_ROLE;
+    delete process.env.LOOM_MAIL_ROOT;
+  }
 });

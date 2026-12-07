@@ -33,6 +33,11 @@ reads, two cron watchers polling every 10 minutes.
   the lane; on lane the other lane's next message wakes it. No nudges while blocked; any wake-up ends the block;
   `loom-pi digest` shows it. In the qwen38dual lanes 95 idle stretches (78 h) ended only when someone typed into the
   pane.
+- Lanes and mains talk with `loom_post` (lib/mail.ts post): a request, a result, a blocker or a fact, at most 1,500
+  characters (detail goes in a file it names), to some roles or all. It arrives as mail; non-urgent mail rides on the
+  addressee's next wake-up, like `--wake`. Every post is logged in the mail root's posts.jsonl:
+  `node scripts/mail.mjs posts [ROLE]`. It replaces a shared HANDOFF.md, which in qwen38dual grew to 2.3 MB and 915
+  entries, with 8-23% of each lane's generation spent on coordination.
 - Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
 - The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
 - An overseer on a schedule starts each check with `loom-pi digest --changed WORKSPACE...` (lib/digest.ts): one line
