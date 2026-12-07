@@ -235,7 +235,9 @@ export default function (piBase: ExtensionAPI) {
       const closedDoors = cfg.closedDoors.enabled ? closedDoorsForQueueItem(cfg, activeItem, 5) : undefined;
       const siblingKeeps = formatSiblingLedger(siblingKeepsSince(cfg));
       const queueDepth = formatQueueDepth(queueDepthPerGpu(cfg));
-      const out = `${formatStatus({ state: st, workspace: `${path.basename(cfg.workspace)} (${cfg.model})`, stages: stageLines(cfg.stateDir, Date.now(), { concluded }), championExtra: championLines(cfg, ledger, st), ledger, dirtyFiles: dirty, jobs: flight.length ? [`trials in flight: ${flight.join("; ")}`] : undefined, queue: formatQueue(q, { all: showAll }), sources: formatSources(sourceStats(ledger, cfg.leads.window)), next, closedDoors, siblingKeeps: siblingKeeps.length ? siblingKeeps : undefined, queueDepth })}\n${resolvable}`;
+      const { optionsStatusLine } = await import("../lib/options.ts");
+      const optionsLine = optionsStatusLine(cfg, sdkVersion(cfg.venv));
+      const out = `${formatStatus({ state: st, workspace: `${path.basename(cfg.workspace)} (${cfg.model})`, stages: stageLines(cfg.stateDir, Date.now(), { concluded }), championExtra: championLines(cfg, ledger, st), ledger, dirtyFiles: dirty, jobs: flight.length ? [`trials in flight: ${flight.join("; ")}`] : undefined, queue: formatQueue(q, { all: showAll }), sources: formatSources(sourceStats(ledger, cfg.leads.window)), next, closedDoors, siblingKeeps: siblingKeeps.length ? siblingKeeps : undefined, queueDepth })}\n${resolvable}${optionsLine ? `\n${optionsLine}` : ""}`;
       statusCache = { fp, at: Date.now(), text: out };
       return text(out);
     },

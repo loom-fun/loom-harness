@@ -63,6 +63,9 @@ usage:
   loom-pi resume [--skip-checks] [--force]
                               check what changed while paused, re-measure the champion after a long pause or a
                               change, and continue the agent from its handoff (starting pi again if it was closed)
+  loom-pi options [verdict FLAG VERDICT WHY]
+                              the loom-serve flags this workspace leaves at their default and the verdict on each
+                              (candidate, no_effect, default_already, changes_workload, not_usable), per SDK
   loom-pi rank                forecast every open lead and untried idea now (the ranker companion) and print the
                               opportunity map and the ranking
   loom-pi reload [--now]      reload the harness in the running session (new code or config) when the prompt cache
@@ -122,7 +125,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -776,6 +779,28 @@ export async function main(argv) {
       process.stdout.write("\x1b[2J\x1b[H" + dashboard(cfg) + `\n\n(refreshing every ${every / 1000} s; Ctrl+C to stop)\n`);
       await new Promise((r) => setTimeout(r, every));
     }
+  }
+  if (opts.cmd === "options") {
+    const { loadConfig } = await import("../lib/config.ts");
+    const { sdkVersion } = await import("../lib/conditions.ts");
+    const O = await import("../lib/options.ts");
+    const cfg = loadConfig(findWorkspace(cwd));
+    const sdk = sdkVersion(cfg.venv);
+    if (opts.rest[0] === "verdict") {
+      const [, flag, verdict, ...why] = opts.rest;
+      if (!flag || !verdict) throw new Error(`usage: loom-pi options verdict FLAG ${O.VERDICTS.join("|")} "why"`);
+      const r = O.recordVerdict(cfg.stateDir, flag.replace(/^--/, ""), verdict, why.join(" "), sdk);
+      return void console.log(`--${flag.replace(/^--/, "")}: ${r.verdict} (${r.why})${sdk ? ` [SDK ${sdk}]` : ""}`);
+    }
+    let flags = O.cachedFlags(cfg.stateDir, sdk);
+    if (!flags) {
+      const { defaultRunner } = await import("../lib/exec.ts");
+      const { localEnv } = await import("../lib/platform.ts");
+      const r = await defaultRunner("loom-serve", ["--help=all"], { cwd: cfg.workspace, env: { ...process.env, ...localEnv(cfg) }, timeoutMs: 60_000 });
+      flags = O.cacheHelp(cfg.stateDir, sdk, `${r.stdout}\n${r.stderr}`);
+    }
+    const set = O.flagsNamed(O.workspaceTexts(cfg));
+    return void console.log(O.formatInventory(O.inventory(flags, set, O.readVerdicts(cfg.stateDir), sdk), flags.filter((f) => set.has(f.flag)).length));
   }
   if (opts.cmd === "targets") {
     const { loadConfig } = await import("../lib/config.ts");

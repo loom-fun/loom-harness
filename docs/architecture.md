@@ -487,6 +487,15 @@ minPct a reminder that the gain did not fully carry over. A note only; the trial
 KernelForge's warm start, which adopts a past solution only when it reproduces 90% of its recorded speedup
 (AMD-AGI/Hyperloom, MIT).
 
+Option inventory (`options`: {enabled, scan}; off by default; lib/options.ts, `loom-pi options`): the loom-serve flags
+this workspace leaves at their default, from `loom-serve --help=all` (run once per hrx-loom version with the venv on
+PATH, cached in the state directory), minus the flags its commands, the scripts they run and the `scan` files name. Each
+open flag wants a verdict, recorded with `loom-pi options verdict FLAG candidate|no_effect|default_already|
+changes_workload|not_usable "why"` in .loom-distro/options.json with the SDK version; a verdict from another SDK reads
+stale and open again. With `options.enabled`, loom_status carries one line while flags are open (from the cache only; it
+never runs loom-serve). A list to work through, never a gate. From Hyperloom's option reviews (AMD-AGI/Hyperloom, MIT),
+where a specialist records a verdict on every option the base launch leaves unset.
+
 Both forms of `loom-pi init` also write the workspace's `.pi/settings.json` (merged into an existing one): every global `pi-cached-compaction` package pinned off with `"extensions": ["!**"]` (its summary would replace the harness's handoff, so the agent resumes nothing; qwen35 2026-11-26 05:50) and the mail extension. `loom-pi doctor` fails "compaction owner" when a global pi-cached-compaction is left on in the workspace (`compactionOwnerCheck`).
 `loom-pi box-setup [BOX...]` (lib/boxsetup.ts): this workspace's subtree on the boxes: creates the mapped workspace dir, ships and verifies the inputs of the box's commands, and checks that the model files cfg.json names (*.gguf) exist at their mapped paths, printing the rsync for missing ones (it does not copy models itself).
 `gpuShare` (default 1): a workspace's weight in the shared GPU queues: among waiters of the same priority the longer weighted wait goes first (equal weights: first come, first served); lock records and status show the workspace.
