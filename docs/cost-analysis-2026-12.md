@@ -5,6 +5,10 @@ Status: analysis (2026-12-06). Source: every pi and Claude Code session file on 
 
 ## Method and calibration
 
+Reproduce or rerun for another period with `python3 tools/cost-week.py --since 2026-11-29 --until 2026-12-07`
+(stdlib only; prices from ~/.pi/agent/models.json). The replays in sections 7 and 9 were one-off counterfactuals
+and are not in the tool.
+
 pi's recorded cost is wrong for most gateway models: `~/.pi/agent/models.json` prices `cacheRead` at 0 for everything
 except main-model. So every request is repriced from its token counts at main-model's gateway rates: $3/M
 uncached input, $0.15/M cached input, $15/M output (docs/efficiency.md measured these).
