@@ -41,6 +41,11 @@ usage:
                               another agent's pane, under tmux (%N) or herdr (pane id or agent name): state shows the
                               agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
                               Enter unless a draft is there or the agent is blocked (docs/terminal-mux.md)
+  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [-- PI-ARGS]
+                              start loom-pi DIR as a herdr agent named NAME, in a tab NAME of the herdr workspace
+                              LABEL (default: DIR's parent folder name; created when missing), mail role NAME
+  loom-pi pane wait TARGET [--until idle|working|blocked|done]... [--timeout MIN]
+                              wait for a herdr agent's state (default: idle, done or blocked) instead of polling
   loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]
                               the work queue the agent follows, in order (no arguments: list it)
   loom-pi events [--wait] [--from N] [--type T]... [--timeout MIN] [--json]
@@ -391,11 +396,37 @@ function options(rest, valued, bare) {
   return out;
 }
 
-async function doPane(opts) {
+async function doPane(opts, cwd) {
   const mux = await import("../lib/mux.ts");
-  const o = options(opts.rest, ["--lines"], ["--json"]);
+  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout"], ["--json"]);
   const [sub, target, ...text] = o._;
-  if (!["state", "read", "ping"].includes(sub) || !target) throw new Error("usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT]");
+  if (!["state", "read", "ping", "new", "wait"].includes(sub) || !target) throw new Error("usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [-- PI-ARGS] | wait TARGET [--until STATE]... [--timeout MIN]");
+  if (sub === "new") {
+    // An agent in herdr, named: a tab NAME in the herdr workspace (default: the workspace directory's parent's name).
+    const hl = await import("../lib/herdrlaunch.ts");
+    const dir = findWorkspace(path.resolve(cwd, text[0] ?? "."));
+    const label = o["--herdr-workspace"]?.[0] ?? path.basename(path.dirname(dir));
+    const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
+    if (hl.ensureTrusted(path.join(agentDir, "trust.json"), dir)) console.log(`trusted ${dir} for pi (its trust prompt would come before the harness loads)`);
+    const r = hl.startInHerdr({ name: target, dir, label, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: opts.piArgs });
+    console.log(`${target}: started in herdr workspace ${label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}`);
+    if (await hl.nameAgent({ pane: r.pane, name: target })) console.log(`${target}: named; reach it with loom-pi pane state|ping|wait ${target}, mail role ${target}`);
+    else {
+      console.error(`${target}: herdr has not detected the agent in ${r.pane} yet; name it once it is up: herdr agent rename ${r.pane} ${target}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (sub === "wait") {
+    // herdr's own wait on the agent's state (default: idle, done or blocked), instead of polling a screen.
+    if (mux.isTmuxTarget(target)) throw new Error("pane wait needs a herdr agent (name or pane id), not a tmux pane");
+    const args = ["agent", "wait", target, ...(o["--until"] ?? []).flatMap((u) => ["--until", u]), ...(o["--timeout"] ? ["--timeout", String(Math.round(Number(o["--timeout"][0]) * 60_000))] : [])];
+    const r = spawnSync("herdr", args, { encoding: "utf-8" });
+    process.stdout.write(r.stdout);
+    process.stderr.write(r.stderr);
+    process.exitCode = r.status ?? 1;
+    return;
+  }
   if (sub === "read") return void console.log((await mux.readPane(target, o["--lines"] ? Number(o["--lines"][0]) : undefined)).replace(/\n$/, ""));
   if (sub === "state") {
     const s = await mux.paneStatus(target);
@@ -683,7 +714,7 @@ export async function main(argv) {
   if (opts.cmd === "leads") return doLeads(opts, cwd);
   if (opts.cmd === "scout") return doScout(opts, cwd);
   if (opts.cmd === "tell") return doTell(opts, cwd);
-  if (opts.cmd === "pane") return doPane(opts);
+  if (opts.cmd === "pane") return doPane(opts, cwd);
   if (opts.cmd === "queue") return doQueue(opts, cwd);
   if (opts.cmd === "events") return doEvents(opts, cwd);
   if (opts.cmd === "release") return doRelease(opts, cwd);

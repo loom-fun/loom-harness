@@ -55,8 +55,17 @@ there; `loom-pi pane state` reports it blocked from the screen.
 
 ## Order of work
 
-1. `lib/mux.ts` ping over both (done), used by autorelease, release-lane and mail roles.
+1. `lib/mux.ts` ping over both (done), used by autorelease, release-lane (no direct `tmux send-keys` left) and mail
+   roles.
 2. Agent state and identity through `lib/mux.ts`, and a `loom-pi pane` command over it, so scripts stop grepping
-   screens and calling `tmux` directly.
-3. Move agents into herdr one at a time, named, starting with one that is not running a campaign.
-4. Wait on state (`agent.wait`, events) where scripts poll today.
+   screens and calling `tmux` directly (done).
+3. Move agents into herdr one at a time, named (`loom-pi pane new NAME DIR [--herdr-workspace LABEL]`, lib/herdrlaunch.ts:
+   a tab NAME in the herdr workspace, `LOOM_MAIL_ROLE=NAME` so mail finds it by name, the directory trusted for pi
+   first, the agent renamed once herdr sees it). Tried 2026-12-06 on a scratch workspace: named, idle, `pane wait`
+   returned, role in the agent's environment. First real agents: the qwen38dual pilot mains.
+4. Wait on state instead of polling: `loom-pi pane wait NAME [--until STATE] [--timeout MIN]` (herdr `agent wait`).
+5. Outside this repo: the workspaces' watcher scripts (qwen38dual `neon_watch.py`, `lane_event_watch.py`) and the
+   overseer's scheduled prompts still read and type into tmux panes; they move to `loom-pi digest`, `pane state`,
+   `pane wait` and `tell`. Then the herdr server set up to outlive a logout, the tmux key bindings ported, and the
+   overseer itself moved last.
+6. Delete extensions/herdr.ts once a herdr release reads pi's OSC 7501 state itself.

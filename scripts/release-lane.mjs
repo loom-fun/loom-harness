@@ -8,8 +8,7 @@
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs audit [--state PATH] [--ping-pane PANE]
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs daemon [--interval-sec 60] [--ping-pane PANE]
 
-import { spawnSync } from "node:child_process";
-import { isTmuxTarget, ping } from "../lib/mux.ts";
+import { ping } from "../lib/mux.ts";
 import {
   auditLaneHealth,
   DEFAULT_LANE_STATE_PATH,
@@ -30,18 +29,11 @@ function flag(name, def = "") {
 const statePath = flag("--state", DEFAULT_LANE_STATE_PATH);
 const pingPane = flag("--ping-pane", "");
 
+/** Ping the supervisor's pane (tmux %N, or a herdr pane id or agent name): never over a draft or a blocking dialog. */
 async function sendPing(msg) {
   if (!pingPane) return;
-  if (!isTmuxTarget(pingPane)) {
-    const err = await ping(pingPane, msg);
-    if (err) console.error(`release-lane: ping ${pingPane} failed: ${err}`);
-    return;
-  }
-  spawnSync("tmux", ["send-keys", "-t", pingPane, "-l", msg], { stdio: "ignore" });
-  spawnSync("sleep", ["0.5"]);
-  spawnSync("tmux", ["send-keys", "-t", pingPane, "Enter"], { stdio: "ignore" });
-  spawnSync("sleep", ["0.5"]);
-  spawnSync("tmux", ["send-keys", "-t", pingPane, "C-x", "s"], { stdio: "ignore" });
+  const err = await ping(pingPane, msg);
+  if (err) console.error(`release-lane: ping ${pingPane} failed: ${err}`);
 }
 
 if (cmd === "status") {
