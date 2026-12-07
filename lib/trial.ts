@@ -43,6 +43,7 @@ import { applyOutcome, readTechniques, writeBlock, writeTechniques } from "./tec
 import { type Lead, deliverLeads, leadStates, recordLead } from "./leads.ts";
 import { diffSignature, formatCandidates, leadLocked, leadStreakBreached, nearDuplicate, policyReview, rankCandidates, staleHighValue } from "./creativity.ts";
 import { findPriorAttempts, formatPriorAttempts, recordTrialClosedDoor } from "./closeddoors.ts";
+import { diversifyNote } from "./diversify.ts";
 import { globToRegExp, verifyProtected } from "./protect.ts";
 import { overlap } from "./scout.ts";
 import { dirtyChoices, makeClean } from "./cleanchoices.ts";
@@ -697,6 +698,8 @@ export async function runFrozen(d: TrialDeps, input: TryInput, frozen: Frozen): 
   result = withTechniques(d, input, result);
   const sn = streakNote(currentStreak(d.ledger), d.cfg.rules.streak);
   if (sn && result.status !== "kept" && result.status !== "baseline") result = { ...result, summary: `${result.summary}\n${sn}` };
+  const dn = result.status === "kept" || result.status === "baseline" ? undefined : diversifyNote(d.cfg, d.ledger);
+  if (dn) result = { ...result, summary: `${result.summary}\n${dn}` };
   return holder.notes.length ? { ...result, notes: holder.notes, summary: `${result.summary}\n${holder.notes.join("\n")}` } : result;
 }
 

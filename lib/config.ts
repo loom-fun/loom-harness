@@ -490,7 +490,12 @@ export interface LoomConfig {
   };
   /** remoteCommands: programs that run their work on another machine, not held during a timed stage. */
   /** maxSleepS: bash calls that wait by sleeping this long are refused (lib/guard.ts sleepWait; 0: off). */
-  rules: { editBudgetBytes: number; loopLimit: number; maxBashTimeoutS: number; maxSleepS: number; streak: number; remoteCommands: string[] };
+  /**
+   * diversify / escalate (lib/diversify.ts; 0 = off, the default): every `diversify` trials in a row without a keep the
+   * result asks for a materially different mechanism or hot spot; from `escalate` on, for a companion from another
+   * model family first. Notes, never refusals.
+   */
+  rules: { editBudgetBytes: number; loopLimit: number; maxBashTimeoutS: number; maxSleepS: number; streak: number; diversify: number; escalate: number; remoteCommands: string[] };
   /**
    * Workspace-local tool exclusion patterns (exact tool name or prefix glob like "mcp__lemonade__*"; Context-Cleanup Item 3).
    * Disables unused tools and their prompt guidelines in this workspace only; tools stay available everywhere else.
@@ -1007,7 +1012,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       spread: { enabled: false, guards: true, gate: true, ...(raw.trial?.spread ?? {}) },
       autoFeed: { enabled: false, idleMin: 5, siblings: [], siblingWindowH: 48, calMaxAgeH: 24, ...(raw.trial?.autoFeed ?? {}) },
     },
-    rules: { editBudgetBytes: 8192, loopLimit: 12, maxBashTimeoutS: 900, maxSleepS: 60, streak: 3, remoteCommands: REMOTE_PROGRAMS, ...(raw.rules ?? {}) },
+    rules: { editBudgetBytes: 8192, loopLimit: 12, maxBashTimeoutS: 900, maxSleepS: 60, streak: 3, diversify: 0, escalate: 0, remoteCommands: REMOTE_PROGRAMS, ...(raw.rules ?? {}) },
     ...(Array.isArray(raw.excludeTools) ? { excludeTools: raw.excludeTools.map(String) } : {}),
     ...(raw.prompt ? { prompt: { appendAgentsLoom: raw.prompt.appendAgentsLoom !== false } } : {}),
     selfDiscovery,
