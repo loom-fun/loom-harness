@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LoopBreaker, checkCommand, needsGpuCheck, skillDirPrelude } from "../lib/guard.ts";
+import { LoopBreaker, checkCommand, needsGpuCheck, skillDirPrelude, sleepWait } from "../lib/guard.ts";
 
 const quiet = { foreignGpu: [], markerPresent: false, maxBashTimeoutS: 900 };
 const busy = { ...quiet, foreignGpu: [{ pid: 4242, ppid: 1, etimes: 5400, comm: "loom-serve", args: "loom-serve" }] };
@@ -113,4 +113,27 @@ test("launch detection looks at the command actually run, not text inside string
   assert.ok(!blocked("python3 - <<'PY'\nprint('loom-serve')\nPY", busy));
   assert.ok(!blocked("cat gates.sh | head -20", busy));
   assert.ok(!blocked("~/loom/.venv/bin/loom-serve --help 2>&1 | head -120", busy), "--help does not use the GPU");
+});
+
+test("waiting in the turn by sleeping is refused: a long sleep, a counted poll loop, a slow while/until poll", () => {
+  const st = { ...quiet, maxSleepS: 60 };
+  assert.match(checkCommand("sleep 300; tail -5 run.log", st)!.reason, /job_start.*job_status.*end your turn/s);
+  assert.ok(blocked("sleep 2m && cat out.txt", st));
+  assert.ok(blocked("for i in $(seq 1 36); do [ -f done.json ] && break; sleep 10; done", st), "36 x 10 s");
+  assert.ok(blocked("for i in {1..20}; do tmux capture-pane -p -t %62 | tail -3; sleep 15; done", st));
+  assert.ok(blocked("until grep -q DONE log; do sleep 30; done", st));
+  assert.ok(blocked(`bash -c "sleep 600; ls"`, st), "a bash -c payload runs");
+  assert.equal(sleepWait("for i in $(seq 1 36); do sleep 10; done", 60), 360);
+});
+
+test("short pauses and sleeps that are only text are not waits", () => {
+  const st = { ...quiet, maxSleepS: 60 };
+  assert.ok(!blocked("loom-serve --model=x & sleep 5; curl localhost:8000/health", st), "a server start");
+  assert.ok(!blocked("until curl -sf localhost:8000/health; do sleep 2; done", st), "polls a server start every 2 s");
+  assert.ok(!blocked("for i in 1 2 3; do sleep 1; done", st));
+  assert.ok(!blocked("cat <<'EOF' > wait.sh\nsleep 600\nEOF", st), "a script being written");
+  assert.ok(!blocked(`echo "the hold was a sleep 1800"`, st));
+  assert.ok(!blocked("grep -n 'sleep 300' scripts/*.sh", st));
+  assert.ok(!blocked("sleep 300", { ...st, maxSleepS: 0 }), "maxSleepS 0 turns it off");
+  assert.ok(!blocked("sleep 300", quiet), "no maxSleepS in the state: off");
 });

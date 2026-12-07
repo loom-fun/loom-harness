@@ -325,7 +325,8 @@ export default function (piBase: ExtensionAPI) {
     const sync = [...tools.values()].filter((t) => t.what.startsWith("loom_try"));
     if (!expectations || now - expectations.at > 60_000) expectations = { at: now, exp: trialExpectations(ledger.query({ kind: "variant" })) };
     for (const o of [
-      ...overdue(now, [...tools.values()].filter((t) => !t.what.startsWith("loom_try")), [], { longToolMin: cfg.supervise.longToolMin, stallFactor: cfg.supervise.stallFactor }, reported),
+      // A job_status wait is a wait by design (up to jobs.maxWaitS); the job it waits on is not watched here either.
+      ...overdue(now, [...tools.values()].filter((t) => !t.what.startsWith("loom_try") && !t.what.startsWith("job_status")), [], { longToolMin: cfg.supervise.longToolMin, stallFactor: cfg.supervise.stallFactor }, reported),
       ...trialStalls(now, [...trialRuns, ...sync], expectations.exp, cfg.supervise, reported),
     ]) {
       reported.add(o.key);

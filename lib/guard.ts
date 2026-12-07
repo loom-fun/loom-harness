@@ -23,6 +23,8 @@ export interface GuardState {
   /** A qualify/finalize job owns the GPU. */
   markerPresent: boolean;
   maxBashTimeoutS: number;
+  /** rules.maxSleepS: a bash call that would sleep this long waits inside the turn (0: no limit). */
+  maxSleepS?: number;
 }
 
 export interface Denial {
@@ -116,6 +118,40 @@ export const killsServers = (command: string): boolean =>
   new RegExp(`${GPU_PROG}[^\\n]*\\|\\s*xargs\\b[^\\n]*\\bkill\\b`).test(command) ||
   new RegExp(`\\bkill\\b[^\\n]*\\$\\(\\s*pgrep\\b[^)]*${GPU_PROG}`).test(command);
 
+const SLEEP = /(?:^|[;&|\n(]|\bdo\b|\bthen\b|\belse\b)\s*sleep\s+(\d+(?:\.\d+)?)([smh]?)(?![\w.])/g;
+const UNIT: Record<string, number> = { "": 1, s: 1, m: 60, h: 3600 };
+
+/**
+ * How long a bash command would wait in the turn by sleeping, when that is a wait and not a pause: one sleep of at
+ * least maxS seconds, a counted loop (`for i in $(seq 1 36)`, `{1..36}`) whose sleeps add up to 2 x maxS, or a
+ * while/until loop that sleeps maxS/4 or more per round (polling something slow; a server start polls every second or
+ * two). Only sleeps the shell runs count: not heredoc bodies or quoted text (a script being written), but `bash -c`
+ * payloads do. The week of 2026-11-29 had 1,351 such calls, 232 hours of blocked sessions, each ending in a cold
+ * re-send of a ~350k context (docs/cost-analysis-2026-12.md). Returns the seconds, or undefined.
+ */
+export function sleepWait(command: string, maxS: number): number | undefined {
+  if (!maxS) return undefined;
+  const { text, payloads } = simplify(command);
+  for (const p of payloads) {
+    const inner = sleepWait(p, maxS);
+    if (inner !== undefined) return inner;
+  }
+  const shell = text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " _ ");
+  const sleeps = [...shell.matchAll(SLEEP)].map((m) => Number(m[1]) * UNIT[m[2]]);
+  if (!sleeps.length) return undefined;
+  const longest = Math.max(...sleeps);
+  if (longest >= maxS) return longest;
+  const each = sleeps.reduce((a, b) => a + b, 0);
+  const counted = /\bfor\b[^;\n]*\bin\b[^;\n]*(?:\$\(\s*seq\s+(?:(\d+)\s+)?(\d+)\s*\)|\{(\d+)\.\.(\d+)\})/.exec(shell);
+  if (counted) {
+    const [lo, hi] = counted[2] !== undefined ? [Number(counted[1] ?? 1), Number(counted[2])] : [Number(counted[3]), Number(counted[4])];
+    const total = Math.max(0, hi - lo + 1) * each;
+    if (total >= 2 * maxS) return total;
+  }
+  if (/\b(?:while|until)\b/.test(shell) && longest >= maxS / 4) return longest;
+  return undefined;
+}
+
 const foreignList = (st: GuardState) => st.foreignGpu.map((p) => `${p.comm} (pid ${p.pid}, running ${Math.round(p.etimes / 60)} min)`).join(", ");
 
 export function checkCommand(command: string, st: GuardState, timeoutS?: number): Denial | undefined {
@@ -134,6 +170,12 @@ export function checkCommand(command: string, st: GuardState, timeoutS?: number)
   // A long script through a pipe can hang on a server it restarted in the background.
   if (pipesLongScript(command)) {
     return { reason: "Don't pipe a long script through tail/head/grep: a server it restarts can keep the pipe open and hang the call (weaver's trials hung this way before loom-skills f6b9f31). Run it with job_start, or redirect to a log file and read the tail afterwards." };
+  }
+  const slept = sleepWait(command, st.maxSleepS ?? 0);
+  if (slept !== undefined) {
+    return {
+      reason: `This waits in the turn by sleeping (${Math.round(slept)}s): the session sits open meanwhile, and the request after it re-sends your whole context uncached. Start the work with job_start (its end wakes you), wait on a job you started with job_status name wait, or end your turn (trial results and job ends wake you). To wait on something outside the harness (a remote run, a CI job), put the wait itself in a job: job_start with cmd 'until <check>; do sleep 60; done'.`,
+    };
   }
   if (timeoutS !== undefined && timeoutS > st.maxBashTimeoutS) {
     return { reason: `A foreground timeout of ${timeoutS}s blocks the whole turn (limit ${st.maxBashTimeoutS}s). Start it with job_start; you will be told when it finishes.` };

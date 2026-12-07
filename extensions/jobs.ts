@@ -126,8 +126,8 @@ export default function (piBase: ExtensionAPI) {
     name: "job_status",
     label: "Job status",
     description:
-      "Status of one job (with its log tail) or, with no name, of all jobs. With a name it waits for the job by default (jobs.defaultWaitS); any wait returns early with a reminder when a machine is idle with nothing queued for it, so submit trials before you wait. With name and wait (seconds, up to 900), it waits until that job ends instead of answering at once; it returns early when anything else needs you (a trial result, a message, another job ending). Prefer waiting once over polling.",
-    parameters: Type.Object({ name: Type.Optional(Type.String()), lines: Type.Optional(Type.Number()), wait: Type.Optional(Type.Number({ description: "Seconds to wait for the job to end (max 900); returns early when something else needs you" })) }),
+      "Status of one job (with its log tail) or, with no name, of all jobs. With a name it waits for the job by default (jobs.defaultWaitS); any wait returns early with a reminder when a machine is idle with nothing queued for it, so submit trials before you wait. With name and wait (seconds, up to jobs.maxWaitS, default 3600), it waits until that job ends instead of answering at once; it returns early when anything else needs you (a trial result, a message, another job ending). Prefer waiting once over polling.",
+    parameters: Type.Object({ name: Type.Optional(Type.String()), lines: Type.Optional(Type.Number()), wait: Type.Optional(Type.Number({ description: "Seconds to wait for the job to end (max jobs.maxWaitS, default 3600); returns early when something else needs you" })) }),
     async execute(_id, p: any, signal: AbortSignal | undefined, _u: unknown, ctx: any) {
       if (p.name) {
         let s = store.status(p.name);
@@ -137,7 +137,7 @@ export default function (piBase: ExtensionAPI) {
         // delays a GPU hand-off.
         // jobs.defaultWaitS: a named status waits for the job unless the agent passed wait (0: answer at once).
         const waitS = p.wait === undefined ? (cfg?.jobs.defaultWaitS ?? 0) : Number(p.wait) || 0;
-        const until = Date.now() + Math.min(900, Math.max(0, waitS)) * 1000;
+        const until = Date.now() + Math.min(cfg?.jobs.maxWaitS ?? 900, Math.max(0, waitS)) * 1000;
         let early: string | undefined;
         while (s?.state === "running" && Date.now() < until && !signal?.aborted) {
           if (ctx?.hasPendingMessages?.()) {

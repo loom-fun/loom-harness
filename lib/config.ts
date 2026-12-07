@@ -477,7 +477,8 @@ export interface LoomConfig {
     stageTimeoutsMs?: Partial<Record<"build" | "compile" | "serveCheck" | "perf" | "confirm" | "guards" | "gate" | "profile", number>>;
   };
   /** remoteCommands: programs that run their work on another machine, not held during a timed stage. */
-  rules: { editBudgetBytes: number; loopLimit: number; maxBashTimeoutS: number; streak: number; remoteCommands: string[] };
+  /** maxSleepS: bash calls that wait by sleeping this long are refused (lib/guard.ts sleepWait; 0: off). */
+  rules: { editBudgetBytes: number; loopLimit: number; maxBashTimeoutS: number; maxSleepS: number; streak: number; remoteCommands: string[] };
   /**
    * Workspace-local tool exclusion patterns (exact tool name or prefix glob like "mcp__lemonade__*"; Context-Cleanup Item 3).
    * Disables unused tools and their prompt guidelines in this workspace only; tools stay available everywhere else.
@@ -665,7 +666,11 @@ export interface LoomConfig {
    * early, with a one-line reminder at most every 10 min, while a machine is idle with nothing queued for it or fewer
    * trials are in flight than machines (the GPUs must not idle while the agent waits on a job).
    */
-  jobs: { box: boolean; asyncFinish: boolean; defaultWaitS: number; memoryMaxGB: number | string; scratchDir: string; minTmpFreeGiB: number; pollNudge: { enabled: boolean; turns: number }; coalesce: { enabled: boolean; windowS: number } };
+  /**
+   * maxWaitS: the longest job_status wait. Each return from a wait is a request on the whole context, usually uncached
+   * after a long wait, so one long wait beats several 15-minute ones (docs/cost-analysis-2026-12.md).
+   */
+  jobs: { box: boolean; asyncFinish: boolean; defaultWaitS: number; maxWaitS: number; memoryMaxGB: number | string; scratchDir: string; minTmpFreeGiB: number; pollNudge: { enabled: boolean; turns: number }; coalesce: { enabled: boolean; windowS: number } };
   /**
    * Research rounds (lib/researchround.ts, redesign F3): one Opus call that writes at most maxEntries checked entries
    * (fact, closed door, mechanism; source, bound, falsification rung) to `knowledge`, every everyH hours or for a
@@ -974,7 +979,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       spread: { enabled: false, guards: true, gate: true, ...(raw.trial?.spread ?? {}) },
       autoFeed: { enabled: false, idleMin: 5, siblings: [], siblingWindowH: 48, calMaxAgeH: 24, ...(raw.trial?.autoFeed ?? {}) },
     },
-    rules: { editBudgetBytes: 8192, loopLimit: 12, maxBashTimeoutS: 900, streak: 3, remoteCommands: REMOTE_PROGRAMS, ...(raw.rules ?? {}) },
+    rules: { editBudgetBytes: 8192, loopLimit: 12, maxBashTimeoutS: 900, maxSleepS: 60, streak: 3, remoteCommands: REMOTE_PROGRAMS, ...(raw.rules ?? {}) },
     ...(Array.isArray(raw.excludeTools) ? { excludeTools: raw.excludeTools.map(String) } : {}),
     ...(raw.prompt ? { prompt: { appendAgentsLoom: raw.prompt.appendAgentsLoom !== false } } : {}),
     selfDiscovery,
@@ -1002,6 +1007,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       box: false,
       asyncFinish: true,
       defaultWaitS: 0,
+      maxWaitS: 3600,
       memoryMaxGB: "24G",
       scratchDir: path.join(home, ".cache", "loom-scratch"),
       minTmpFreeGiB: 8,

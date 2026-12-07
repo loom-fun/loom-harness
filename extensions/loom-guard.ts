@@ -75,7 +75,7 @@ export default function (piBase: ExtensionAPI) {
     const foreign = heavy ? foreignGpu(procs, new Set(readOwned(cfg.stateDir).map((o) => o.pid)), roots, (pid) => carriesAnyMarker(pid, markerOwner(cfg))) : [];
     const denial = checkCommand(
       command,
-      { foreignGpu: foreign, markerPresent: heavy && cfg.gpu.markers.some((m) => fs.existsSync(m)), maxBashTimeoutS: cfg.rules.maxBashTimeoutS },
+      { foreignGpu: foreign, markerPresent: heavy && cfg.gpu.markers.some((m) => fs.existsSync(m)), maxBashTimeoutS: cfg.rules.maxBashTimeoutS, maxSleepS: cfg.rules.maxSleepS },
       event.input?.timeout,
     );
     if (denial) return deny(denial.reason, "bash");

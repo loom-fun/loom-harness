@@ -270,8 +270,18 @@ is added as a message.
 **Fewer job wake-ups** (`jobs.coalesce`, default on, windowS 60; lib/jobcoalesce.ts). Clean completions of CPU jobs wait
 up to windowS while other worker jobs still run and reach the worker as one message; a failure, a non-zero exit and any
 GPU or box job (its end frees a GPU) go at once and take the held ones along. Trial results and events never pass through
-it. `job_status` takes `wait` (seconds, max 900): it returns when the job ends, or early when any message is pending for
-the worker; a completion it reported is not announced again.
+it. `job_status` takes `wait` (seconds, up to `jobs.maxWaitS`, 3600): it returns when the job ends, or early when any
+message is pending for the worker; a completion it reported is not announced again. Each return from a wait is a request
+on the whole context, usually uncached after a long wait, so one long wait beats several short ones; the long-tool
+watchdog does not count a `job_status` wait.
+
+**No waiting by sleeping** (lib/guard.ts sleepWait, `rules.maxSleepS`, default 60; 0 turns it off). A bash call that
+waits in the turn is refused with what to do instead (job_start, job_status wait, or end the turn): one sleep of at least
+maxSleepS, a counted loop whose sleeps add up to twice that, or a while/until loop sleeping a quarter of it per round.
+Sleeps in heredocs and quoted text are not counted; a short pause for a server start is not a wait. A wait on something
+outside the harness goes into a job (`until <check>; do sleep 60; done`), whose end wakes the agent. In the week of
+2026-11-29, 1,351 such calls blocked sessions for 232 hours, and each ended in a cold re-send of a ~350k context
+(docs/cost-analysis-2026-12.md).
 
 **Polling detector** (lib/polling.ts, `jobs.pollNudge.enabled`, default off; redesign F4.4). After `turns` (3)
 consecutive turns made only of status checks (job_status, job_tail, loom_status, or shell commands that only look: sleep,
