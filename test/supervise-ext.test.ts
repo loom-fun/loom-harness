@@ -116,6 +116,51 @@ test("inbox: a wake message is not held past wakeMaxHoldMin", () => {
   assert.equal(wakeDue({ ts }, { idle: false, waiting: true, maxHoldMin: 120 }, 0), true, "a running agent takes it as a follow-up");
 });
 
+test("loom_block on approval: raised like a question, no nudges while blocked, and the next wake-up ends it", async () => {
+  const h = harness({ commands: { perf: "perf.sh {pkg}" } });
+  await h.fire("session_start");
+  addItem(h.cfg.stateDir, "gate #63");
+  const r = await h.tools.loom_block.execute("1", { on: "approval", text: "Merge #63 B1-Fused? Recommend yes: +2.1% decode, 48/48 0-ULP." }, undefined, undefined, h.ctx);
+  assert.match(r.content[0].text, /woken when the answer arrives/);
+  assert.deepEqual(h.events(), ["question"]);
+  const before = h.sent.length;
+  await h.end("Waiting for the merge decision.");
+  assert.equal(h.sent.length, before, "no continue or keep-fed nudge while blocked");
+  assert.ok(fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")));
+  await h.fire("agent_start");
+  assert.ok(!fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")), "the wake-up ends the block");
+});
+
+test("loom_block on halt: the box's HALT is watched, and its clearing wakes the agent", async () => {
+  const remote = tmp("halt-");
+  fs.writeFileSync(path.join(remote, "ssh"), `for last; do :; done\nexec bash -c "$last"\n`);
+  const boxes = [{ name: "dualrig", host: "x", sshBin: "bash", sshArgs: [path.join(remote, "ssh")], safeRun: { bg: "bg", wait: "wait", locks: remote } }];
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    fs.writeFileSync(path.join(remote, "HALT"), "amdgpu page fault\n");
+    const held = harness({ boxes });
+    await held.fire("session_start");
+    await held.tools.loom_block.execute("1", { on: "halt", box: "dualrig", text: "re-run gate #55 once the box is back" }, undefined, undefined, held.ctx);
+    await tick();
+    await new Promise((r) => setTimeout(r, 500));
+    assert.ok(!held.sent.some((m) => /HALT on dualrig is cleared/.test(m.content)), "still halted: nothing");
+    fs.rmSync(path.join(remote, "HALT"));
+    const h = harness({ boxes });
+    await h.fire("session_start");
+    const bad = await h.tools.loom_block.execute("1", { on: "halt", box: "nope", text: "x" }, undefined, undefined, h.ctx);
+    assert.match(bad.content[0].text, /on halt needs box: one of dualrig/);
+    await h.tools.loom_block.execute("2", { on: "halt", box: "dualrig", text: "re-run gate #55 once the box is back" }, undefined, undefined, h.ctx);
+    await tick();
+    for (let i = 0; i < 50 && !h.sent.some((m) => /cleared/.test(m.content)); i++) await new Promise((r) => setTimeout(r, 50));
+    const m = h.sent.find((x) => /HALT on dualrig is cleared/.test(x.content))!;
+    assert.equal(m.as, "followUp");
+    assert.match(m.content, /re-run gate #55/);
+    assert.ok(!fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("end of a run: the queue is continued, and a question stops that and wakes the user", async () => {
   const h = harness();
   await h.fire("session_start");

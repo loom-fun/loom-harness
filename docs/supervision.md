@@ -28,6 +28,11 @@ reads, two cron watchers polling every 10 minutes.
   the harness only moves messages, keeps state and raises events.
 - Events come from the harness's observations (a run ended in a question, a trial was kept, a tool has run three
   times its usual time), never from the agent remembering to echo a line.
+- A lane that cannot go on calls `loom_block` (lib/block.ts) instead of writing "awaiting approval" in a note: on
+  approval it is raised like `loom_ask_user`; on halt the box's HALT is checked once a minute and its clearing wakes
+  the lane; on lane the other lane's next message wakes it. No nudges while blocked; any wake-up ends the block;
+  `loom-pi digest` shows it. In the qwen38dual lanes 95 idle stretches (78 h) ended only when someone typed into the
+  pane.
 - Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
 - The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
 - An overseer on a schedule starts each check with `loom-pi digest --changed WORKSPACE...` (lib/digest.ts): one line

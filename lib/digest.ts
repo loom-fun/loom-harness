@@ -9,6 +9,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { formatBlock, readBlock } from "./block.ts";
 import { readEvents } from "./events.ts";
 import { pending } from "./inbox.ts";
 import { JobStore } from "./jobs.ts";
@@ -49,6 +50,7 @@ export function workspaceDigest(workspace: string, stateDir: string, fromEvent?:
     `trials ${running(stateDir).map((q) => q.frozen.trial).join(",") || "-"} running, ${queued(stateDir).length} queued`,
     `jobs ${jobs.join(",") || "-"}`,
     ...(pending(stateDir).length ? [`inbox ${pending(stateDir).length} waiting`] : []),
+    ...(readBlock(stateDir) ? [formatBlock(readBlock(stateDir)!)] : []),
   ];
   return {
     workspace,

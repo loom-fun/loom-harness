@@ -22,6 +22,8 @@ import { type LoomEvent, emitEvent, eventCursor, formatEvent, readEvents } from 
 import { withFeature } from "../lib/features.ts";
 import { formatMessage, post, standingRules, take, wakeDue } from "../lib/inbox.ts";
 import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
+import { readBlock, writeBlock } from "../lib/block.ts";
+import { execFile } from "node:child_process";
 import { highValue, leadLocked, rankCandidates } from "../lib/creativity.ts";
 import { checkGuardInputs } from "../lib/doctor.ts";
 import { DEFAULT_PROMPT, applyPrompt, limitsSection, loadPrompt } from "../lib/prompt.ts";
@@ -83,6 +85,8 @@ export default function (piBase: ExtensionAPI) {
   let askedUser = false;
   /** A loom_ask_user question the user has not answered: no auto-continue until they reply (typed input or an inbox message). */
   let questionOpen = false;
+  let lastHaltCheck = 0;
+  let haltCheckInFlight = false;
   let progress = 0;
   let lastMark: string | undefined;
   let idleContinues = 0;
@@ -290,6 +294,24 @@ export default function (piBase: ExtensionAPI) {
     if (!holdsWork(cfg.stateDir)) ensureRunners(cfg, store, queued(cfg.stateDir).map((i) => i.input));
     for (const m of take(cfg.stateDir, ["now"])) send("loom-inbox", formatMessage(m), "steer");
     for (const m of take(cfg.stateDir, ["next"])) send("loom-inbox", formatMessage(m), "followUp");
+    // A block on a box's halt (loom_block on halt): look once a minute; when the HALT is gone, wake the agent.
+    const blocked = readBlock(cfg.stateDir);
+    if (blocked?.on === "halt" && blocked.box && !haltCheckInFlight && Date.now() - lastHaltCheck >= 60_000) {
+      const box = cfg.boxes.find((b) => b.name === blocked.box);
+      if (box?.safeRun) {
+        lastHaltCheck = Date.now();
+        haltCheckInFlight = true;
+        const c = cfg;
+        execFile(box.sshBin, [...box.sshArgs, box.host, `test -e ${box.safeRun.locks}/HALT`], { timeout: 30_000 }, (err: any) => {
+          haltCheckInFlight = false;
+          // Exit 1: no HALT. A failed connection (255) or a timeout says nothing.
+          if (err?.code !== 1 || !readBlock(c.stateDir)) return;
+          writeBlock(c.stateDir, undefined);
+          traceEmit("supervise", { phase: "halt-cleared", box: blocked.box });
+          send("loom-continue", `The HALT on ${blocked.box} is cleared. You were waiting for it to: ${blocked.text.slice(0, 600)}`, "followUp");
+        });
+      }
+    }
     // "wake" messages ride on the agent's next wake-up while it waits on a trial or job (lib/inbox.ts wakeDue).
     const busy = ctxRef?.isIdle?.() === false || !!ctxRef?.hasPendingMessages?.();
     const waiting = inFlight(cfg.stateDir).length > 0 || workerJobs(store).length > 0 || trackJobsRunning(cfg).length > 0;
@@ -454,6 +476,8 @@ export default function (piBase: ExtensionAPI) {
   });
 
   pi.on("agent_start", () => {
+    // Whatever woke the agent (an answer, mail, a job's end, a cleared halt) ends a block (loom_block).
+    if (cfg && readBlock(cfg.stateDir)) writeBlock(cfg.stateDir, undefined);
     askedUser = false;
     idleBecause = undefined;
     idleSinceMs = undefined;
@@ -552,7 +576,8 @@ export default function (piBase: ExtensionAPI) {
     if (!holdsWork(cfg.stateDir)) ensureRunners(cfg, store, queued(cfg.stateDir).map((i) => i.input));
     const d = decideEnd({
       askedUser,
-      questionOpen,
+      // A block (loom_block) holds the nudges like an open question.
+      questionOpen: questionOpen || !!readBlock(cfg.stateDir),
       stopReason: last?.stopReason,
       errorMessage: last?.errorMessage,
       lastText,
@@ -708,6 +733,31 @@ export default function (piBase: ExtensionAPI) {
       const it = finishItem(dir, id, p.action, String(p.note ?? ""));
       const after = take(dir, ["after"]).map(formatMessage);
       return text([`${it.id} ${it.status}`, list(), ...(after.length ? ["", ...after] : [])].join("\n"));
+    },
+  });
+
+  pi.registerTool({
+    name: "loom_block",
+    label: "Blocked",
+    description:
+      "Say you cannot go on and what you wait for, instead of writing it in a note and idling: on approval (a decision from the user or overseer: it is raised like loom_ask_user), halt (a HALT on a box: you are woken when it is cleared), lane (another lane or main must deliver something: its next message wakes you), or other. The supervisor stops nudging you; anything that wakes you ends the block. Do independent work if there is any, then end your turn.",
+    parameters: Type.Object({
+      on: StringEnum(["approval", "halt", "lane", "other"] as const),
+      text: Type.String({ description: "What you wait for and what you will do once it arrives; for approval, the options and your recommendation" }),
+      box: Type.Optional(Type.String({ description: "on halt: the box whose HALT you wait on" })),
+      from: Type.Optional(Type.String({ description: "on lane: the lane or main you wait on" })),
+    }),
+    async execute(_id, p: any, _s, _u, ctx: any) {
+      const c = cfg ?? loadConfig(ctx?.cwd ?? process.cwd());
+      if (p.on === "halt" && !c.boxes.find((b) => b.name === p.box && b.safeRun)) return text(`on halt needs box: one of ${c.boxes.filter((b) => b.safeRun).map((b) => b.name).join(", ") || "(no box with a safeRun runner)"}`);
+      writeBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from, since: new Date().toISOString() });
+      if (p.on === "approval") {
+        askedUser = true;
+        questionOpen = true;
+        emitEvent(c, "question", String(p.text));
+      } else emitEvent(c, "stalled", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
+      const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message` : "when the answer arrives";
+      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. Do independent work if there is any, then end your turn.`);
     },
   });
 
