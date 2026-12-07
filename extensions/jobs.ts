@@ -18,6 +18,10 @@ import { JobCoalescer, type JobMessage } from "../lib/jobcoalesce.ts";
 import { FINISH_JOB } from "../lib/status.ts";
 import { inFlight } from "../lib/queue.ts";
 import { track as findTrack, tracks, workerJobs } from "../lib/tracks.ts";
+import { runTag } from "../lib/boxrun.ts";
+import { workspaceTag } from "../lib/lockroot.ts";
+import { StringEnum } from "@earendil-works/pi-ai";
+import * as fs from "node:fs";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 
@@ -103,6 +107,9 @@ export default function (piBase: ExtensionAPI) {
       gpu: Type.Optional(Type.Boolean({ description: "True if the job uses the GPU (benchmark, serve, gates). With a local agent model, your next request is held until the job ends so your own generation cannot spoil the measurement." })),
       box: Type.Optional(Type.String({ description: "Run the command on this configured box (e.g. rig2) instead of here: it waits for the box's trial runner, holds the box while it runs, and you are told when it ends. Use it instead of starting remote jobs by hand and polling their logs." })),
       track: TRACK,
+      device: Type.Optional(Type.String({ description: "Box GPU work through the box's own runner (safeRun): which device(s), e.g. r9700, igpu or both (the runner's -d)" })),
+      timeoutS: Type.Optional(Type.Number({ description: "Box GPU work through the box's own runner: its time limit in seconds (the runner's -t)" })),
+      priority: Type.Optional(StringEnum(["release", "trial", "quality", "replay", "other"] as const, { description: "Box GPU work: its place in the box's queue (release > trial > quality > replay > other, then first come); loom-pi gpu status BOX shows the queue" })),
     }),
     async execute(_id, p: any, _s, _u, ctx: any) {
       let w: ReturnType<typeof at>;
@@ -117,7 +124,15 @@ export default function (piBase: ExtensionAPI) {
         const box = cfg.boxes.find((b) => b.name === p.box && b.enabled);
         if (!box) return text(`no enabled box named ${p.box}; configured: ${cfg.boxes.map((b) => b.name).join(", ") || "none"}`, { status: "refused" });
         const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-        cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-job.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(p.cmd)}`;
+        if (box.safeRun) {
+          // The box's own runner (lib/boxrun.ts): preflight, the box's queue, a detached run, the wait, a fault report.
+          const dir = path.join(cfg.stateDir, "box-run");
+          fs.mkdirSync(dir, { recursive: true });
+          const tag = runTag(workspaceTag(w.cwd ?? cfg.workspace), p.name, Date.now().toString(36));
+          const reqFile = path.join(dir, `${tag}.json`);
+          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
+          cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-run.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(reqFile)}`;
+        } else cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-job.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(p.cmd)}`;
       }
       // Local disk-space guard: refuse to start local jobs when /tmp tmpfs has < minTmpFreeGiB free (default 8 GiB),
       // and export disk-backed scratchDir as TMPDIR / LOOM_SCRATCH_DIR so packages/microbenches stay off /tmp tmpfs.

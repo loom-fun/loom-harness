@@ -1,0 +1,104 @@
+// GPU work on a box through the box's own runner (boxes[].safeRun; lib/boxrun.ts): preflight, the box's queue (the
+// harness GPU lock), a detached run, wait (reconnecting), a fault report on a halt. Started by job_start box: NAME as
+// an ordinary harness job, so its end wakes the agent.
+//
+//   node box-run.mjs WORKSPACE BOX REQUEST.json
+
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const [ws, boxName, reqFile] = process.argv.slice(2);
+if (!ws || !boxName || !reqFile) {
+  console.error("usage: box-run.mjs WORKSPACE BOX REQUEST.json");
+  process.exit(2);
+}
+const { loadConfig } = await import("../lib/config.ts");
+const { findBox } = await import("../lib/box.ts");
+const { acquire } = await import("../lib/gpulock.ts");
+const { emitEvent } = await import("../lib/events.ts");
+const br = await import("../lib/boxrun.ts");
+
+const cfg = loadConfig(ws);
+const box = findBox(cfg, boxName);
+const sr = box.safeRun;
+if (!sr) {
+  console.error(`box ${boxName} has no safeRun in loom-distro.json`);
+  process.exit(2);
+}
+const req = JSON.parse(fs.readFileSync(reqFile, "utf-8"));
+const test = !!process.env.LOOM_DISTRO_TEST;
+const say = (m) => console.log(`[box-run ${new Date().toISOString().slice(11, 19)}] ${m}`);
+
+/** One ssh call; retried while the connection itself fails (exit 255), up to `tries`. */
+function ssh(remote, { tries = 1, quiet = false } = {}) {
+  const [bin, args] = br.sshArgv(box, remote);
+  for (let i = 1; ; i++) {
+    const r = spawnSync(bin, args, { encoding: "utf-8", timeout: 15 * 60_000 });
+    const code = r.status ?? 255;
+    if (code !== 255 || i >= tries) {
+      if (!quiet && r.stdout) process.stdout.write(r.stdout);
+      if (r.stderr) process.stderr.write(r.stderr);
+      return { code, out: r.stdout ?? "" };
+    }
+    say(`ssh to ${boxName} failed (try ${i}/${tries}); retrying`);
+    spawnSync("sleep", [String(test ? 0 : Math.min(60, 5 * i))]);
+  }
+}
+
+const finish = (rc, extra = "") => {
+  say(`${req.tag}: ${br.describeExit(rc)}${extra}`);
+  process.exit(rc);
+};
+
+// 1. Preflight: the box is not halted; the scripts exist and parse. No GPU, no lock.
+const pre = ssh(br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
+if (pre.code !== 0) finish(pre.code === 255 ? 255 : pre.code);
+
+// 2. The box's queue: the harness GPU lock for this box, by priority (loom-pi gpu status BOX shows it).
+const lock = await acquire(
+  cfg.stateDir,
+  boxName,
+  { who: req.who, purpose: req.cmd.slice(0, 120), priority: req.priority, timing: true },
+  { maxWaitMin: cfg.gpuLocks.maxWaitMin, pollMs: test ? 50 : 5000, onWait: (why, pos) => say(`queued for ${boxName}: position ${pos} (${why})`) },
+);
+let rc = 1;
+try {
+  // 3. A detached run, then wait for it; a dropped connection does not lose it.
+  const start = ssh(br.startScript(sr, req), { tries: 5 });
+  if (start.code !== 0) finish(start.code, ": the run did not start");
+  say(`started ${req.tag} on ${boxName}`);
+  const maxS = test ? 2 : 600;
+  for (;;) {
+    const w = ssh(br.waitScript(sr, req.tag, maxS), { tries: 30, quiet: true });
+    if (w.code === 124) continue; // still running
+    if (w.code === 255) {
+      say(`lost ${boxName} for good; the run ${req.tag} may still be going (${sr.wait} ${req.tag})`);
+      rc = 255;
+      break;
+    }
+    process.stdout.write(w.out);
+    rc = w.code;
+    break;
+  }
+} finally {
+  lock.release();
+}
+
+// 4. A halt: the fault report and an incident; the script denied when the box says so.
+if (rc === 99) {
+  const f = ssh(br.faultScript(sr), { tries: 3, quiet: true });
+  const dir = path.join(cfg.stateDir, "box-run");
+  fs.mkdirSync(dir, { recursive: true });
+  const report = path.join(dir, `${req.tag}.fault.md`);
+  fs.writeFileSync(report, `# ${req.tag} halted ${boxName}\n\ncommand: ${req.cmd}\n\n${f.out}`);
+  let denied = "";
+  const scripts = br.scriptsOf(req.cmd);
+  if (sr.denyOnFault && scripts.length) {
+    const d = ssh(br.denyAppendScript(sr, scripts.map((s) => br.denyLines(s, req.tag, new Date())).join("")), { tries: 3 });
+    if (d.code === 0) denied = `; ${scripts.join(", ")} added to DENY`;
+  }
+  emitEvent(cfg, "incident", `${req.tag} halted ${boxName}${denied}; fault report ${report}; a person clears the halt: loom-pi gpu halt-clear ${boxName}`, { box: boxName, tag: req.tag, report });
+  finish(rc, `. Fault report: ${report}${denied}`);
+}
+finish(rc);

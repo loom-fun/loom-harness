@@ -301,6 +301,18 @@ message is pending for the worker; a completion it reported is not announced aga
 on the whole context, usually uncached after a long wait, so one long wait beats several short ones; the long-tool
 watchdog does not count a `job_status` wait.
 
+**A box's own GPU runner** (lib/boxrun.ts, scripts/box-run.mjs; `boxes[].safeRun: {bg, wait, locks, denyOnFault}`).
+On a box that has its own runner (qwen38dual's safe-run on dualrig: per-device flocks, HALT, DENY, health checks), `job_start
+box: NAME` runs through it: a preflight without the GPU (not halted; the scripts the command runs exist and pass
+`bash -n` or `py_compile`), the box's queue (the harness GPU lock for the box, by `priority`; `loom-pi gpu status BOX`;
+shared across workspaces with one `locks.root`), a detached run (`bg TAG -d device -t timeoutS -- CMD`), and the wait
+(`wait TAG`), reconnecting when ssh drops. The job's end wakes the agent with the run's tail and a verdict line. A run
+that halts the box leaves a fault report (`.loom-distro/box-run/TAG.fault.md`: the HALT text, the kernel's GPU lines,
+the command), an `incident` event, and with `denyOnFault` its script in DENY. Clearing a halt stays a person's call:
+`loom-pi gpu halt-clear BOX --reason TEXT` shows it, checks the box's health and moves HALT aside with the reason. Why:
+in the qwen38dual lanes 415 of 1,023 jobs were agent-written waits, there were 3,126 ssh status checks and a GPU queue
+kept by hand in HANDOFF.md, and 367 GPU jobs failed within a minute on a script or path error (/tmp/costan/perf-review.md).
+
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
 compaction). Over maxChars the agent gets the first headChars (6000), up to errorLines (40) error lines from the middle

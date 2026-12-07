@@ -1,0 +1,132 @@
+// job_start box: NAME on a box with its own runner (boxes[].safeRun; lib/boxrun.ts, scripts/box-run.mjs), end to end
+// against a stand-in: a fake ssh that runs the remote command here, and fake bg/wait runners with the real ones'
+// contract. Preflight, the queue lock, the run and its exit, a halt's fault report and DENY line. No box, no GPU.
+//
+//   node --test test/boxrun.test.ts
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { test } from "node:test";
+import { describeExit, preflightScript, scriptsOf, startScript } from "../lib/boxrun.ts";
+import { readEvents } from "../lib/events.ts";
+import { tmp } from "./helpers.ts";
+
+const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+
+/** A workspace with box "dualrig" whose ssh and runner are local stand-ins; the box's files live under `remote`. */
+function world(denyOnFault = false) {
+  const ws = tmp("brw-");
+  const remote = tmp("brbox-");
+  const bin = path.join(remote, "bin");
+  const locks = path.join(remote, "locks");
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(locks, "jobs"), { recursive: true });
+  const w = (f: string, body: string) => {
+    fs.writeFileSync(path.join(bin, f), body);
+    fs.chmodSync(path.join(bin, f), 0o755);
+  };
+  // ssh [opts] HOST REMOTE: run REMOTE here.
+  w("ssh", `#!/bin/bash\nfor last; do :; done\nexec bash -c "$last"\n`);
+  // bg TAG [opts] -- CMD...: detached; END rc=N in the log like safe-run; a command that touches HALT exits 99.
+  w("bg", `#!/bin/bash\ntag=$1; shift; while [ "$1" != "--" ]; do echo "opt $1" >> ${locks}/opts.log; shift; done; shift\nJ=${locks}/jobs; ( "$@" > $J/$tag.out 2>&1; rc=$?; [ -e ${locks}/HALT ] && rc=99; cat $J/$tag.out > $J/$tag.log; echo "END rc=$rc" >> $J/$tag.log; echo $rc > $J/$tag.rc ) &\necho "$! $J/$tag.log"\n`);
+  // wait TAG MAX: 124 while running, else the log and the run's exit code.
+  w("wait", `#!/bin/bash\nJ=${locks}/jobs; for i in $(seq 1 20); do [ -e $J/$1.rc ] && { cat $J/$1.log; exit $(cat $J/$1.rc); }; sleep 0.1; done; exit 124\n`);
+  fs.writeFileSync(
+    path.join(ws, "loom-distro.json"),
+    // Through bash: the test machine's /tmp is mounted noexec.
+    JSON.stringify({ workspace: ".", jobs: { box: true }, boxes: [{ name: "dualrig", host: "amd@box", sshBin: "bash", sshArgs: [path.join(bin, "ssh")], safeRun: { bg: `bash ${path.join(bin, "bg")}`, wait: `bash ${path.join(bin, "wait")}`, locks, denyOnFault } }] }),
+  );
+  return { ws, remote, locks };
+}
+
+function run(ws: string, req: Record<string, unknown>) {
+  const file = path.join(ws, "req.json");
+  fs.writeFileSync(file, JSON.stringify({ tag: "t1", priority: "quality", who: "kernels/bench", ...req }));
+  return spawnSync("node", ["--disable-warning=ExperimentalWarning", `${ROOT}/scripts/box-run.mjs`, ws, "dualrig", file], { encoding: "utf-8", env: { ...process.env, LOOM_DISTRO_TEST: "1" }, timeout: 60_000 });
+}
+
+test("the scripts a command runs are found for the preflight", () => {
+  assert.deepEqual(scriptsOf("cd /x && DRY_RUN=1 bash runs/a/run_gate.sh --n 3 | tee log"), ["runs/a/run_gate.sh"]);
+  assert.deepEqual(scriptsOf("python3 -B bench/bench_headline.py --runs 3; ./post.sh"), ["bench/bench_headline.py", "./post.sh"]);
+  assert.deepEqual(scriptsOf("loom-serve --model x"), []);
+  const sr = { bg: "~/q/bin/safe-run-bg", wait: "~/q/bin/safe-run-wait", locks: "~/q/locks" };
+  assert.match(preflightScript(sr, ["a.sh"]), /^if \[ -e ~\/q\/locks\/HALT \].*bash -n 'a\.sh'/);
+  assert.equal(startScript(sr, { tag: "t", cmd: "bash a.sh 'x y'", priority: "other", who: "w", device: "both", timeoutS: 2400 }), `~/q/bin/safe-run-bg 't' '-d' 'both' '-t' '2400' -- bash -c 'bash a.sh '\\''x y'\\'''`);
+  assert.match(describeExit(99), /HALTED the box/);
+});
+
+test("a box run: preflight, the queue, the detached run, its output and exit code", () => {
+  const { ws, remote, locks } = world();
+  fs.writeFileSync(path.join(remote, "gate.sh"), "echo dec_tps=201.3\nexit 0\n");
+  const r = run(ws, { cmd: `bash ${remote}/gate.sh`, device: "both", timeoutS: 600 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /preflight: ok/);
+  assert.match(r.stdout, /started t1 on dualrig/);
+  assert.match(r.stdout, /dec_tps=201\.3\nEND rc=0/);
+  assert.match(r.stdout, /t1: done$/m);
+  assert.deepEqual(fs.readFileSync(path.join(locks, "opts.log"), "utf-8").trim().split("\n"), ["opt -d", "opt both", "opt -t", "opt 600"]);
+  assert.match(fs.readFileSync(path.join(ws, ".loom-distro", "gpu-locks.log"), "utf-8"), /dualrig/, "it went through the box's queue lock");
+});
+
+test("the preflight refuses a missing or broken script, and a halted box, before the queue", () => {
+  const { ws, remote, locks } = world();
+  const missing = run(ws, { cmd: `bash ${remote}/nope.sh` });
+  assert.equal(missing.status, 3);
+  assert.match(missing.stdout, /preflight: missing .*nope\.sh[\s\S]*refused by the preflight/);
+  fs.writeFileSync(path.join(remote, "broken.sh"), "if then fi(\n");
+  assert.equal(run(ws, { cmd: `bash ${remote}/broken.sh` }).status, 4);
+  fs.writeFileSync(path.join(remote, "ok.sh"), "true\n");
+  fs.writeFileSync(path.join(locks, "HALT"), "2026-12-05 19:35 dev=both amdgpu page fault\n");
+  const halted = run(ws, { cmd: `bash ${remote}/ok.sh` });
+  assert.equal(halted.status, 98);
+  assert.match(halted.stdout, /the box is halted:\n2026-12-05 19:35 dev=both amdgpu page fault/);
+  assert.equal(fs.existsSync(path.join(ws, ".loom-distro", "gpu-locks.log")), false, "never queued");
+});
+
+test("a run that halts the box leaves a fault report and an incident, and with denyOnFault its script in DENY", () => {
+  const { ws, remote, locks } = world(true);
+  fs.writeFileSync(path.join(remote, "fault.sh"), `echo "page fault" > ${locks}/HALT\nexit 1\n`);
+  const r = run(ws, { cmd: `bash ${remote}/fault.sh` });
+  assert.equal(r.status, 99);
+  assert.match(r.stdout, /HALTED the box.*Fault report: .*t1\.fault\.md; .*fault\.sh added to DENY/);
+  const report = fs.readFileSync(path.join(ws, ".loom-distro", "box-run", "t1.fault.md"), "utf-8");
+  assert.match(report, /command: bash .*fault\.sh[\s\S]*== HALT\npage fault/);
+  assert.match(fs.readFileSync(path.join(locks, "DENY"), "utf-8"), /^# .* denied by the harness: run t1 halted the box\n.*fault\\\.sh\n$/);
+  const ev = readEvents(path.join(ws, ".loom-distro")).at(-1)!;
+  assert.equal(ev.type, "incident");
+  assert.match(ev.text, /t1 halted dualrig.*loom-pi gpu halt-clear dualrig/);
+});
+
+test("job_start box: on a safeRun box runs through box-run as an ordinary job: its log ends with the verdict", async () => {
+  const { ws, remote } = world();
+  fs.writeFileSync(path.join(remote, "bench.sh"), "echo pf16k=6043\n");
+  const tools: Record<string, any> = {};
+  const handlers: Record<string, Function[]> = {};
+  const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), registerTool: (t: any) => (tools[t.name] = t), registerCommand() {}, sendMessage() {}, events: { on() {}, emit() {} } };
+  (await import("../extensions/jobs.ts")).default(pi);
+  for (const f of handlers.session_start ?? []) await f({}, { cwd: ws });
+  const r = await tools.job_start.execute("1", { name: "bench", cmd: `bash ${remote}/bench.sh`, box: "dualrig", device: "both", priority: "quality" }, undefined, undefined, { cwd: ws });
+  assert.match(r.content[0].text, /started bench .* on box dualrig/);
+  const req = JSON.parse(fs.readFileSync(fs.readdirSync(path.join(ws, ".loom-distro", "box-run")).map((f) => path.join(ws, ".loom-distro", "box-run", f)).find((f) => f.endsWith(".json"))!, "utf-8"));
+  assert.deepEqual([req.priority, req.device, req.cmd], ["quality", "both", `bash ${remote}/bench.sh`]);
+  const { JobStore } = await import("../lib/jobs.ts");
+  const store = new JobStore(path.join(ws, ".loom-distro", "jobs"));
+  for (let i = 0; i < 300 && store.status("bench")?.state === "running"; i++) await new Promise((res) => setTimeout(res, 100));
+  assert.equal(store.status("bench")?.state, "done", store.tail("bench"));
+  assert.match(store.tail("bench"), /pf16k=6043[\s\S]*: done\n?$/);
+  for (const f of handlers.session_shutdown ?? []) await f({}, {});
+});
+
+test("loom-pi gpu halt-clear: nothing to do without a HALT; never clears when the box's health check fails", () => {
+  const { ws, locks } = world();
+  const clear = (reason?: string) => spawnSync(`${ROOT}/bin/loom-pi`, ["gpu", "halt-clear", "dualrig", ...(reason ? ["--reason", reason] : [])], { cwd: ws, encoding: "utf-8", env: { ...process.env, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` } });
+  assert.match(clear().stderr, /--reason TEXT/);
+  assert.match(clear("reviewed").stdout, /no HALT on dualrig/);
+  fs.writeFileSync(path.join(locks, "HALT"), "amdgpu ring timeout\n");
+  const r = clear("it's fine; $(touch pwned)");
+  assert.match(r.stdout, /== HALT\namdgpu ring timeout[\s\S]*amd-smi does not answer: not clearing/);
+  assert.ok(fs.existsSync(path.join(locks, "HALT")), "left in place");
+  assert.ok(!fs.existsSync(path.join(ws, "pwned")) && !fs.existsSync("pwned"), "the reason is never run");
+});

@@ -187,6 +187,13 @@ export interface BoxConfig {
   platform?: "linux" | "windows";
   /** Enforce a box-local exclusive GPU flock inside box-exec.mjs (default false; enable only once all box jobs share it). */
   gpuFlock?: boolean | string;
+  /**
+   * The box's own GPU runner (lib/boxrun.ts): job_start box: NAME then runs through it instead of the harness's box
+   * runner. bg starts a detached run (`bg TAG [-d DEV] [-t S] [-m MEM] -- CMD`, prints "PID LOG"), wait waits for one
+   * (`wait TAG MAX_S`: its exit code is the run's, 124 while still running, 99 on a halt), locks is the directory with
+   * HALT and DENY. denyOnFault adds a run's script to DENY when that run halted the box.
+   */
+  safeRun?: { bg: string; wait: string; locks: string; denyOnFault?: boolean };
   enabled: boolean;
 }
 

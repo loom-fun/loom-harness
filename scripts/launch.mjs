@@ -836,10 +836,34 @@ export async function main(argv) {
     const cfg = loadConfig(findWorkspace(cwd));
     const names = gpuNames(cfg);
     const [sub, gpu, ...rest] = opts.rest;
-    const usage = `usage: loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority ${G.PRIORITIES.join("|")}] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait SECONDS] | unlock GPU ID | run GPU [lock options] -- CMD...`;
+    const usage = `usage: loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority ${G.PRIORITIES.join("|")}] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait SECONDS] | unlock GPU ID | run GPU [lock options] -- CMD... | halt-clear BOX --reason TEXT`;
     if (sub === "status") {
       assertGpuEnabled(cfg, gpu);
       return void console.log(G.formatGpuLocks(cfg.stateDir, gpu ? [gpu] : names).join("\n"));
+    }
+    if (sub === "halt-clear") {
+      // A person's call (lib/boxrun.ts): show the halt, check the box's health, then move HALT aside with who and why.
+      const { findBox } = await import("../lib/box.ts");
+      const box = findBox(cfg, gpu ?? "");
+      if (!box.safeRun) throw new Error(`box ${gpu} has no safeRun runner in loom-distro.json`);
+      const o = options(rest, ["--reason"], []);
+      const reason = o["--reason"]?.[0];
+      if (!reason) throw new Error("usage: loom-pi gpu halt-clear BOX --reason TEXT (why it is safe to resume)");
+      const L = box.safeRun.locks;
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 13);
+      const tag = reason.replace(/[^\w.-]+/g, "-").slice(0, 40);
+      const remote = [
+        `[ -e ${L}/HALT ] || { echo "no HALT on ${gpu}"; exit 0; }`,
+        `echo "== HALT"; cat ${L}/HALT`,
+        `echo "== health"; (amd-smi list >/dev/null 2>&1 || /opt/rocm/bin/amd-smi list >/dev/null 2>&1) || { echo "amd-smi does not answer: not clearing"; exit 5; }`,
+        `p=$( (amd-smi process 2>/dev/null || true) | grep -ciE "pid[^0-9]*[1-9]")`,
+        `[ "\${p:-0}" -eq 0 ] || { echo "GPU processes still present: not clearing"; exit 6; }`,
+        `printf "%s cleared by %s: %s\n" "$(date "+%F %T")" "$USER@local" ${"'" + reason.replace(/'/g, "'\\''") + "'"} >> ${L}/HALT`,
+        `mv -f ${L}/HALT ${L}/HALT.cleared-${stamp}-${tag} && echo "cleared: ${L}/HALT.cleared-${stamp}-${tag}"`,
+      ].join("; ");
+      const r = spawnSync(box.sshBin, [...box.sshArgs, box.host, remote], { stdio: "inherit" });
+      process.exitCode = r.status ?? 1;
+      return;
     }
     if (!["lock", "unlock", "run"].includes(sub)) throw new Error(usage);
     if (sub !== "unlock") assertGpuEnabled(cfg, gpu);
