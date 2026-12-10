@@ -145,7 +145,9 @@ export function builtinCompanions(model = ""): Record<string, Partial<Companion>
       timeoutS: 3600,
       cache: false,
       keepSession: true,
-      extensions: [HARNESS_EXT("loom-guard.ts"), HARNESS_EXT("spill.ts")],
+      // edit-economy: loom_map, loom_symbol and range edits instead of whole-file reads and rewrites (implementers read
+      // 156M characters in 5 days, 43% of their context); wrapup: a report before the time limit.
+      extensions: [HARNESS_EXT("loom-guard.ts"), HARNESS_EXT("spill.ts"), HARNESS_EXT("edit-economy.ts"), HARNESS_EXT("wrapup.ts")],
     },
     reviewer: {
       kind: "pi",
@@ -352,6 +354,9 @@ export async function prepare(run: Runner, cfg: LoomConfig, ledger: Ledger, c: C
   return { id, file, companion: c, brief, cached: c.cache && fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : undefined };
 }
 
+/** A provider-side end of a run that is worth resuming. */
+const TRANSIENT = /content_filter|finish_reason:?\s*(?:other|recitation)|\bterminated\b|ECONNRESET|socket hang up|overloaded|\b(?:502|503|504)\b/i;
+
 /** Run the companion and write the answer to disk before returning it, so it is never lost. */
 export async function execute(run: Runner, cfg: LoomConfig, p: Prepared, now: () => number = Date.now): Promise<CompanionResult> {
   if (p.cached !== undefined) return { answer: p.cached, cached: true, id: p.id, file: p.file, seconds: 0 };
@@ -359,7 +364,17 @@ export async function execute(run: Runner, cfg: LoomConfig, p: Prepared, now: ()
   const t0 = now();
   const sessionDir = c.kind === "pi" && c.keepSession ? path.join(cfg.stateDir, "companion", "sessions", p.id) : undefined;
   const spec = buildCommand(c, cfg.workspace, { skillsDir: !c.internal && (c.tools?.length ?? 1) > 0 ? cfg.skillsDir : undefined, sessionDir });
-  const r = await run(spec.cmd, spec.args, { input: p.brief, timeoutMs: c.timeoutS * 1000, cwd: cfg.workspace, env: spec.env });
+  // extensions/wrapup.ts: told to report at 75% of the time limit, before it is killed.
+  const env = { ...spec.env, ...(sessionDir ? { LOOM_WRAPUP_AT: String(t0 + c.timeoutS * 750) } : {}) };
+  let r = await run(spec.cmd, spec.args, { input: p.brief, timeoutMs: c.timeoutS * 1000, cwd: cfg.workspace, env });
+  // A run the provider cut off (the implementer model's content_filter: 81 of 544 implementer runs, 2026-12-06..10; a dropped
+  // connection) resumes its saved session instead of losing its work, up to twice, within the time limit.
+  for (let retry = 0; retry < 2 && sessionDir && !r.timedOut && r.code !== 0 && TRANSIENT.test(`${r.stderr}\n${r.stdout}`); retry++) {
+    const left = c.timeoutS * 1000 - (now() - t0);
+    if (left < 60_000) break;
+    const args = [...spec.args.slice(0, -1), "--continue", "Your previous run was cut off by the provider. Continue from where you stopped, then end with your report."];
+    r = await run(spec.cmd, args, { input: "", timeoutMs: left, cwd: cfg.workspace, env });
+  }
   const seconds = (now() - t0) / 1000;
   const errFile = p.file.replace(/\.md$/, ".err");
   if (r.timedOut) {

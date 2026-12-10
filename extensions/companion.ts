@@ -107,6 +107,8 @@ export default function (piBase: ExtensionAPI) {
     async execute(_id, p: any) {
       // The main's implementer settings (its model) apply on every track.
       const c = resolveCompanions(cfg, readOverrides(cfg)).implementer;
+      // Without a model the background job would only fail later (qwen4 lanes, 2026-12: a job per call that died).
+      if (!c.model) return text("no implementer model: set piModel or companions.implementer.model in loom-distro.json; nothing was started", { status: "refused" });
       let t: ReturnType<typeof findTrack>;
       try {
         t = findTrack(cfg, p.track);

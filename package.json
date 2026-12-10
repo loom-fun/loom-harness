@@ -20,7 +20,7 @@
       "./extensions/loom-guard.ts",
       "./extensions/companion.ts",
       "./extensions/supervise.ts",
-      "./extensions/keepwarm.ts", "./extensions/mail.ts", "./extensions/tool-filter.ts", "./extensions/herdr.ts", "./extensions/results.ts", "./extensions/spill.ts"
+      "./extensions/keepwarm.ts", "./extensions/mail.ts", "./extensions/tool-filter.ts", "./extensions/herdr.ts", "./extensions/results.ts", "./extensions/spill.ts", "./extensions/wrapup.ts"
     ],
     "skills": ["./skills"]
   },

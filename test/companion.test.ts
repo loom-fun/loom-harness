@@ -293,7 +293,7 @@ test("the built-in implementer edits and builds (write tools), under the harness
   assert.equal(cmd, "pi");
   assert.ok(args.includes("-ne"), "no discovered extensions");
   const exts = args.flatMap((a, i) => (args[i - 1] === "-e" ? [a] : []));
-  assert.deepEqual(exts.map((e) => path.basename(e)), ["loom-guard.ts", "spill.ts"]);
+  assert.deepEqual(exts.map((e) => path.basename(e)), ["loom-guard.ts", "spill.ts", "edit-economy.ts", "wrapup.ts"]);
   for (const e of exts) assert.ok(fs.existsSync(e), e);
   assert.match(args.join(" "), /--tools read,grep,find,ls,edit,write,bash/);
   assert.match(args[args.indexOf("--append-system-prompt") + 1], /^You implement one change[\s\S]*STATUS: done \| partial \| blocked/);
@@ -375,4 +375,57 @@ test("the implementer keeps its session, and its report ends with what it cost",
   const u = JSON.parse(fs.readFileSync(prep.file.replace(/\.md$/, ".usage.json"), "utf-8"));
   assert.deepEqual([u.requests, u.input, u.cacheRead, u.output, u.model], [2, 23000, 20000, 1500, "gw/model-x"]);
   assert.ok(!buildCommand(resolveCompanions(cfg).designer, "/ws").args.includes("--session-dir"), "other companions stay ephemeral");
+});
+
+test("an implementer run the provider cut off resumes its session (twice at most); it is told its wrap-up time; other failures are not retried", async () => {
+  const { cfg, ledger } = world();
+  const c = resolveCompanions(cfg).implementer;
+  assert.ok(c.extensions!.some((e) => e.endsWith("edit-economy.ts")) && c.extensions!.some((e) => e.endsWith("wrapup.ts")));
+  const prep = await prepare(defaultRunner, cfg, ledger, c, { name: "implementer", question: "fuse the passes" });
+  const calls: Array<{ args: string[]; input?: string; env?: Record<string, string> }> = [];
+  const replies = [
+    { code: 1, stdout: "", stderr: "Error: Provider finish_reason: content_filter", timedOut: false },
+    { code: 0, stdout: "STATUS: done", stderr: "", timedOut: false },
+  ];
+  const run: Runner = async (_cmd, args, o) => (calls.push({ args, input: o?.input, env: o?.env as any }), replies.shift()!);
+  const t0 = 1_000_000;
+  const r = await execute(run, cfg, prep, () => t0);
+  assert.match(r.answer, /^STATUS: done/);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].args.slice(-2), ["--continue", "Your previous run was cut off by the provider. Continue from where you stopped, then end with your report."]);
+  assert.equal(calls[1].args[calls[1].args.indexOf("--session-dir") + 1], calls[0].args[calls[0].args.indexOf("--session-dir") + 1], "the same session");
+  assert.equal(calls[1].input, "");
+  assert.equal(calls[0].env!.LOOM_WRAPUP_AT, String(t0 + c.timeoutS * 750));
+  const cut = { code: 1, stdout: "", stderr: "terminated", timedOut: false };
+  const n: string[][] = [];
+  await assert.rejects(execute(async (_c, a) => (n.push(a), cut), cfg, await prepare(defaultRunner, cfg, ledger, c, { name: "implementer", question: "x" }), () => t0), /terminated/);
+  assert.equal(n.length, 3, "the first run and two resumes");
+  const m: string[][] = [];
+  await assert.rejects(execute(async (_c, a) => (m.push(a), { code: 1, stdout: "", stderr: "TypeError: x is undefined", timedOut: false }), cfg, await prepare(defaultRunner, cfg, ledger, c, { name: "implementer", question: "y" }), () => t0));
+  assert.equal(m.length, 1, "not a provider cut-off: not retried");
+});
+
+test("wrapup: past LOOM_WRAPUP_AT the next turn end is told to report, once; without it nothing", async () => {
+  const wrapup = (await import("../extensions/wrapup.ts")).default;
+  let t = 1000;
+  const sent: Array<{ content: string; as: string }> = [];
+  const handlers: Record<string, Function[]> = {};
+  wrapup({ on: (e: string, f: Function) => (handlers[e] ??= []).push(f), sendMessage: (m: any, o: any) => sent.push({ content: m.content, as: o.deliverAs }) } as any, () => t);
+  const end = () => handlers.turn_end.forEach((f) => f({}, {}));
+  delete process.env.LOOM_WRAPUP_AT;
+  end();
+  assert.equal(sent.length, 0);
+  process.env.LOOM_WRAPUP_AT = "2000";
+  try {
+    end();
+    assert.equal(sent.length, 0, "before the time");
+    t = 2500;
+    end();
+    end();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].as, "steer");
+    assert.match(sent[0].content, /STATUS: partial/);
+  } finally {
+    delete process.env.LOOM_WRAPUP_AT;
+  }
 });
