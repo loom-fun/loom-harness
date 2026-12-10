@@ -681,7 +681,8 @@ export interface LoomConfig {
    * worker as one message; failures and GPU or box jobs never wait. 0 or enabled false: every completion at once.
    */
   /**
-   * defaultWaitS: job_status with a name and no wait waits this long for the job (0: answers at once). Any wait ends
+   * defaultWaitS: job_status with a name and no wait waits this long for the job (0: answers at once; default 120: a
+   * named status with no wait answered at once 1,489 times in 5 days, each an extra request). Any wait ends
    * early, with a one-line reminder at most every 10 min, while a machine is idle with nothing queued for it or fewer
    * trials are in flight than machines (the GPUs must not idle while the agent waits on a job).
    */
@@ -1051,7 +1052,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     jobs: {
       box: false,
       asyncFinish: true,
-      defaultWaitS: 0,
+      defaultWaitS: 120,
       maxWaitS: 3600,
       memoryMaxGB: "24G",
       scratchDir: path.join(home, ".cache", "loom-scratch"),

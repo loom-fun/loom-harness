@@ -5,11 +5,11 @@
  * something runs, the harness says so once, for that wait.
  */
 
-/** Tools that only look at status. */
-const STATUS_TOOLS = new Set(["job_status", "job_tail", "loom_status", "loom_trial"]);
+/** Tools that only look at status (loom_block only says what the agent waits for). */
+const STATUS_TOOLS = new Set(["job_status", "job_tail", "loom_status", "loom_trial", "loom_block"]);
 
 /** Shell commands that only look: one piece of a pipeline or list, by its first word (and subcommand). */
-const LOOK = /^(?:sleep|tail|head|cat|less|ls|wc|grep|rg|ps|pgrep|date|echo|printf|true|test|\[|nvidia-smi|rocm-smi|amd-smi|uptime|free|df|du|stat|watch)\b|^(?:\S*\/)?(?:rig[0-9]*)\s+(?:log|status|wait)\b|^(?:\S*\/)?loom-pi\s+(?:status|events)\b|^git\s+(?:status|log|diff\s+--stat)\b|^timeout\s+\d+\s+(?:\S*\/)?rig[0-9]*\s+(?:log|status|wait)\b/;
+const LOOK = /^(?:sleep|tail|head|cat|less|ls|wc|grep|rg|ps|pgrep|date|echo|printf|true|test|\[|nvidia-smi|rocm-smi|amd-smi|uptime|free|df|du|stat|watch)\b|^(?:\S*\/)?(?:rig[0-9]*)\s+(?:log|status|wait)\b|^(?:\S*\/)?loom-pi\s+(?:status|events|digest|gpu\s+status|mail\s+(?:inbox|posts|status))\b|^git\s+(?:status|log|diff\s+--stat)\b|^timeout\s+\d+\s+(?:\S*\/)?rig[0-9]*\s+(?:log|status|wait)\b/;
 
 /** Whether one tool call only checks on something (status, a log, a sleep), changing and computing nothing. */
 export function isPollingCall(toolName: string, args: any): boolean {
@@ -19,7 +19,15 @@ export function isPollingCall(toolName: string, args: any): boolean {
   if (!cmd) return false;
   // Redirections into files and command substitution are work, not a look.
   if (/(^|[^>])>(?!&)\s*[^\s&|]|\$\(|`/.test(cmd.replace(/2>\s*\/dev\/null|>\s*\/dev\/null|2>&1/g, ""))) return false;
+  // A quoted remote command is one piece: its && and || are the remote shell's.
+  if (/^ssh\s/.test(cmd)) return remoteLook(cmd);
   return cmd.split(/\s*(?:\|\||&&|;|\||\n)\s*/).filter(Boolean).every((part) => LOOK.test(part.replace(/^(?:cd\s+\S+)$/, "true")));
+}
+
+/** `ssh [options] HOST "a look"`: a look on another machine (1,333 such checks on boxes, 2026-12-06..10). */
+function remoteLook(part: string): boolean {
+  const m = /^ssh\s+(?:-[a-zA-Z]\s+\S+\s+|-[a-zA-Z]+\s+)*\S+\s+(['"])(.*)\1$/s.exec(part);
+  return !!m && isPollingCall("bash", { command: m[2] });
 }
 
 /** One-shot event-driven wait reply when a trial or job has ETA > 2 min (Item 6). */

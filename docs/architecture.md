@@ -458,7 +458,7 @@ CREDITS.md between markers, leaving the rest byte for byte. A trial whose text o
 (a URL, arXiv, #number, a known engine) without credits gets a note asking for them; never a refusal.
 Future idea (parked, 2026-11-26): a pi change allowing a reload at a turn boundary with no tool running, so a pending
 reload need not wait for the agent's run to end (pi 1.5.0 refuses reload while streaming).
-`jobs.defaultWaitS` (default 0): job_status with a name and no wait waits for the job; any wait returns at once (at most every 10 min) with "X idle, nothing queued: submit before waiting" while a machine is idle with nothing queued for it or fewer trials are in flight than machines. loom_status returns its previous snapshot, marked unchanged, when nothing it reads changed within 60 s (lib/status.ts statusFingerprint).
+`jobs.defaultWaitS` (default 120): job_status with a name and no wait waits for the job; any wait returns at once (at most every 10 min) with "X idle, nothing queued: submit before waiting" while a machine is idle with nothing queued for it or fewer trials are in flight than machines. loom_status returns its previous snapshot, marked unchanged, when nothing it reads changed within 60 s (lib/status.ts statusFingerprint).
 Mail between agents (phase 1; lib/mail.ts, extensions/mail.ts, `loom-pi mail send|inbox|status|ack`): one mailbox per
 role under ~/.cache/loom-mail (LOOM_MAIL_ROOT); a message is an immutable file its sender writes, its recipient writes
 the receipts (delivered, read). A pi session with LOOM_MAIL_ROLE gets its mail as messages (urgent: steer at the next

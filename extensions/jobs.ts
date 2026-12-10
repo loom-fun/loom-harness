@@ -52,6 +52,8 @@ export default function (piBase: ExtensionAPI) {
     const waiting = [
       ...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-")).map((j) => `job ${j.name}`),
       ...inFlight(cfg.stateDir).map((i) => `trial ${i.frozen.trial}`),
+      // A main's tracks run their jobs in the lanes' stores: without them a main polling a lane's job was never told.
+      ...tracks(cfg).flatMap((t) => workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs"))).map((j) => `job ${t.name}/${j.name}`)),
     ];
     const msg = watch.turnEnd(waiting);
     if (!msg) return;

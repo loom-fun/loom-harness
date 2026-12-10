@@ -27,6 +27,10 @@ test("polling calls: status tools and look-only shell commands; anything that wr
     bash("loom-pi status && loom-pi events"),
     bash("ps aux | grep loom-serve"),
     bash("cd /tmp && ls -la"),
+    ["loom_block", { on: "lane", text: "waits on native" }],
+    bash("loom-pi mail inbox && loom-pi gpu status dualrig"),
+    bash(`ssh -o BatchMode=yes -o LogLevel=ERROR amd@dualrig "test -f /home/rig/locks/HALT && echo HALT || echo CLEAR"`),
+    bash("ssh rig3 'tail -20 /tmp/run.log'"),
   ] as const) assert.equal(isPollingCall(name, args), true, JSON.stringify(args));
   for (const [name, args] of [
     ["edit", { path: "kit/gen.py" }],
@@ -35,6 +39,8 @@ test("polling calls: status tools and look-only shell commands; anything that wr
     bash("tail -5 run.log > summary.txt"),
     bash("echo $(cat x)"),
     bash("sleep 5; make -j"),
+    bash("ssh rig3 'bash run_bench.sh'"),
+    bash("loom-pi mail send native 'gate passed'"),
     bash(""),
   ] as const) assert.equal(isPollingCall(name, args), false, JSON.stringify(args));
 });
@@ -95,4 +101,31 @@ test("Item 6 defaults: cacheTtlMin=1.5, pollNudge={enabled:true,turns:2}, decide
   assert.equal(d.action, "checkpoint");
 
   assert.match(eventDrivenWaitNotice(["trial t99"], 8), /result pending \(trial t99, ETA ~8 min\); continue other work or end your turn/);
+});
+
+test("a main polling a job that runs in one of its tracks (a lane's store) is told too", async () => {
+  const main = tmp("ws-");
+  const lane = tmp("lane-");
+  fs.writeFileSync(path.join(lane, "loom-distro.json"), JSON.stringify({ workspace: "." }));
+  fs.writeFileSync(path.join(main, "loom-distro.json"), JSON.stringify({ workspace: ".", tracks: { kernels: lane } }));
+  const handlers: Record<string, Function[]> = {};
+  const sent: string[] = [];
+  jobs({ on: (e: string, f: Function) => (handlers[e] ??= []).push(f), registerTool() {}, registerCommand() {}, sendMessage: (m: any) => sent.push(m.content) } as any);
+  const fire = async (e: string, ev: any = {}) => {
+    for (const f of handlers[e] ?? []) await f(ev, { cwd: main });
+  };
+  await fire("session_start");
+  const store = new JobStore(path.join(lane, ".loom-distro", "jobs"));
+  store.start({ name: "gate", cmd: "sleep 5", cwd: lane });
+  try {
+    for (let i = 0; i < 2; i++) {
+      await fire("turn_start");
+      await fire("tool_execution_start", { toolName: "job_status", args: { track: "kernels" } });
+      await fire("turn_end");
+    }
+    assert.equal(sent.filter((s) => /checked on job kernels\/gate/.test(s)).length, 1);
+  } finally {
+    await store.stop("gate", 0);
+    await fire("session_shutdown");
+  }
 });
