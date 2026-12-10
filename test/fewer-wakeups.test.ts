@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { JobCoalescer, type JobMessage, urgentJob } from "../lib/jobcoalesce.ts";
+import { JobCoalescer, type JobMessage, formatStillRunning, urgentJob } from "../lib/jobcoalesce.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { tmp } from "./helpers.ts";
 
@@ -22,7 +22,7 @@ test("urgent completions are never held: a failure, a non-zero exit, a GPU or bo
   assert.equal(urgentJob(job("a", { cmd: "node scripts/box-job.mjs ws rig2 'bench'" })), true);
 });
 
-test("coalescing: clean CPU completions wait (up to the window) while other jobs run; an urgent one goes at once and takes them along", () => {
+test("coalescing: clean CPU completions wait (up to the window) while other jobs run; an urgent one goes within 12 s and takes them along", () => {
   const c = new JobCoalescer(60);
   const t0 = 1_000_000;
   assert.deepEqual(c.step(t0, [job("lint")], 2), [], "held: two other jobs still run");
@@ -32,8 +32,10 @@ test("coalescing: clean CPU completions wait (up to the window) while other jobs
   assert.equal(out.length, 1);
   assert.match(out[0].content, /^3 jobs finished:\n\nJob finished: lint\n\n---\n\nJob finished: report\n\n---\n\nJob finished: bench$/);
   assert.equal(c.waiting, 0);
-  // A failure is never held, even with other jobs running.
-  assert.equal(c.step(t0 + 30_000, [job("x", { state: "failed" })], 3)[0].name, "x");
+  // A failure waits 12 s for others ending with it (a box halt fails several at once), then goes, together.
+  assert.deepEqual(c.step(t0 + 30_000, [job("x", { state: "failed" })], 3), [], "a burst may follow");
+  assert.deepEqual(c.step(t0 + 35_000, [job("y", { state: "failed" })], 2), []);
+  assert.equal(c.step(t0 + 42_000, [], 2)[0].name, "x, y", "one wake-up for the burst");
   // The window: held at most 60 s.
   assert.deepEqual(c.step(t0 + 40_000, [job("a")], 1), []);
   assert.deepEqual(c.step(t0 + 99_000, [], 1), []);
@@ -107,4 +109,28 @@ test("job_status waits by default (jobs.defaultWaitS); any wait returns at once,
   } finally {
     await x.stop();
   }
+});
+
+test("a job the agent stopped, or saw end cleanly in a listing, brings no message of its own; a failure still does", async () => {
+  const ws = tmp("ws-");
+  const x = await jobsExtension(ws, () => false, {}, false);
+  const store = new JobStore(path.join(ws, ".loom-distro", "jobs"));
+  try {
+    store.start({ name: "server", cmd: "sleep 30", cwd: ws });
+    store.start({ name: "lint", cmd: "true", cwd: ws });
+    store.start({ name: "build", cmd: "exit 3", cwd: ws });
+    for (let i = 0; i < 50 && store.list().some((j) => j.name !== "server" && j.state === "running"); i++) await new Promise((r) => setTimeout(r, 100));
+    await x.tools.job_stop.execute("id", { name: "server" });
+    const r = await x.tools.job_status.execute("id", {}, undefined, undefined, x.ctx);
+    assert.match(r.content[0].text, /lint/);
+    assert.deepEqual(store.takeFinished().map((j) => j.name), ["build"], "only the failure is still to be announced");
+  } finally {
+    await x.stop();
+  }
+});
+
+test("a job message ends with what else runs", () => {
+  const now = Date.parse("2026-12-10T22:00:00Z");
+  assert.equal(formatStillRunning([], now), "\n\nNo other job is running.");
+  assert.equal(formatStillRunning([{ name: "bench", startedAt: "2026-12-10T21:48:00Z" }, { name: "kernels/gate", startedAt: "2026-12-10T21:59:40Z" }], now), "\n\nStill running: bench (12 min), kernels/gate (0 min). Each one's end will wake you.");
 });

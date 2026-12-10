@@ -14,7 +14,7 @@ import { gate, traceEmit } from "../lib/shared.ts";
 import * as path from "node:path";
 import { withFeature } from "../lib/features.ts";
 import { PollWatch } from "../lib/polling.ts";
-import { JobCoalescer, type JobMessage } from "../lib/jobcoalesce.ts";
+import { JobCoalescer, formatStillRunning, type JobMessage } from "../lib/jobcoalesce.ts";
 import { FINISH_JOB } from "../lib/status.ts";
 import { inFlight } from "../lib/queue.ts";
 import { track as findTrack, tracks, workerJobs } from "../lib/tracks.ts";
@@ -34,6 +34,12 @@ export default function (piBase: ExtensionAPI) {
   let watch: PollWatch | undefined;
   let coalescer = new JobCoalescer(0);
   /** The worker's own jobs still running (not the harness's runners, supervisor jobs or autonomous release), its tracks' too. */
+  /**
+   * What else runs, on every job message: a woken agent asked job_status for it next (2,008 turns of only job_status,
+   * 2026-12-06..10).
+   */
+  const stillRunning = (): string =>
+    formatStillRunning([...workerJobs(store), ...tracks(cfg).flatMap((t) => workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs"))).map((j) => ({ ...j, name: `${t.name}/${j.name}` })))], Date.now());
   const workerJobsRunning = () => workerJobs(store).length + tracks(cfg).reduce((n, t) => n + workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs"))).length, 0);
   /** Where a job lives: the main's own store and workspace, or a track's (lib/tracks.ts). */
   const at = (name: string | undefined) => {
@@ -86,7 +92,7 @@ export default function (piBase: ExtensionAPI) {
       // One wake-up for clean CPU-job completions that land close together (jobs.coalesce); urgent ones go at once.
       for (const m of coalescer.step(Date.now(), finished, workerJobsRunning())) {
         if (m.name.includes(", ")) traceEmit("job_coalesced", { names: m.name });
-        pi.sendMessage({ customType: m.customType, content: m.content, display: true }, { deliverAs: "followUp", triggerTurn: true });
+        pi.sendMessage({ customType: m.customType, content: m.content + stillRunning(), display: true }, { deliverAs: "followUp", triggerTurn: true });
       }
     }, 5000);
     timer.unref();
@@ -211,6 +217,8 @@ export default function (piBase: ExtensionAPI) {
       const all = store.list();
       const { shown, omittedFinished } = selectJobsForStatus(all, 15);
       const lines = shown.map((j) => w.label + formatJob(j));
+      // A clean end the agent sees listed here needs no message of its own later (a failure still brings its log).
+      for (const j of shown) if (j.state === "done" && (j.exitCode ?? 0) === 0) store.markAnnounced(j.name);
       if (omittedFinished > 0) lines.push(`(${omittedFinished} older finished job${omittedFinished === 1 ? "" : "s"} omitted)`);
       if (!w.track) for (const t of tracks(cfg)) for (const j of workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs")))) lines.push(`[track ${t.name}] ${formatJob(j)}`);
       return text(lines.length ? lines.join("\n") : "no jobs");
@@ -230,6 +238,8 @@ export default function (piBase: ExtensionAPI) {
         return text(String((e as Error).message));
       }
       const stopped = await w.store.stop(p.name);
+      // The agent stopped it: no "Job finished" message (and wake-up) to tell it so.
+      w.store.markAnnounced(p.name);
       gate.open(`job:${p.name}`);
       return text(stopped ? `stopped ${p.name}` : `${p.name} is not running`);
     },

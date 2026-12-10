@@ -7,7 +7,11 @@
  *   - and whatever is held goes out at once with an urgent one, or as soon as no other worker job is running (nothing
  *     left to wait for).
  * Trial results, questions, approvals, stalls and champion-failed events never pass through here.
+ * An urgent one still waits BURST_MS for others ending with it (a box halt fails several jobs at once: 242 such pairs,
+ * 2026-12-06..10, each its own turn), unless nothing else is running.
  */
+
+const BURST_MS = 12_000;
 
 export interface JobMessage {
   name: string;
@@ -27,6 +31,7 @@ export function urgentJob(m: Pick<JobMessage, "state" | "exitCode" | "gpu" | "cm
 
 export class JobCoalescer {
   private held: Array<{ at: number; m: JobMessage }> = [];
+  private urgentAt: number | undefined;
   private readonly windowS: number;
   constructor(windowS: number) {
     this.windowS = windowS;
@@ -42,15 +47,17 @@ export class JobCoalescer {
    * message (one wake-up).
    */
   step(now: number, finished: JobMessage[], othersRunning: number): JobMessage[] {
-    let flush = false;
     for (const m of finished) {
       this.held.push({ at: now, m });
-      if (urgentJob(m)) flush = true;
+      if (urgentJob(m)) this.urgentAt ??= now;
     }
     if (!this.held.length) return [];
-    if (!flush && this.windowS > 0 && othersRunning > 0 && now - this.held[0].at < this.windowS * 1000) return [];
+    if (this.urgentAt !== undefined) {
+      if (othersRunning > 0 && now - this.urgentAt < BURST_MS) return [];
+    } else if (this.windowS > 0 && othersRunning > 0 && now - this.held[0].at < this.windowS * 1000) return [];
     const group = this.held.map((h) => h.m);
     this.held = [];
+    this.urgentAt = undefined;
     return [combine(group)];
   }
 }
@@ -64,4 +71,10 @@ export function combine(group: JobMessage[]): JobMessage {
     customType: "loom-job",
     content: `${group.length} jobs finished:\n\n${group.map((m) => m.content).join("\n\n---\n\n")}`,
   };
+}
+
+/** The footer of a job message: what else runs, so the woken agent need not ask job_status. */
+export function formatStillRunning(running: Array<{ name: string; startedAt: string }>, now: number): string {
+  if (!running.length) return "\n\nNo other job is running.";
+  return `\n\nStill running: ${running.map((j) => `${j.name} (${Math.round((now - Date.parse(j.startedAt)) / 60_000)} min)`).join(", ")}. Each one's end will wake you.`;
 }
