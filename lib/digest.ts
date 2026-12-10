@@ -98,3 +98,40 @@ export function formatDigest(ds: WorkspaceDigest[], memo: DigestMemo, changed: b
   if (changed) out.push(out.length ? `(${same} workspace${same === 1 ? "" : "s"} unchanged)` : `no changes in ${ds.length} workspace${ds.length === 1 ? "" : "s"}`);
   return { text: out.join("\n"), memo: next };
 }
+
+/**
+ * Block until a look finds something, or `maxMs` passes (a heartbeat), with no model involved: `loom-pi digest --wait`.
+ * An overseer runs it as a background command and is woken only when it ends. Its scheduled checks were still a model
+ * turn each at a 440-860k context, and 80% of them found nothing to do (2026-12-06..10: 699 checks).
+ * `look` returns undefined when nothing moved.
+ */
+export async function waitForChange(look: () => string | undefined, o: { everyMs: number; maxMs: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<{ text: string; changed: boolean }> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const t0 = now();
+  for (;;) {
+    const text = look();
+    if (text !== undefined) return { text, changed: true };
+    if (now() - t0 >= o.maxMs) return { text: `no changes in ${Math.round((now() - t0) / 60_000)} min (heartbeat)`, changed: false };
+    await sleep(Math.min(o.everyMs, Math.max(0, o.maxMs - (now() - t0))));
+  }
+}
+
+/** Posts (lib/mail.ts posts.jsonl) to `role` after line `from`: the new lines and the file's length. */
+export function newPosts(postsFile: string, role: string, from: number): { lines: string[]; index: number } {
+  let all: string[] = [];
+  try {
+    all = fs.readFileSync(postsFile, "utf-8").split("\n").filter(Boolean);
+  } catch {
+    return { lines: [], index: from };
+  }
+  const lines = all.slice(from).flatMap((l) => {
+    try {
+      const p = JSON.parse(l);
+      return p.to?.includes(role) ? [`post ${String(p.ts).slice(5, 16).replace("T", " ")} [${p.kind}] ${p.from}: ${String(p.text).split("\n")[0].slice(0, 300)}`] : [];
+    } catch {
+      return [];
+    }
+  });
+  return { lines, index: all.length };
+}

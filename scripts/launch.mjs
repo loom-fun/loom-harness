@@ -27,10 +27,13 @@ usage:
   loom-pi leads [add [--update] FILE | link LEAD-ID TRIAL... | reject LEAD-ID --reason TEXT | credits]
                               list leads and their status; add cards from a JSON array or JSONL file (prose
                               ideas with credits; code is refused); print CREDITS.md
-  loom-pi digest [--changed] [--memo FILE] [WORKSPACE...]
+  loom-pi digest [--changed | --wait MIN [--every S]] [--memo FILE] [WORKSPACE...]
                               one line per workspace (session, champion, item, trials, jobs, inbox) and the events
                               since the last --changed digest; --changed prints only what moved, else "no changes"
-                              (for an overseer's scheduled check: one call instead of reading panes)
+                              (for an overseer's scheduled check: one call instead of reading panes); --wait blocks,
+                              looking every S seconds (60), until something moved or a post to "overseer" arrived in
+                              the project's mail ($LOOM_MAIL_PROJECT), or MIN minutes passed: an overseer runs it in
+                              the background and wakes only when it ends
   loom-pi tell [--now | --next | --after | --wake | --rule] TEXT
                               message the running agent without touching its pane: with its next wake-up while it
                               waits on a trial or job, else when its run ends (default, --wake: waking an idle agent
@@ -757,16 +760,36 @@ export async function main(argv) {
   if (opts.cmd === "digest") {
     const { loadConfig } = await import("../lib/config.ts");
     const dg = await import("../lib/digest.ts");
-    const o = options(opts.rest, ["--memo"], ["--changed"]);
+    const o = options(opts.rest, ["--memo", "--wait", "--every"], ["--changed"]);
     const memoFile = o["--memo"]?.[0] ?? path.join(os.homedir(), ".cache", "loom-harness", "digest.json");
+    const look = (changed) => {
+      const memo = dg.readMemo(memoFile);
+      const ds = (o._.length ? o._ : [cwd]).map((d) => {
+        const c = loadConfig(findWorkspace(path.resolve(cwd, d)));
+        return dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex);
+      });
+      const r = dg.formatDigest(ds, memo, changed);
+      // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.
+      if (changed) dg.writeMemo(memoFile, r.memo);
+      return { text: r.text, moved: r.text.split("\n").length > 1 || !r.text.startsWith("no changes") };
+    };
+    if (!o["--wait"]) return void console.log(look(!!o["--changed"]).text);
+    const { mailRoot } = await import("../lib/mail.ts");
+    const postsFile = path.join(mailRoot(), "posts.jsonl");
     const memo = dg.readMemo(memoFile);
-    const ds = (o._.length ? o._ : [cwd]).map((d) => {
-      const c = loadConfig(findWorkspace(path.resolve(cwd, d)));
-      return dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex);
-    });
-    const r = dg.formatDigest(ds, memo, !!o["--changed"]);
-    // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.
-    if (o["--changed"]) dg.writeMemo(memoFile, r.memo);
+    let postIndex = memo[`posts:${postsFile}`]?.eventIndex ?? dg.newPosts(postsFile, "overseer", 0).index;
+    const r = await dg.waitForChange(
+      () => {
+        const p = dg.newPosts(postsFile, "overseer", postIndex);
+        const d = look(true);
+        if (p.index !== postIndex) {
+          postIndex = p.index;
+          dg.writeMemo(memoFile, { ...dg.readMemo(memoFile), [`posts:${postsFile}`]: { line: "", eventIndex: postIndex } });
+        }
+        return d.moved || p.lines.length ? [...(d.moved ? [d.text] : []), ...p.lines].join("\n") : undefined;
+      },
+      { everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, maxMs: Number(o["--wait"][0]) * 60_000 },
+    );
     return void console.log(r.text);
   }
   if (opts.cmd === "status") {
