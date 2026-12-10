@@ -314,7 +314,7 @@ export default function (piBase: ExtensionAPI) {
     }
     // "wake" messages ride on the agent's next wake-up while it waits on a trial or job (lib/inbox.ts wakeDue).
     const busy = ctxRef?.isIdle?.() === false || !!ctxRef?.hasPendingMessages?.();
-    const waiting = inFlight(cfg.stateDir).length > 0 || workerJobs(store).length > 0 || trackJobsRunning(cfg).length > 0;
+    const waiting = !!blocked || inFlight(cfg.stateDir).length > 0 || workerJobs(store).length > 0 || trackJobsRunning(cfg).length > 0;
     for (const m of take(cfg.stateDir, ["wake"], (x) => wakeDue(x, { idle: !busy, waiting, maxHoldMin: cfg.supervise.wakeMaxHoldMin }))) send("loom-inbox", formatMessage(m), "followUp");
     // An "after" message for an agent that is idle with no item in progress has nothing left to wait for.
     if (ctxRef?.isIdle?.() && !activeItem(items(cfg.stateDir))) for (const m of take(cfg.stateDir, ["after"])) send("loom-inbox", formatMessage(m), "followUp");

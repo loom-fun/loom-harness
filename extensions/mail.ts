@@ -1,9 +1,11 @@
 // Mail delivery for a pi session with a role (lib/mail.ts; messaging phase 1): with LOOM_MAIL_ROLE set, this session's
-// undelivered mail is injected as a message (urgent: steer, at the next turn boundary; else followUp, after the
-// current run), starting a turn when the session is idle. Non-urgent mail follows the inbox's "wake" rule
-// (lib/inbox.ts): while the agent is idle waiting on a job or trial it waits too (an idle wake-up re-sends the whole
-// context uncached), up to supervise.wakeMaxHoldMin. It never touches the editor, so a draft is never mixed or
-// erased. Without a role, or in a one-shot (print) session, it does nothing.
+// undelivered mail is injected, all of it as one message, and marked read. Urgent mail, and any mail while the agent
+// is running, is steered in at the next turn boundary (it rides on the current run instead of adding one). Idle, the
+// agent gets non-urgent mail once the oldest has waited COALESCE_MS, so a burst is one turn (each mail was its own
+// turn: 6,334 of them, 2026-12-06..10). While it is idle waiting on a job, a trial or a loom_block, non-urgent mail
+// waits too (lib/inbox.ts wakeDue), up to supervise.wakeMaxHoldMin, unless it comes from the lane it is blocked on.
+// It never touches the editor, so a draft is never mixed or erased. Without a role, or in a one-shot (print) session,
+// it does nothing.
 //
 // loom_post sends a short post to other roles (lanes, mains; lib/mail.ts post), logged in the mail root's posts.jsonl.
 // Mail is per project (lib/mail.ts mailRoot): a session started before loom-pi pane new set $LOOM_MAIL_PROJECT takes
@@ -14,16 +16,18 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
+import { readBlock, type Block } from "../lib/block.ts";
 import { loadConfig } from "../lib/config.ts";
 import { wakeDue } from "../lib/inbox.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { workspaceTag } from "../lib/lockroot.ts";
-import { POST_MAX_CHARS, formatMail, inbox, mailRoot, markDelivered, myRole, post, register } from "../lib/mail.ts";
+import { POST_MAX_CHARS, ack, formatMailBatch, inbox, mailRoot, markDelivered, myRole, post, register } from "../lib/mail.ts";
 import { herdrWorkspaceOf } from "../lib/mux.ts";
 import { inFlight } from "../lib/queue.ts";
 import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
 
 const PROJECT_WAIT_MS = 5 * 60_000;
+const COALESCE_MS = 60_000;
 
 export default function (pi: ExtensionAPI) {
   let role: string | undefined;
@@ -31,13 +35,14 @@ export default function (pi: ExtensionAPI) {
   let seeking: number | undefined;
   let timer: NodeJS.Timeout | undefined;
   let ctxRef: any;
-  /** The agent is idle, waiting on something whose end will wake it anyway. */
-  const idleWaiting = (): { idle: boolean; waiting: boolean; maxHoldMin: number } => {
+  /** The agent is idle, waiting on something whose end (or a loom_block's answer) will wake it anyway. */
+  const idleWaiting = (): { idle: boolean; waiting: boolean; maxHoldMin: number; block?: Block } => {
     const idle = ctxRef?.isIdle?.() !== false && !ctxRef?.hasPendingMessages?.();
     try {
       const cfg = loadConfig(ctxRef?.cwd ?? process.cwd());
-      const waiting = inFlight(cfg.stateDir).length > 0 || workerJobs(new JobStore(path.join(cfg.stateDir, "jobs"))).length > 0 || trackJobsRunning(cfg).length > 0;
-      return { idle, waiting, maxHoldMin: cfg.supervise.wakeMaxHoldMin };
+      const block = readBlock(cfg.stateDir);
+      const waiting = !!block || inFlight(cfg.stateDir).length > 0 || workerJobs(new JobStore(path.join(cfg.stateDir, "jobs"))).length > 0 || trackJobsRunning(cfg).length > 0;
+      return { idle, waiting, maxHoldMin: cfg.supervise.wakeMaxHoldMin, ...(block ? { block } : {}) };
     } catch {
       return { idle, waiting: false, maxHoldMin: 120 };
     }
@@ -57,10 +62,19 @@ export default function (pi: ExtensionAPI) {
     const pending = inbox(role, { undelivered: true }, mailRoot());
     if (!pending.length) return;
     const w = idleWaiting();
+    const now = Date.now();
+    const awaited = (m: { from: string }) => w.block?.on === "lane" && w.block.from === m.from;
+    const due = (m: (typeof pending)[number]) => {
+      if (m.urgent || !w.idle || awaited(m)) return true;
+      return w.waiting ? wakeDue({ ts: m.sentAt }, w, now) : now - Date.parse(m.sentAt) >= COALESCE_MS;
+    };
+    // Once something is due, everything pending goes with it: it costs nothing more in the same turn.
+    if (!pending.some(due)) return;
+    const steer = !w.idle || pending.some((m) => m.urgent);
+    pi.sendMessage({ customType: "loom-mail", content: formatMailBatch(pending), display: true }, { deliverAs: steer ? "steer" : "followUp", triggerTurn: true });
     for (const m of pending) {
-      if (!m.urgent && !wakeDue({ ts: m.sentAt }, w)) continue;
-      pi.sendMessage({ customType: "loom-mail", content: formatMail(m), display: true }, { deliverAs: m.urgent ? "steer" : "followUp", triggerTurn: true });
       markDelivered(role, m.id, mailRoot());
+      ack(role, m.id, mailRoot());
     }
   };
   pi.on("session_start", async (_e: unknown, ctx: any) => {

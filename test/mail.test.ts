@@ -62,10 +62,13 @@ test("the extension delivers a role's mail as a message (urgent: steer), once, n
     assert.equal(sent.length, 0, "a subagent of the role's session is not the role's session");
     delete process.env.PI_SUBAGENT_DEPTH;
     await fire("session_start", { mode: "tui" });
-    assert.deepEqual(sent.map((s) => [s.type, s.as]), [["loom-mail", "steer"], ["loom-mail", "followUp"]]);
-    assert.match(sent[0].content, /^Mail from harness \(urgent\) \[.*\]: dev release ready/);
+    assert.deepEqual(sent.map((s) => [s.type, s.as]), [["loom-mail", "steer"]], "both in one message: one turn, not two");
+    assert.match(sent[0].content, /^2 messages:\n\nMail from harness \(urgent\) \[.*\]: dev release ready/);
+    assert.match(sent[0].content, /: fyi\n/);
+    assert.doesNotMatch(sent[0].content, /acknowledge|mail ack/, "delivery marks it read; no ack turn");
+    assert.equal(inbox("devtest", { unread: true }, root).length, 0);
     await fire("turn_end");
-    assert.equal(sent.length, 2, "delivered once");
+    assert.equal(sent.length, 1, "delivered once");
     assert.deepEqual(editor, [], "never through the editor");
   } finally {
     await fire("session_shutdown");
@@ -131,10 +134,35 @@ test("non-urgent mail waits while the role's agent is idle waiting on a job; urg
     send({ from: "system", to: "kernels", text: "[fact] the R9700 link is Gen3 x4" }, root);
     send({ from: "system", to: "kernels", text: "stop the bench: HALT incoming", urgent: true }, root);
     for (const f of handlers.session_start ?? []) await f({}, ctx);
-    assert.deepEqual(sent.map((s) => s.as), ["steer"], "urgent at once; the fact waits for the job's end");
+    assert.deepEqual(sent.map((s) => s.as), ["steer"], "urgent at once, and the fact rides on its turn");
+    assert.match(sent[0].content, /Gen3 x4/);
+    // Idle waiting on a job: a fact waits; running: it is steered into the current run (no extra turn).
+    send({ from: "system", to: "kernels", text: "[fact] rig3 is free" }, root);
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.equal(sent.length, 1, "idle on a job: held");
     ctx.idle = false;
     for (const f of handlers.turn_end ?? []) await f({}, ctx);
-    assert.deepEqual(sent.map((s) => s.as), ["steer", "followUp"], "the agent is running: delivered");
+    assert.deepEqual(sent.map((s) => s.as), ["steer", "steer"], "the agent is running: steered into the run");
+    // Blocked on a lane (loom_block): other lanes' facts wait, the awaited lane's mail wakes it.
+    fs.rmSync(path.join(ws, ".loom-distro", "jobs", "bench.meta"));
+    fs.writeFileSync(path.join(ws, ".loom-distro", "blocked.json"), JSON.stringify({ on: "lane", from: "native", text: "needs native's gate", since: new Date().toISOString() }));
+    ctx.idle = true;
+    send({ from: "system", to: "kernels", text: "[fact] old news" }, root, new Date(Date.now() - 5 * 60_000));
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.equal(sent.length, 2, "blocked: a fact from another lane waits");
+    send({ from: "native", to: "kernels", text: "[result] gate passed" }, root);
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.deepEqual(sent.map((s) => s.as), ["steer", "steer", "followUp"], "the awaited lane wakes it");
+    assert.match(sent[2].content, /^2 messages:.*old news.*gate passed/s);
+    // Idle, waiting on nothing: a burst is held until the oldest is a minute old, then goes as one.
+    fs.rmSync(path.join(ws, ".loom-distro", "blocked.json"));
+    send({ from: "system", to: "kernels", text: "[fact] a" }, root);
+    send({ from: "native", to: "kernels", text: "[fact] b" }, root);
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.equal(sent.length, 3, "a fresh burst waits to coalesce");
+    send({ from: "system", to: "kernels", text: "[fact] c" }, root, new Date(Date.now() - 61_000));
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.match(sent[3].content, /^3 messages:/);
     (await import("../lib/mail.ts")).register("system", root);
     const r = await tools.loom_post.execute("1", { to: ["system"], kind: "request", text: "rebase on main@06eb69c before gate #64" }, undefined, undefined, ctx);
     assert.match(r.content[0].text, /posted to system/);

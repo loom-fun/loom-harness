@@ -127,8 +127,14 @@ export function status(id: string, root = mailRoot()): { to?: string; state: "un
   return { to, state: r.read ? "read" : r.delivered ? "delivered" : "posted" };
 }
 
-/** How a message reads in the recipient's session. */
-export const formatMail = (m: Mail) => `Mail from ${m.from}${m.urgent ? " (urgent)" : ""} [${m.id}]: ${m.text}${m.refs?.length ? `\nRefs: ${m.refs.join(", ")}` : ""}\n(Reply: loom-pi mail send ${m.from} "..."; acknowledge: loom-pi mail ack ${m.id})`;
+/**
+ * How a message reads in the recipient's session. Delivery marks it read: asking the agent to acknowledge each one
+ * cost a turn per mail (1,931 `loom-pi mail ack` calls, 2026-12-06..10; docs/cost-analysis-2026-12.md, round 2).
+ */
+export const formatMail = (m: Mail) => `Mail from ${m.from}${m.urgent ? " (urgent)" : ""} [${m.id}]: ${m.text}${m.refs?.length ? `\nRefs: ${m.refs.join(", ")}` : ""}\n(Reply: loom-pi mail send ${m.from} "...")`;
+
+/** Several messages as one injection (one turn, not one per mail). */
+export const formatMailBatch = (ms: Mail[]) => (ms.length === 1 ? formatMail(ms[0]) : `${ms.length} messages:\n\n${ms.map(formatMail).join("\n\n")}`);
 
 /* ------------------------------------------------------------------------------------------ */
 /* posts: short coordination messages between lanes and mains (loom_post)                      */
