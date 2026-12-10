@@ -79,9 +79,13 @@ async function herdrPane(target: string, socket: string): Promise<string> {
   return hit[0].pane_id;
 }
 
-/** The label of the herdr workspace holding the live agent named `name` (a project: qwen4, ds41dual), if any. */
-export async function herdrWorkspaceOf(name: string, socket = herdrSocket()): Promise<string | undefined> {
-  const a = ((await herdrCall("agent.list", {}, socket)).agents ?? []).find((x: any) => x.name === name);
+/**
+ * The label of the herdr workspace (a project: qwen4, ds41dual) holding the live agent named `name`, else the unnamed
+ * agent in `pane` (a relaunched agent loses its name until it is renamed; a pane id goes stale when the pane moves).
+ */
+export async function herdrWorkspaceOf(name: string, pane?: string, socket = herdrSocket()): Promise<string | undefined> {
+  const all = (await herdrCall("agent.list", {}, socket)).agents ?? [];
+  const a = all.find((x: any) => x.name === name) ?? all.find((x: any) => pane && x.pane_id === pane && !x.name);
   if (!a) return undefined;
   return ((await herdrCall("workspace.list", {}, socket)).workspaces ?? []).find((w: any) => w.workspace_id === a.workspace_id)?.label;
 }

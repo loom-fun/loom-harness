@@ -161,7 +161,7 @@ test("mail is per project: a post to all stays in the sender's project, another 
   assert.deepEqual(post({ from: "ds-perf", to: ["overseer"], kind: "blocker", text: "dualrig down" }, ds41).to, ["overseer"]);
 });
 
-test("a session from before LOOM_MAIL_PROJECT takes its herdr workspace as its project when it loads", async () => {
+test("a session from before LOOM_MAIL_PROJECT takes its herdr workspace as its project; a relaunched one waits until herdr sees it", async () => {
   const home = tmp("home-");
   const socket = path.join(tmp("herdr-"), "h.sock");
   const answers: Record<string, any> = {
@@ -180,15 +180,32 @@ test("a session from before LOOM_MAIL_PROJECT takes its herdr workspace as its p
   delete process.env.LOOM_MAIL_ROOT;
   delete process.env.LOOM_MAIL_PROJECT;
   const handlers: Record<string, Function[]> = {};
-  const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), sendMessage: () => {}, registerTool: () => {} };
+  const sent: Array<{ content: string }> = [];
+  const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), sendMessage: (m: any) => sent.push(m), registerTool: () => {} };
   (await import("../extensions/mail.ts")).default(pi);
+  const ctx = { mode: "tui", cwd: home, isIdle: () => false, hasPendingMessages: () => false };
   try {
-    for (const f of handlers.session_start ?? []) await f({}, { mode: "tui", cwd: home, isIdle: () => true, hasPendingMessages: () => false });
+    for (const f of handlers.session_start ?? []) await f({}, ctx);
     assert.equal(process.env.LOOM_MAIL_PROJECT, "ds41dual");
     assert.ok(fs.existsSync(path.join(home, ".cache", "loom-mail", "projects", "ds41dual", "ds-perf", "mail")), "registered in its project");
+    for (const f of handlers.session_shutdown ?? []) await f({}, {});
+    // Relaunched: herdr has not seen the agent yet, then sees it unnamed in its pane. Mail waits meanwhile, and the
+    // shared root (another project's posts) is never read.
+    delete process.env.LOOM_MAIL_PROJECT;
+    process.env.HERDR_PANE_ID = "w8:p8";
+    answers["agent.list"] = { agents: [] };
+    send({ from: "qwen4-pfx", to: "ds-perf", text: "[fact] win-rig-05 is free" }, path.join(home, ".cache", "loom-mail"));
+    send({ from: "ds-port", to: "ds-perf", text: "[result] gate passed" }, path.join(home, ".cache", "loom-mail", "projects", "ds41dual"));
+    for (const f of handlers.session_start ?? []) await f({}, ctx);
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.deepEqual(sent, [], "no project yet: nothing delivered");
+    answers["agent.list"] = { agents: [{ agent: "pi", pane_id: "w8:p8", workspace_id: "w8" }] };
+    for (const f of handlers.turn_end ?? []) await f({}, ctx);
+    assert.equal(process.env.LOOM_MAIL_PROJECT, "ds41dual");
+    assert.deepEqual(sent.map((m) => m.content.match(/\] (.*)/)?.[1].split("\n")[0]), ["gate passed"]);
   } finally {
     for (const f of handlers.session_shutdown ?? []) await f({}, {});
-    for (const k of ["HOME", "HERDR_ENV", "HERDR_SOCKET_PATH", "LOOM_MAIL_ROLE", "LOOM_MAIL_PROJECT"]) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    for (const k of ["HOME", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_PANE_ID", "LOOM_MAIL_ROLE", "LOOM_MAIL_PROJECT"]) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
     await new Promise((r) => server.close(r));
   }
 });
