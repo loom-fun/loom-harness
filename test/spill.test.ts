@@ -10,7 +10,7 @@ import spill from "../extensions/spill.ts";
 import { spillResult } from "../lib/spill.ts";
 import { tmp } from "./helpers.ts";
 
-const C = { enabled: true, maxChars: 16_000, headChars: 6000, tailChars: 6000, errorLines: 40 };
+const C = { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40 };
 const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join("\n");
 
 test("a large bash result keeps its head, the error lines from the middle and its tail; the full text is on disk", () => {
@@ -28,11 +28,11 @@ test("a large bash result keeps its head, the error lines from the middle and it
   assert.ok(!/step 5\d\d ok\nstep/.test(kept.split("[... end of error lines]")[0].slice(6000)), "the middle is not kept");
 });
 
-test("small results, reads and edits, non-text results and a disabled spill are left alone", () => {
+test("small results, mid-size reads, edits, non-text results and a disabled spill are left alone", () => {
   const dir = tmp("spill-");
   const big = "x".repeat(20_000);
   assert.equal(spillResult({ toolName: "bash", toolCallId: "a", content: [{ type: "text", text: "short" }] }, dir, C), undefined);
-  assert.equal(spillResult({ toolName: "read", toolCallId: "b", content: [{ type: "text", text: big }] }, dir, C), undefined);
+  assert.equal(spillResult({ toolName: "read", toolCallId: "b", input: { path: "gen.py" }, content: [{ type: "text", text: big }] }, dir, C), undefined, "source up to readMaxChars");
   assert.equal(spillResult({ toolName: "edit", toolCallId: "c", content: [{ type: "text", text: big }] }, dir, C), undefined);
   assert.equal(spillResult({ toolName: "bash", toolCallId: "d", content: [{ type: "text", text: big }, { type: "image" }] }, dir, C), undefined);
   assert.equal(spillResult({ toolName: "bash", toolCallId: "e", content: [{ type: "text", text: big }] }, dir, { ...C, enabled: false }), undefined);
@@ -48,4 +48,16 @@ test("the extension spills through pi's tool_result hook into the workspace stat
   const r = handlers.tool_result({ toolName: "web_extract", toolCallId: "w1", content: [{ type: "text", text: lines(300, (i) => `line ${i}`) }] }, { cwd: ws });
   assert.match(r.content[0].text, /^line 0\n[\s\S]*Full output: .*\.loom-distro\/spill\/.*web_extract-w1\.txt[\s\S]*line 299$/);
   assert.equal(handlers.tool_result({ toolName: "bash", toolCallId: "b1", content: [{ type: "text", text: "ok" }] }, { cwd: ws }), undefined);
+});
+
+test("a whole-file read over readMaxChars (logs and data over maxChars) keeps head and tail and names the file; a ranged read never", () => {
+  const dir = tmp("spill-");
+  const src = lines(3000, (i) => `def f${i}(): return ${i}`);
+  const out = spillResult({ toolName: "read", toolCallId: "r", input: { path: "kit/gen.py" }, content: [{ type: "text", text: src }] }, dir, C)!;
+  assert.ok(out[0].text.length < 16_000);
+  assert.match(out[0].text, /characters in all; for a function use loom_symbol, for an outline loom_map\. The file: kit\/gen\.py \(read it with offset\/limit/);
+  assert.equal(fs.existsSync(dir) && fs.readdirSync(dir).length, 0, "nothing copied: the file is on disk");
+  assert.equal(spillResult({ toolName: "read", toolCallId: "r", input: { path: "kit/gen.py", offset: 1, limit: 3000 }, content: [{ type: "text", text: src }] }, dir, C), undefined);
+  const log = "x".repeat(20_000);
+  assert.ok(spillResult({ toolName: "read", toolCallId: "l", input: { path: "run/bench.log" }, content: [{ type: "text", text: log }] }, dir, C));
 });

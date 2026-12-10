@@ -1064,7 +1064,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     },
     researchRounds: { enabled: false, everyH: 8, plateauTrials: 6, maxPerDay: 4, model: String(raw.piModel ?? ""), effort: "high", maxEntries: 3, knowledge: "KNOWLEDGE.md", autoGoalPct: 5, tell: true, feedback: true, timeoutS: 1800, ...(raw.researchRounds ?? {}), ...(sdEnabled ? { enabled: false } : {}) },
     keepWarm: { enabled: false, maxWaitMin: 3, maxWarms: 3, maxMissPct: 20, minWarms: 5, maxRunningWarms: 3, ...(raw.keepWarm ?? {}) },
-    spill: { enabled: true, maxChars: 16_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
+    spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
