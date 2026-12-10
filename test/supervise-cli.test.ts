@@ -28,14 +28,16 @@ function workspace(config: Record<string, unknown> = {}) {
   return { ws, cfg, cli };
 }
 
-test("tell: a message per moment, and a rule that is also steered in", () => {
+test("tell: a message per moment (by default with the next wake-up), and a rule that is also steered in", () => {
   const w = workspace();
-  assert.equal(w.cli("tell", "new", "weights", "are", "ready").out, "queued for when the current run ends");
+  assert.equal(w.cli("tell", "new", "weights", "are", "ready").out, "queued for the agent's next wake-up (at once if it is running or waiting on nothing)");
+  assert.equal(w.cli("tell", "--next", "rebase first").out, "queued for when the current run ends");
   assert.equal(w.cli("tell", "--now", "stop the bench").out, "queued for the next turn boundary");
   assert.equal(w.cli("tell", "--after", "commit first").out, "queued for when the current queue item is finished");
   w.cli("tell", "--rule", "perf sweeps at seeded T=1.0 only");
   assert.deepEqual(pending(w.cfg.stateDir).map((m) => [m.when, m.text]), [
-    ["next", "new weights are ready"],
+    ["wake", "new weights are ready"],
+    ["next", "rebase first"],
     ["now", "stop the bench"],
     ["after", "commit first"],
     ["now", "New standing rule (it stays in force, and is kept in every compaction summary): perf sweeps at seeded T=1.0 only"],

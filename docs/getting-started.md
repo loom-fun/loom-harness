@@ -93,9 +93,9 @@ python3 tools/cost-week.py --since 2026-12-06   # what it cost, and why
 From inside the agent's workspace directory:
 
 ```sh
-loom-pi tell "TEXT"         # delivered when its current run ends
-loom-pi tell --now "TEXT"   # at its next turn boundary
-loom-pi tell --wake "TEXT"  # with its next wake-up if it is idle waiting on a job (notes that can wait: cheaper)
+loom-pi tell "TEXT"         # with its next wake-up if it is idle waiting on a job, else when its run ends
+loom-pi tell --now "TEXT"   # at its next turn boundary (only when it changes what the agent is doing now)
+loom-pi tell --next "TEXT"  # when its current run ends, even if it is waiting on a job
 loom-pi tell --rule "TEXT"  # a standing rule it keeps for the rest of the run
 loom-pi queue add "TITLE" --detail "..."   # work items, done in order; loom-pi queue lists them
 ```
