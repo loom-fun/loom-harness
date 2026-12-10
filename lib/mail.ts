@@ -24,7 +24,17 @@ export interface Receipt {
   read?: string;
 }
 
-export const mailRoot = (): string => process.env.LOOM_MAIL_ROOT ?? path.join(os.homedir(), ".cache", "loom-mail");
+/**
+ * The mail root: $LOOM_MAIL_ROOT, else ~/.cache/loom-mail, one level down per project when $LOOM_MAIL_PROJECT is set
+ * (projects/<name>; loom-pi pane new sets it to the herdr workspace). A project's lanes only see each other: a post to
+ * "all" in qwen4 woke every ds41dual lane too (2026-12-10, ~1,400 deliveries in a day, each one a turn). Messages
+ * between projects go overseer to overseer.
+ */
+export function mailRoot(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.LOOM_MAIL_ROOT) return env.LOOM_MAIL_ROOT;
+  const base = path.join(os.homedir(), ".cache", "loom-mail");
+  return env.LOOM_MAIL_PROJECT ? path.join(base, "projects", env.LOOM_MAIL_PROJECT.replace(/[^\w.-]/g, "_")) : base;
+}
 const dirOf = (root: string, role: string, kind: "mail" | "receipts") => path.join(root, role.replace(/[^\w.-]/g, "_"), kind);
 const writeAtomic = (file: string, data: unknown) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -135,6 +145,9 @@ export interface Post {
   ids: string[];
 }
 
+/** Give a role its mailbox, so it is known (a post to it or to "all" reaches it) before anyone has written to it. */
+export const register = (role: string, root = mailRoot()) => fs.mkdirSync(dirOf(root, role, "mail"), { recursive: true });
+
 /** Every role with a mailbox or a workspace inbox under the root. */
 export function knownRoles(root = mailRoot()): string[] {
   let dirs: string[] = [];
@@ -157,8 +170,11 @@ export function post(p: { from: string; to: string[]; kind: PostKind; text: stri
   const text = p.text.trim();
   if (!text) throw new Error("empty post");
   if (text.length > POST_MAX_CHARS) throw new Error(`a post is at most ${POST_MAX_CHARS} characters (this one is ${text.length}): put the detail in a file and name it in the post`);
-  const to = p.to.includes("all") ? knownRoles(root).filter((r) => r !== p.from) : [...new Set(p.to)];
+  const known = knownRoles(root);
+  const to = p.to.includes("all") ? known.filter((r) => r !== p.from) : [...new Set(p.to)];
   if (!to.length) throw new Error("nobody to post to: name roles (e.g. kernels, system) or all");
+  const strangers = to.filter((r) => r !== "overseer" && !known.includes(r));
+  if (strangers.length) throw new Error(`no role ${strangers.join(", ")} here (roles: ${known.join(", ") || "none"}): a post reaches your own project only; messages to another project go through your overseer`);
   const ids = to.map((r) => send({ from: p.from, to: r, text: `[${p.kind}] ${text}`, urgent: p.urgent }, root, now).id);
   const entry: Post = { ts: now.toISOString(), from: p.from, to, kind: p.kind, text, ids };
   fs.mkdirSync(root, { recursive: true });

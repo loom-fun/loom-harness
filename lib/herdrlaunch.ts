@@ -2,8 +2,9 @@
  * Start a loom-pi agent in herdr, named (docs/terminal-mux.md, "Move agents into herdr"): `loom-pi pane new NAME DIR`.
  *
  * A tab named NAME in the herdr workspace LABEL (created when missing), started in DIR with LOOM_MAIL_ROLE=NAME (mail
- * finds the agent by name; herdr pane ids change when a pane moves), runs `loom-pi DIR`; once herdr detects the
- * agent in the pane it gets the name, so `loom-pi pane state|ping|wait NAME` and `herdr agent wait NAME` reach it.
+ * finds the agent by name; herdr pane ids change when a pane moves) and LOOM_MAIL_PROJECT=LABEL (its mail stays in
+ * the project), runs `loom-pi DIR`; once herdr detects the agent in the pane it gets the name, so
+ * `loom-pi pane state|ping|wait NAME` and `herdr agent wait NAME` reach it.
  * pi's project-trust prompt comes before pi loads extensions, where herdr reports the pane idle: the workspace is
  * trusted first, unless the user already decided for it or a folder above it.
  */
@@ -59,7 +60,7 @@ export function startInHerdr(o: { name: string; dir: string; label: string; loom
   // herdr's own rule for agent names (herdr --skill): lowercase, unique among live agents.
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(o.name)) throw new Error(`agent name must match [a-z][a-z0-9_-]{0,31} (herdr's rule): ${o.name}`);
   if ((herdr(["agent", "list"]).agents ?? []).some((a: any) => a.name === o.name)) throw new Error(`herdr already has an agent named ${o.name}`);
-  const env = ["--env", `LOOM_MAIL_ROLE=${o.name}`];
+  const env = ["--env", `LOOM_MAIL_ROLE=${o.name}`, "--env", `LOOM_MAIL_PROJECT=${o.label}`];
   const ws = (herdr(["workspace", "list"]).workspaces ?? []).find((w: any) => w.label === o.label);
   let pane: string;
   let workspace: string;

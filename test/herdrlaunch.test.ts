@@ -28,7 +28,7 @@ test("a new agent gets a tab in an existing herdr workspace, its mail role, and 
   const f = fakeHerdr({ workspaces: [{ label: "qwen38dual", workspace_id: "w1" }] });
   const r = startInHerdr({ name: "kernels", dir: "/w/q38/mains/kernels", label: "qwen38dual", loomPi: "/h/bin/loom-pi", piArgs: ["--model", "gw/neon"], herdr: f.herdr });
   assert.deepEqual(r, { pane: "w1:p7", workspace: "w1", created: false, named: false });
-  assert.deepEqual(f.calls[2], ["tab", "create", "--workspace", "w1", "--cwd", "/w/q38/mains/kernels", "--label", "kernels", "--env", "LOOM_MAIL_ROLE=kernels", "--no-focus"]);
+  assert.deepEqual(f.calls[2], ["tab", "create", "--workspace", "w1", "--cwd", "/w/q38/mains/kernels", "--label", "kernels", "--env", "LOOM_MAIL_ROLE=kernels", "--env", "LOOM_MAIL_PROJECT=qwen38dual", "--no-focus"]);
   assert.deepEqual(f.calls[3], ["pane", "run", "w1:p7", "'/h/bin/loom-pi' '/w/q38/mains/kernels' -- '--model' 'gw/neon'"]);
 });
 

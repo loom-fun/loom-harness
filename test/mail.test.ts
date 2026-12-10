@@ -6,6 +6,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { take } from "../lib/inbox.ts";
@@ -133,11 +135,60 @@ test("non-urgent mail waits while the role's agent is idle waiting on a job; urg
     ctx.idle = false;
     for (const f of handlers.turn_end ?? []) await f({}, ctx);
     assert.deepEqual(sent.map((s) => s.as), ["steer", "followUp"], "the agent is running: delivered");
+    (await import("../lib/mail.ts")).register("system", root);
     const r = await tools.loom_post.execute("1", { to: ["system"], kind: "request", text: "rebase on main@06eb69c before gate #64" }, undefined, undefined, ctx);
     assert.match(r.content[0].text, /posted to system/);
   } finally {
     for (const f of handlers.session_shutdown ?? []) await f({}, {});
     delete process.env.LOOM_MAIL_ROLE;
     delete process.env.LOOM_MAIL_ROOT;
+  }
+});
+
+test("mail is per project: a post to all stays in the sender's project, another project's role is refused, overseer is not", async () => {
+  const { mailRoot, post, register } = await import("../lib/mail.ts");
+  assert.equal(mailRoot({ HOME: "/h", LOOM_MAIL_PROJECT: "ds41dual" }), path.join(os.homedir(), ".cache", "loom-mail", "projects", "ds41dual"));
+  assert.equal(mailRoot({ LOOM_MAIL_ROOT: "/r", LOOM_MAIL_PROJECT: "ds41dual" }), "/r");
+  assert.equal(mailRoot({}), path.join(os.homedir(), ".cache", "loom-mail"));
+  const qwen4 = tmp("mail-");
+  const ds41 = tmp("mail-");
+  for (const r of ["qwen4", "qwen4-pfx"]) register(r, qwen4);
+  for (const r of ["ds-port", "ds-perf"]) register(r, ds41);
+  assert.deepEqual(post({ from: "qwen4-pfx", to: ["all"], kind: "fact", text: "RELEASING win-rig-03" }, qwen4).to, ["qwen4"]);
+  assert.deepEqual(inbox("ds-port", {}, ds41), []);
+  assert.throws(() => post({ from: "ds-perf", to: ["ds-port", "qwen4"], kind: "request", text: "x" }, ds41), /no role qwen4 here.*through your overseer/);
+  assert.equal(inbox("ds-port", {}, ds41).length, 0, "a refused post sends nothing");
+  assert.deepEqual(post({ from: "ds-perf", to: ["overseer"], kind: "blocker", text: "dualrig down" }, ds41).to, ["overseer"]);
+});
+
+test("a session from before LOOM_MAIL_PROJECT takes its herdr workspace as its project when it loads", async () => {
+  const home = tmp("home-");
+  const socket = path.join(tmp("herdr-"), "h.sock");
+  const answers: Record<string, any> = {
+    "agent.list": { agents: [{ name: "ds-perf", pane_id: "w8:p8", workspace_id: "w8" }] },
+    "workspace.list": { workspaces: [{ workspace_id: "w5", label: "qwen4" }, { workspace_id: "w8", label: "ds41dual" }] },
+  };
+  const server = net.createServer((c) =>
+    c.on("data", (d) => {
+      const req = JSON.parse(d.toString().split("\n")[0]);
+      c.write(`${JSON.stringify({ id: req.id, result: answers[req.method] })}\n`);
+    }),
+  );
+  await new Promise<void>((r) => server.listen(socket, r));
+  const saved = { ...process.env };
+  Object.assign(process.env, { HOME: home, HERDR_ENV: "1", HERDR_SOCKET_PATH: socket, LOOM_MAIL_ROLE: "ds-perf" });
+  delete process.env.LOOM_MAIL_ROOT;
+  delete process.env.LOOM_MAIL_PROJECT;
+  const handlers: Record<string, Function[]> = {};
+  const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), sendMessage: () => {}, registerTool: () => {} };
+  (await import("../extensions/mail.ts")).default(pi);
+  try {
+    for (const f of handlers.session_start ?? []) await f({}, { mode: "tui", cwd: home, isIdle: () => true, hasPendingMessages: () => false });
+    assert.equal(process.env.LOOM_MAIL_PROJECT, "ds41dual");
+    assert.ok(fs.existsSync(path.join(home, ".cache", "loom-mail", "projects", "ds41dual", "ds-perf", "mail")), "registered in its project");
+  } finally {
+    for (const f of handlers.session_shutdown ?? []) await f({}, {});
+    for (const k of ["HOME", "HERDR_ENV", "HERDR_SOCKET_PATH", "LOOM_MAIL_ROLE", "LOOM_MAIL_PROJECT"]) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    await new Promise((r) => server.close(r));
   }
 });

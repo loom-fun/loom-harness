@@ -6,6 +6,8 @@
 // erased. Without a role, or in a one-shot (print) session, it does nothing.
 //
 // loom_post sends a short post to other roles (lanes, mains; lib/mail.ts post), logged in the mail root's posts.jsonl.
+// Mail is per project (lib/mail.ts mailRoot): a session started before loom-pi pane new set $LOOM_MAIL_PROJECT takes
+// its herdr workspace as its project when it (re)loads, so a reload is enough to stop the cross-project traffic.
 import * as path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -14,7 +16,8 @@ import { loadConfig } from "../lib/config.ts";
 import { wakeDue } from "../lib/inbox.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { workspaceTag } from "../lib/lockroot.ts";
-import { POST_MAX_CHARS, formatMail, inbox, mailRoot, markDelivered, myRole, post } from "../lib/mail.ts";
+import { POST_MAX_CHARS, formatMail, inbox, mailRoot, markDelivered, myRole, post, register } from "../lib/mail.ts";
+import { herdrWorkspaceOf } from "../lib/mux.ts";
 import { inFlight } from "../lib/queue.ts";
 import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
 
@@ -44,11 +47,17 @@ export default function (pi: ExtensionAPI) {
       markDelivered(role, m.id, mailRoot());
     }
   };
-  pi.on("session_start", (_e: unknown, ctx: any) => {
+  pi.on("session_start", async (_e: unknown, ctx: any) => {
     ctxRef = ctx;
     // A helper (a subagent inherits its parent's tmux pane) or a one-shot session is never the role's session.
     role = ctx?.mode === "print" || process.env.PI_SUBAGENT_DEPTH || process.env.PI_SUBAGENT_NAME ? undefined : myRole();
     if (!role) return;
+    if (!process.env.LOOM_MAIL_PROJECT && !process.env.LOOM_MAIL_ROOT && process.env.HERDR_ENV === "1") {
+      // Set in this process, so loom-pi mail from the agent's shell uses the same project.
+      const project = await herdrWorkspaceOf(role).catch(() => undefined);
+      if (project) process.env.LOOM_MAIL_PROJECT = project;
+    }
+    register(role, mailRoot());
     clearInterval(timer);
     timer = setInterval(deliver, 10_000);
     timer.unref();
