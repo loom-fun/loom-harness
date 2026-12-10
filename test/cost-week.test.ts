@@ -41,16 +41,41 @@ test("cost-week reprices requests and says why input was uncached and what an id
     { at: 670, input: 106_000, cacheRead: 0, output: 1000 },
   ]);
   session(path.join(ws, ".loom-distro", "companion", "sessions", "abc", "impl.jsonl"), ws, [{ at: 700, input: 20_000, cacheRead: 0, output: 2000 }]);
-  const r = spawnSync("python3", ["-I", SCRIPT, "--since", "2026-12-02", "--until", "2026-12-04", "--root", root, "--models", models], { encoding: "utf-8" });
+  const r = spawnSync("python3", ["-I", SCRIPT, "--since", "2026-12-02", "--until", "2026-12-04", "--root", root, "--models", models, "--claude-root", path.join(root, "claude")], { encoding: "utf-8" });
   assert.equal(r.status, 0, r.stderr);
   const out = r.stdout;
   assert.match(out, /5 requests in 2 session files/);
   assert.match(out, /Re-sends after an idle gap[^\n]*\n +a blocking bash call +1 req/);
   assert.match(out, /Implementer \(loom_implement\) by workspace[^\n]*\n +\S*ws +main \$ +1 +implementer \$ +0 +calls +1 +kept 1/);
-  const j = JSON.parse(spawnSync("python3", ["-I", SCRIPT, "--since", "2026-12-02", "--until", "2026-12-04", "--root", root, "--models", models, "--json"], { encoding: "utf-8" }).stdout);
+  const j = JSON.parse(spawnSync("python3", ["-I", SCRIPT, "--since", "2026-12-02", "--until", "2026-12-04", "--root", root, "--models", models, "--claude-root", path.join(root, "claude"), "--json"], { encoding: "utf-8" }).stdout);
   assert.deepEqual(Object.fromEntries(Object.entries(j.cause).map(([k, v]: any) => [k, v.requests])), { "first request": 2, "new content": 1, "re-send after idle > 2 min": 1, "provider-side miss, hot cache": 1 });
   const main = (100_000 + 2000 + 104_000 + 106_000) * 3e-6 + 100_000 * 0.15e-6 + 4000 * 15e-6;
   assert.ok(Math.abs(j.population["plain pi"].c - main) < 1e-9, "repriced from models.json");
   assert.ok(Math.abs(j.population.implementer.c - (20_000 * 3e-6 + 2000 * 15e-6)) < 1e-9);
   assert.equal(j.implementer[Object.keys(j.implementer)[0]]["kept trials"], 1);
+});
+
+test("cost-week counts a track's implementer toward its main, and estimates Claude Code apart, once per message id", () => {
+  const root = tmp("cw-");
+  const main = path.join(root, "main");
+  const lane = path.join(root, "lanes", "kernels");
+  fs.mkdirSync(lane, { recursive: true });
+  fs.mkdirSync(main, { recursive: true });
+  fs.writeFileSync(path.join(main, "loom-distro.json"), JSON.stringify({ workspace: ".", tracks: { kernels: "../lanes/kernels" } }));
+  const models = path.join(root, "models.json");
+  fs.writeFileSync(models, JSON.stringify({ providers: { gw: { models: [{ id: "neon", cost: { input: 3, cacheRead: 0.15, cacheWrite: 0, output: 15 } }] } } }));
+  session(path.join(root, "sessions", "main.jsonl"), main, [{ at: 20, input: 1000, cacheRead: 0, output: 100, calls: ["loom_implement"] }]);
+  session(path.join(lane, ".loom-distro", "companion", "sessions", "abc", "impl.jsonl"), lane, [{ at: 700, input: 20_000, cacheRead: 0, output: 2000 }]);
+  const claude = path.join(root, "claude", "-proj");
+  fs.mkdirSync(claude, { recursive: true });
+  const msg = (output: number) => JSON.stringify({ type: "assistant", timestamp: "2026-12-03T01:00:00Z", cwd: "/w/ds41dual", message: { id: "msg_1", model: "claude-opus-5-5", usage: { input_tokens: 10, cache_read_input_tokens: 500_000, cache_creation_input_tokens: 1000, output_tokens: output } } });
+  fs.writeFileSync(path.join(claude, "s.jsonl"), [msg(5), msg(200)].join("\n") + "\n");
+  const j = JSON.parse(spawnSync("python3", ["-I", SCRIPT, "--since", "2026-12-02", "--until", "2026-12-04", "--root", path.join(root, "sessions"), "--root", lane, "--models", models, "--claude-root", path.join(root, "claude"), "--json"], { encoding: "utf-8" }).stdout);
+  const w = Object.keys(j.implementer);
+  assert.equal(w.length, 1, JSON.stringify(j.implementer));
+  assert.ok(w[0].endsWith("/main"));
+  assert.equal(j.implementer[w[0]]["loom_implement calls"], 1);
+  assert.ok(j.implementer[w[0]]["implementer $"] > 0);
+  assert.equal(j.claude["model claude-opus-5-5"].requests, 1, "streamed lines of one message are one request");
+  assert.ok(Math.abs(j.claude["dir /w/ds41dual"].c - (10 * 4 + 500_000 * 0.2 + 1000 * 5 + 200 * 20) / 1e6) < 1e-9);
 });

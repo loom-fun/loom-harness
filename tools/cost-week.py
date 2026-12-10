@@ -7,7 +7,8 @@ Every request is repriced from its token counts at ~/.pi/agent/models.json's pri
 good as those prices were at the time). Reports: cost by model and day; input, cached input and output; why input was
 uncached (new content, a re-send after an idle gap, a provider-side miss on a hot cache, a compaction); what preceded
 the idle gaps; the top workspaces, with or without the harness; and the implementer (loom_implement): its spend, the
-main agent's, and kept trials per workspace, for the A/B.
+main agent's, and kept trials per workspace, for the A/B (an implementer on a track counts toward its main); and Claude
+Code's spend (the overseers), estimated at list prices.
 
 Idle time is measured from the end of one response to the start of the next (pi records the end of a response and its
 duration). The gateway's implicit cache lives about 2 minutes, so an idle gap over IDLE_S re-sends the context.
@@ -24,6 +25,56 @@ IDLE_S = 120
 BIG_MISS = 30_000  # uncached input above this on a request that did hit the cache: a partial miss
 HOME = os.path.expanduser("~")
 DEFAULT_ROOTS = [os.path.join(HOME, ".pi", "agent", "sessions"), os.path.join(HOME, ".local", "share", "pi-subagent"), os.path.join(HOME, "Projects")]
+CLAUDE_ROOT = os.path.join(HOME, ".claude", "projects")
+# Claude Code is not in models.json: $/M uncached input, cache read, cache write, output. The gateway's rates are not
+# published; these are list prices, so the Claude table is an estimate (docs/cost-analysis-2026-12.md, round 2).
+CLAUDE_PRICES = {"opus": (4.0, 0.20, 5.0, 20.0), "sonnet": (3.0, 0.15, 3.75, 15.0), "haiku": (1.0, 0.05, 1.25, 5.0)}
+
+
+def claude_requests(root, since, until):
+    """Claude Code requests (overseers, supervisors): one per message id (streaming writes several lines per id)."""
+    by_id = {}
+    for d, dirs, files in os.walk(root):
+        for f in files:
+            p = os.path.join(d, f)
+            if not f.endswith(".jsonl") or os.path.getmtime(p) < since:
+                continue
+            for line in open(p, errors="replace"):
+                if '"assistant"' not in line or '"usage"' not in line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                m = r.get("message") or {}
+                u = m.get("usage") or {}
+                if r.get("type") != "assistant" or not u or not r.get("timestamp"):
+                    continue
+                t = ts(r["timestamp"])
+                if not (since <= t < until):
+                    continue
+                key = m.get("id") or (p, r["timestamp"])
+                q = dict(cwd=r.get("cwd"), model=m.get("model", "?"), input=u.get("input_tokens", 0), cacheRead=u.get("cache_read_input_tokens", 0),
+                         cacheWrite=u.get("cache_creation_input_tokens", 0), output=u.get("output_tokens", 0))
+                if key not in by_id or q["output"] > by_id[key]["output"]:
+                    by_id[key] = q
+    for q in by_id.values():
+        p = next((v for k, v in CLAUDE_PRICES.items() if k in q["model"]), None)
+        q["c"] = sum(n * x / 1e6 for n, x in zip((q["input"], q["cacheRead"], q["cacheWrite"], q["output"]), p)) if p else 0.0
+    return list(by_id.values())
+
+
+def track_mains(cwds):
+    """A main's tracks (loom-distro.json "tracks"): lane directory -> the main, where its implementer's spend belongs."""
+    out = {}
+    for cwd in cwds:
+        try:
+            tracks = json.load(open(os.path.join(cwd, "loom-distro.json"))).get("tracks") or {}
+        except (OSError, ValueError, TypeError):
+            continue
+        for lane in tracks.values():
+            out[os.path.realpath(os.path.join(cwd, lane))] = cwd
+    return out
 
 
 def ts(s):
@@ -164,6 +215,7 @@ def main():
     ap.add_argument("--until", default=str(today + dt.timedelta(days=1)), help="UTC date, exclusive (default: tomorrow)")
     ap.add_argument("--root", action="append", help="directories to search for pi session files (default: ~/.pi/agent/sessions, ~/.local/share/pi-subagent, ~/Projects)")
     ap.add_argument("--models", default=os.path.join(HOME, ".pi", "agent", "models.json"))
+    ap.add_argument("--claude-root", default=CLAUDE_ROOT, help="Claude Code session files (default: ~/.claude/projects); a separate, estimated table")
     ap.add_argument("--top", type=int, default=15)
     ap.add_argument("--json", action="store_true", help="print the tables as JSON")
     a = ap.parse_args()
@@ -220,9 +272,11 @@ def main():
         "workspace": table(lambda q: workspace_of(q["cwd"]) + (" [implementer]" if q["implementer"] else "")),
         "population": table(lambda q: "implementer" if q["implementer"] else "harness" if q["harness"] else "plain pi"),
     }
+    # An implementer on a track runs in the lane's clone; its spend and the A/B belong to the main that called it.
+    mains = track_mains({q["cwd"] for q in rows if q["cwd"] and not q["implementer"]})
     impl = collections.defaultdict(lambda: collections.Counter())
     for q in rows:
-        w = workspace_of(q["cwd"])
+        w = workspace_of(mains.get(os.path.realpath(q["cwd"]), q["cwd"]) if q["implementer"] and q["cwd"] else q["cwd"])
         impl[w]["implementer $" if q["implementer"] else "main $"] += q["c"]
         impl[w]["loom_implement calls"] += q["calls"].count("loom_implement")
     impl = {w: c for w, c in impl.items() if c["implementer $"] or c["loom_implement calls"]}
@@ -230,8 +284,15 @@ def main():
         k = kept_trials(w.replace("~", HOME, 1), since, until)
         c["kept trials"] = k if k is not None else -1
 
+    claude = collections.defaultdict(collections.Counter)
+    for q in claude_requests(a.claude_root, since, until) if os.path.isdir(a.claude_root) else []:
+        for k in (f"model {q['model']}", f"dir {workspace_of(q['cwd'])}"):
+            claude[k]["requests"] += 1
+            claude[k]["c"] += q["c"]
+            claude[k]["cacheRead"] += q["cacheRead"]
+
     if a.json:
-        print(json.dumps({"total": total, "unpriced": unpriced, **{k: {kk: dict(vv) for kk, vv in v.items()} for k, v in tables.items()}, "implementer": {w: dict(c) for w, c in impl.items()}}, indent=1, default=str))
+        print(json.dumps({"total": total, "unpriced": unpriced, **{k: {kk: dict(vv) for kk, vv in v.items()} for k, v in tables.items()}, "implementer": {w: dict(c) for w, c in impl.items()}, "claude": {k: dict(v) for k, v in claude.items()}}, indent=1, default=str))
         return
 
     M = lambda n: f"{n / 1e6:9.1f}M"
@@ -259,6 +320,10 @@ def main():
         for w, c in sorted(impl.items(), key=lambda kv: -kv[1]["main $"]):
             k = c["kept trials"]
             print(f"  {w[:60]:60s} main ${c['main $']:8,.0f}  implementer ${c['implementer $']:7,.0f}  calls {c['loom_implement calls']:4d}  kept {'?' if k < 0 else k}")
+    if claude:
+        print(f"\nClaude Code (overseers; not in the total above; estimated at list prices: {a.claude_root})")
+        for k, c in sorted(claude.items(), key=lambda kv: (not kv[0].startswith("model"), -kv[1]["c"]))[: 2 * a.top]:
+            print(f"  {k[:60]:60s} {c['requests']:7d} req {M(c['cacheRead'])} cached  ${c['c']:9,.0f}")
 
 
 if __name__ == "__main__":
