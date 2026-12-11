@@ -12,6 +12,7 @@ Usage:
                         [--temperature 1 --seed 42] [--check]
 """
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -102,7 +103,7 @@ def main() -> int:
     ap.add_argument("--part", choices=["decode", "prefill", "all"], default="decode")
     ap.add_argument("--depths", default="128k,512k", help="Comma-separated proxy depths (default: 128k,512k)")
     ap.add_argument("--workspace", default=None, help="Workspace directory containing prof/neon_longproxy/")
-    ap.add_argument("--cal", default=None, help="Path to calibrated e2e JSON (default: prof/neon_longproxy/data/rig3/linux_rig3_e2e_cal_128k.json)")
+    ap.add_argument("--cal", default=None, help="Path to calibrated e2e JSON (default: the one data/<box>/*_e2e_cal_128k.json under the long-proxy dir)")
     ap.add_argument("--with-e2e", default=None, help="Optional perf_decode.py --context list to merge (e.g. 32000,64000)")
     ap.add_argument("--with-incprefill", action="store_true", help="Also run perf_incprefill.py (S={32,128,1024} on cached 32k & 128k) and merge inc* metrics")
     ap.add_argument("--inc-depths", default="32k,128k", help="Depths for --with-incprefill (default: 32k,128k)")
@@ -117,7 +118,7 @@ def main() -> int:
     lp_dir = os.path.join(ws, "prof", "neon_longproxy")
     bench_py = os.path.join(lp_dir, "bench_longctx.py")
     model_py = os.path.join(lp_dir, "cost_model.py")
-    cal_path = args.cal or os.path.join(lp_dir, "data", "rig3", "linux_rig3_e2e_cal_128k.json")
+    cal_path = args.cal or next(iter(sorted(glob.glob(os.path.join(lp_dir, "data", "*", "*_e2e_cal_128k.json")))), os.path.join(lp_dir, "data", "<box>", "e2e_cal_128k.json"))
     llm_path = os.path.join(os.path.abspath(args.pkg), "program", "llm.loom")
     perf_decode_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf_decode.py")
 

@@ -46,12 +46,12 @@ const WAITS = new Set(["job_status", "loom_trial", "loom_block"]);
 const READS = new Set(["read", "ls", "grep", "find"]);
 
 /** One finished tool call as the detector sees it. */
-export function stuckCall(tool: string, args: unknown, o: { isError?: boolean; result?: any; progress: boolean; ts: number }): StuckCall {
+export function stuckCall(tool: string, args: unknown, o: { isError?: boolean; result?: any; progress: boolean; ts: number; wrappers?: string[] }): StuckCall {
   const a = (args ?? {}) as Record<string, unknown>;
   const key = JSON.stringify(Object.keys(a).sort().map((k) => [k, a[k]])).slice(0, 600);
   const arg = a.command ?? a.path ?? a.pattern ?? a.name ?? a.on ?? "";
   const what = `${tool}${arg ? ` ${String(arg).split("\n")[0].slice(0, 100)}` : ""}`;
-  return { tool, key, ...(o.isError ? { error: errorGist(o.result) } : {}), look: !WAITS.has(tool) && (READS.has(tool) || isPollingCall(tool, args)), progress: o.progress, ts: o.ts, what };
+  return { tool, key, ...(o.isError ? { error: errorGist(o.result) } : {}), look: !WAITS.has(tool) && (READS.has(tool) || isPollingCall(tool, args, o.wrappers)), progress: o.progress, ts: o.ts, what };
 }
 
 /** The error's last line with numbers masked (times, pids, line numbers differ from one try to the next). */

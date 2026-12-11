@@ -563,7 +563,7 @@ export default function (piBase: ExtensionAPI) {
     if (PROGRESS_TOOLS.has(e.toolName)) progress++;
     const args = callArgs.get(e.toolCallId);
     callArgs.delete(e.toolCallId);
-    if (cfg?.supervise.stuck.enabled) checkStuck(stuckCall(e.toolName, args, { isError: !!e.isError, result: e.result, progress: PROGRESS_TOOLS.has(e.toolName), ts: Date.now() }));
+    if (cfg?.supervise.stuck.enabled) checkStuck(stuckCall(e.toolName, args, { isError: !!e.isError, result: e.result, progress: PROGRESS_TOOLS.has(e.toolName), ts: Date.now(), wrappers: cfg.boxes.map((b) => b.name) }));
   });
 
   // A loop (lib/stuck.ts): one steer naming it; if it goes on after that, stalled (once). A call that breaks it resets.
