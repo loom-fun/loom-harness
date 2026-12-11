@@ -163,6 +163,16 @@ test("stage.sh ssh: a commit's pkg and scripts land in DEST with the weights lin
   assert.ok(fs.existsSync(path.join(dest, "pkg", "marker")), "a cached stage does not copy again");
 });
 
+test("stage.sh ssh: an empty --tokenizer (the recipe's '{tokenizer}' with the var empty) stages without a tokenizer link", () => {
+  const { repo, sha } = gitRepo();
+  const dest = path.join(tmp("q4box-"), "submit", sha);
+  const r = spawnSync("bash", [path.join(DIR, "stage.sh"), "ssh", "--ssh", "bash -c", "--repo", repo, "--commit", sha, "--dest", dest, "--param-src", tmp("q4w-"), "--tokenizer", ""], { encoding: "utf-8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(path.join(dest, "pkg", "tokenizer.json")));
+  const last = spawnSync("bash", [path.join(DIR, "stage.sh"), "ssh", "--ssh", "bash -c", "--repo", repo, "--commit", sha, "--dest", dest, "--param-src", tmp("q4w-"), "--tokenizer"], { encoding: "utf-8" });
+  assert.equal(last.status, 0, `a trailing --tokenizer with no value: ${last.stderr}`);
+});
+
 test("stage.sh cli: cached when the machine has the commit; otherwise ships it and sends one copy script with the adapters", () => {
   const { repo, sha } = gitRepo();
   const bin = tmp("q4bin-");

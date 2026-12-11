@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
     --commit) commit="$2"; shift 2 ;;
     --dest) dest="$2"; shift 2 ;;
     --param-src) param="$2"; shift 2 ;;
-    --tokenizer) tok="$2"; shift 2 ;;
+    --tokenizer) tok="${2-}"; shift; [ $# -gt 0 ] && shift ;;
     --ssh) sshcmd="$2"; shift 2 ;;
     --ship) ship="$2"; shift 2 ;;
     --exec) execcmd="$2"; shift 2 ;;

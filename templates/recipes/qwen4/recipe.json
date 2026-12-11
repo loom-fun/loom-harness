@@ -5,7 +5,7 @@
       "default": {
         "transport": "boxjob",
         "box": "box-a",
-        "stage": "bash submit/qwen4/stage.sh ssh --ssh '{stageSsh}' --commit {commit} --dest {candDir} --param-src {paramSrc} --tokenizer {tokenizer}",
+        "stage": "bash submit/qwen4/stage.sh ssh --ssh '{stageSsh}' --commit {commit} --dest '{candDir}' --param-src '{paramSrc}' --tokenizer '{tokenizer}'",
         "candDir": "{remoteRoot}/submit/{lane}/{commit}",
         "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",
         "bench": {
