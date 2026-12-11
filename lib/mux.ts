@@ -31,6 +31,9 @@ const DIALOG = /↑↓ navigate\s+enter select/;
 
 export const isTmuxTarget = (target: string): boolean => /^%\d+$/.test(target);
 
+/** A herdr pane id: `w1:p2`, and past nine `w5:pA` (herdr counts on in letters; seen live 2026-12-10). */
+export const isHerdrPaneId = (target: string): boolean => /^w[0-9A-Za-z]+:p[0-9A-Za-z]+$/.test(target);
+
 /** The herdr API socket, resolved as herdr does (src/config/io.rs config_dir, docs socket-api "Socket paths"). */
 export function herdrSocket(env: NodeJS.ProcessEnv = process.env): string {
   if (env.HERDR_SOCKET_PATH) return env.HERDR_SOCKET_PATH;
@@ -71,7 +74,7 @@ export function herdrCall(method: string, params: Record<string, unknown>, socke
  * else of the one agent of that kind (`agent`: "pi", "claude", or what a pane.report_agent said).
  */
 async function herdrPane(target: string, socket: string): Promise<string> {
-  if (/^w\d+:p\d+$/.test(target)) return target;
+  if (isHerdrPaneId(target)) return target;
   const all = (await herdrCall("agent.list", {}, socket)).agents ?? [];
   const named = all.filter((a: any) => a.name === target);
   const hit = named.length ? named : all.filter((a: any) => a.agent === target);

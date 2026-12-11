@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { test } from "node:test";
-import { herdrCall, herdrSocket, isTmuxTarget, paneStatus, ping, readPane } from "../lib/mux.ts";
+import { herdrCall, herdrSocket, isHerdrPaneId, isTmuxTarget, paneStatus, ping, readPane } from "../lib/mux.ts";
 import { tmp } from "./helpers.ts";
 
 const RULE = "─".repeat(20);
@@ -44,6 +44,19 @@ test("targets: %N is tmux, anything else herdr; the socket resolves as herdr doe
   assert.equal(herdrSocket({ HERDR_SESSION: "loom", HOME: "/h" }), "/h/.config/herdr/sessions/loom/herdr.sock");
   assert.equal(herdrSocket({ XDG_CONFIG_HOME: "/x", HOME: "/h" }), "/x/herdr/herdr.sock");
   assert.equal(herdrSocket({ HOME: "/h" }), "/h/.config/herdr/herdr.sock");
+});
+
+test("herdr pane ids count on past nine in letters (w5:pA): an id, never looked up as a name", async () => {
+  for (const id of ["w1:p2", "w5:pA", "w12:p1f", "wA:pB"]) assert.ok(isHerdrPaneId(id), id);
+  for (const t of ["%6", "w5", "kernels", "w5:tA", "w5:p", "w5:pA:x"]) assert.ok(!isHerdrPaneId(t), t);
+  const h = await fakeHerdr({ ...idle(), "agent.list": { type: "agent_list", agents: [] } });
+  try {
+    assert.equal(await ping("w5:pA", "hi", { socket: h.socket, enterDelayMs: 0 }), undefined);
+    assert.ok(!h.calls.some((c) => c.method === "agent.list"), "not resolved as a name");
+    assert.equal(h.calls.find((c) => c.method === "pane.send_text")!.params.pane_id, "w5:pA");
+  } finally {
+    await h.close();
+  }
 });
 
 test("herdr: an empty input box gets the text, then Enter", async () => {
