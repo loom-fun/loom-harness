@@ -37,7 +37,8 @@ export function isPollingCall(toolName: string, args: any, wrappers: string[] = 
 
 /** `ssh [options] HOST "a look"`: a look on another machine (1,333 such checks on boxes, 2026-12-06..10). */
 function remoteLook(part: string, wrappers: string[]): boolean {
-  const m = /^ssh\s+(?:-[a-zA-Z]\s+\S+\s+|-[a-zA-Z]+\s+)*\S+\s+(['"])(.*)\1$/s.exec(part);
+  // Trailing local `2>&1` / `|| true` only keep a failed connection quiet (the commonest form on 2026-12-11).
+  const m = /^ssh\s+(?:-[a-zA-Z]\s+\S+\s+|-[a-zA-Z]+\s+)*\S+\s+(['"])(.*)\1(?:\s*(?:2>&1|2>\s*\/dev\/null|>\s*\/dev\/null))*(?:\s*\|\|\s*true)?$/s.exec(part);
   return !!m && isPollingCall("bash", { command: m[2] }, wrappers);
 }
 

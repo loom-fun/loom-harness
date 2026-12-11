@@ -31,6 +31,7 @@ test("polling calls: status tools and look-only shell commands; anything that wr
     bash("loom-pi mail inbox && loom-pi gpu status dualrig"),
     bash(`ssh -o BatchMode=yes -o LogLevel=ERROR amd@dualrig "test -f /home/rig/locks/HALT && echo HALT || echo CLEAR"`),
     bash("ssh rig3 'tail -20 /tmp/run.log'"),
+    bash("ssh -o BatchMode=yes -o ConnectTimeout=5 amd@rig3 '   tail -n 4 ~/locks/safe-run.log ' 2>&1 || true"),
   ] as const) assert.equal(isPollingCall(name, args, ["rig2", "rig3"]), true, JSON.stringify(args));
   for (const [name, args] of [
     ["edit", { path: "kit/gen.py" }],
@@ -40,6 +41,8 @@ test("polling calls: status tools and look-only shell commands; anything that wr
     bash("echo $(cat x)"),
     bash("sleep 5; make -j"),
     bash("ssh rig3 'bash run_bench.sh'"),
+    bash("ssh rig3 'bash run_bench.sh' 2>&1 || true"),
+    bash("ssh rig3 'tail -5 run.log' || make"),
     bash("loom-pi mail send native 'gate passed'"),
     bash(""),
   ] as const) assert.equal(isPollingCall(name, args, ["rig2", "rig3"]), false, JSON.stringify(args));
