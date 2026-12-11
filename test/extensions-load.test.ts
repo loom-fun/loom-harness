@@ -5,6 +5,7 @@
 //   node --test test/extensions-load.test.ts
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -63,10 +64,12 @@ test("the public API seam imports and exposes what plugins rely on", async () =>
   }
 });
 
-test("nothing in the package refers to internal lab tooling", () => {
-  const files = [...fs.readdirSync(new URL("../lib/", import.meta.url)).map((f) => `../lib/${f}`), ...fs.readdirSync(dir).map((f) => `../extensions/${f}`), "../package.json"];
+test("nothing in the repo refers to internal lab tooling", () => {
+  // The repo is public: AMD's internal lab tool (its skill, labtool/labtool, hosts) stays out of code, docs and tests.
+  const root = new URL("../", import.meta.url);
+  const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf-8" }).split("\n").filter((f) => f && f !== "test/extensions-load.test.ts" && !f.endsWith(".png"));
   for (const f of files) {
-    const text = fs.readFileSync(new URL(f, import.meta.url), "utf-8");
+    const text = fs.readFileSync(new URL(f, root), "utf-8");
     assert.ok(!/lab-tool-x|lease-dashboard|jumphost/i.test(text), `${f} mentions internal lab tooling`);
   }
 });

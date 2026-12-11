@@ -6,14 +6,15 @@
  *     (lib/transport-saferun.ts; scripts/box-run.mjs is a thin wrapper of it);
  *   - "boxjob": a box without its own runner: box-job's hold of the box and box-exec over ssh
  *     (lib/transport-boxjob.ts; scripts/box-job.mjs wraps it);
- *   - "lab": a machine reached through a lab's own tooling, queued on a lock-only GPU lock (its own module).
+ *   - "cli": a machine driven by an external command-line tool (ship, job, wait, fetch from config), queued on a
+ *     lock-only GPU lock (its own module).
  * A transport never decides what a result means; lib/submitclass.ts classifies the StepResult.
  */
 
-export type TransportName = "local" | "safeRun" | "boxjob" | "lab";
+export type TransportName = "safeRun" | "boxjob" | "local" | "cli";
 
 export interface StepRequest {
-  /** The box (boxes[].name, a gpuLocks.lockOnly machine for "lab", or "local"). */
+  /** The box (boxes[].name, a gpuLocks.lockOnly machine for "cli", or "local"). */
   box: string;
   /** The device on the box (boxes[].devices), when the step uses one GPU of several. */
   device?: string;

@@ -68,7 +68,7 @@ The gateway's implicit cache lives 1.5-2 minutes (docs/efficiency.md). Hit rate 
 (This table counts every request after an idle gap over 2 minutes, partial hits included, so it sums a little higher.)
 
 - **Blocking bash is mostly sleeping.** Of 3,446 bash calls over 2 minutes, 1,351 are `sleep` or polling loops
-  (`sleep 300; check`, `for i in $(seq 1 36); do if [ -f ...`, `labtool wait`). That is 232 hours of blocked session
+  (`sleep 300; check`, `for i in $(seq 1 36); do if [ -f ...`, a lab tool's `wait`). That is 232 hours of blocked session
   time. The others are synchronous benchmarks (86 h), gates (50 h), builds, servers, profiling and ssh. Each wake-up
   re-sends a 300-400k context cold, about $1.
 - **Broadcasts wake every lane.** Messages such as "Dev push NN is LIVE", "CREDIT RULE", "FINISH RULE", "POLICY
