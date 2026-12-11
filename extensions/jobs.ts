@@ -132,6 +132,7 @@ export default function (piBase: ExtensionAPI) {
         return text(String((e as Error).message), { status: "refused" });
       }
       let cmd = p.cmd;
+      let next = "";
       if (p.box) {
         if (!cfg?.jobs.box) return text(`box jobs are off (jobs.box in loom-distro.json); nothing was started`, { status: "refused" });
         const box = cfg.boxes.find((b) => b.name === p.box && b.enabled);
@@ -145,6 +146,9 @@ export default function (piBase: ExtensionAPI) {
           const reqFile = path.join(dir, `${tag}.json`);
           fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, dryRun: !!p.dryRun, results: p.results, keys: p.keys, lever: p.lever, stage: p.stage, jobMeta: path.join(w.store.dir, `${p.name}.meta`), log: path.join(w.store.dir, `${p.name}.log`), who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
           cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-run.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(reqFile)}`;
+          // boxRun.lookAhead: the GPU is busy with this one; the agent's turnaround after it is what idles it next.
+          if (cfg.boxRun.lookAhead)
+            next = `\nLook ahead: while it runs, prepare your next candidate now (edit, build, package, dry run, on this machine: never build on ${p.box} while it measures) and queue it with job_start box: ${p.box} right away, so it starts when this one ends instead of after your next turn${cfg.boxRun.maxQueuedPerLane > 0 ? ` (at most ${cfg.boxRun.maxQueuedPerLane} queued per lane)` : ""}. If this run's result changes the plan, job_stop the queued one.`;
         } else cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-job.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(p.cmd)}`;
       }
       // Local disk-space guard: refuse to start local jobs when /tmp tmpfs has < minTmpFreeGiB free (default 8 GiB),
@@ -162,7 +166,7 @@ export default function (piBase: ExtensionAPI) {
       traceEmit("job_start", { name: p.name, cmd: p.cmd.slice(0, 300), pid: m.pid, gpu: !!p.gpu, box: p.box, ...(w.track ? { track: w.track } : {}) });
       // The local agent's requests are held for a GPU job on this machine only.
       if (p.gpu && !p.box) gate.close(`job:${p.name}`, `GPU job ${p.name} running`);
-      return text(`${w.label}started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}`);
+      return text(`${w.label}started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}${next}`);
     },
   });
 

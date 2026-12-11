@@ -744,9 +744,11 @@ export interface LoomConfig {
    * device, more are refused at once (exit 7) instead of flooding the queue. shortS (180): a run with timeoutS at or
    * under it goes ahead of longer ones of its priority until they age (gpuLocks.maxWaitMin). deepPreflight (on): before
    * queueing, also check cd targets, interpreters, sourced files, scripts a shell script names and a python script's
-   * arguments (lib/boxrun.ts deepPreflightScript); off: scripts exist and parse only.
+   * arguments (lib/boxrun.ts deepPreflightScript); off: scripts exist and parse only. lookAhead (on): job_start box tells
+   * the agent to prepare and queue its next candidate while this one runs, and box-run's CPU-loading checks (argument
+   * check, dry run) wait for the run's own turn while another timing run holds the box.
    */
-  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean };
+  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean; lookAhead: boolean };
   /**
    * Laptop <-> box traffic (home network data cap, user 2026-11-26; scripts/box-exec.mjs). delta: a new package or trial
    * tree is sent as an rsync delta against packages already on that box (and the last tree shipped there, kept as
@@ -1085,7 +1087,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
-    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, ...(raw.boxRun ?? {}) },
+    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}) },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },

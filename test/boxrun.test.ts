@@ -262,3 +262,39 @@ test("box usage: busy %, wait/hold and empty-queue minutes per box over a window
   assert.equal(u.find((x) => x.box === "rig3")!.busyPct, 100);
   assert.match(formatBoxUsage(u, 2).join("\n"), /dualrig: busy 41\.7%, 3 runs \(2 failed\), wait 0\.08 h \/ hold 1 h \(0\.1x\), empty queue 65 min, boot before ready 0\.08 h/);
 });
+
+test("look-ahead: while another timing run holds the box, the argument check and dry run wait for this run's turn; the job_start message says to prepare the next", async () => {
+  const { tryAcquire, release } = await import("../lib/gpulock.ts");
+  const { spawn } = await import("node:child_process");
+  const { ws, remote } = world();
+  const sd = path.join(ws, ".loom-distro");
+  const marker = path.join(remote, "checked");
+  // The argument check leaves a marker: it must not appear while the other run measures.
+  fs.writeFileSync(path.join(remote, "bench.py"), `import argparse, sys\nopen(${JSON.stringify(marker)}, "a").write("x")\np = argparse.ArgumentParser()\np.add_argument("mode", choices=["dec"])\np.parse_args()\n`);
+  const other = tryAcquire(sd, "dualrig", { who: "ds-perf", purpose: "abba", priority: "trial", timing: true });
+  assert.ok(other.ok);
+  const file = path.join(ws, "req.json");
+  fs.writeFileSync(file, JSON.stringify({ tag: "t1", priority: "quality", who: "kernels/bench", cmd: `cd ${remote} && python3 bench.py code` }));
+  const child = spawn("node", ["--disable-warning=ExperimentalWarning", `${ROOT}/scripts/box-run.mjs`, ws, "dualrig", file], { env: { ...process.env, LOOM_DISTRO_TEST: "1" } });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  const exited = new Promise<number>((res) => child.on("exit", (c) => res(c ?? -1)));
+  // Sync point: box-run says it is queued behind the other run.
+  for (let i = 0; i < 600 && !/queued for dualrig/.test(out); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.match(out, /dualrig is measuring: the argument check wait for this run's turn/);
+  assert.equal(fs.existsSync(marker), false, "nothing ran on the box's CPU beside the timing run");
+  release(sd, "dualrig", other.id);
+  assert.equal(await exited, 6, out);
+  assert.match(out, /invalid choice: 'code'[\s\S]*t1: refused by the preflight \(the script rejects its arguments/);
+  assert.ok(fs.existsSync(marker), "it ran in its own turn");
+
+  const tools: Record<string, any> = {};
+  const handlers: Record<string, Function[]> = {};
+  const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), registerTool: (t: any) => (tools[t.name] = t), registerCommand() {}, sendMessage() {}, events: { on() {}, emit() {} } };
+  (await import("../extensions/jobs.ts")).default(pi);
+  for (const f of handlers.session_start ?? []) await f({}, { cwd: ws });
+  fs.writeFileSync(path.join(remote, "ok.sh"), "true\n");
+  const r = await tools.job_start.execute("1", { name: "nxt", cmd: `bash ${remote}/ok.sh`, box: "dualrig" }, undefined, undefined, { cwd: ws });
+  assert.match(r.content[0].text, /Look ahead: while it runs, prepare your next candidate now .*never build on dualrig while it measures.*queue it with job_start box: dualrig right away.*at most 2 queued per lane/);
+  for (const f of handlers.session_shutdown ?? []) await f({}, {});
+});

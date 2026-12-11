@@ -339,6 +339,15 @@ per box: busy % (union of holds), runs and failures, wait and hold hours, empty-
 and hold spent before `server-ready`/`measure-start` (boot, load, warm-up) where marked. Why: since 11-30 no lane wrote
 a trial row, so stage, GPU time, lock wait and verdict were only in prose, and the boot share of a hold could not be
 measured (opus P9, P4 step 1).
+**Look-ahead** (`boxRun.lookAhead`, default on). The message job_start box returns tells the agent to prepare its
+next candidate while this run measures (edit, build, package, dry run, on the laptop, never on the box) and to queue
+it with job_start box at once, so it starts when this one ends rather than after the agent's next turn (and to
+job_stop it if the result changes the plan). Measurement isolation: box-run's checks that load the box's CPU (the
+argument check, which runs the script's imports, and the dry run) never run beside another holder's timing run: when
+one holds the box at preflight time they wait for this run's own turn (under its lock, before the start), and on a box
+with devices they are skipped if another device is still measuring then. The static checks (test, `bash -n`,
+py_compile) still run before the queue. Why: 149 lane-hours went to 2-30 min turnaround gaps, and a shared GPU box
+raises measurement variance even when it looks idle (opus §1.3, P4).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

@@ -15,7 +15,7 @@ if (!ws || !boxName || !reqFile) {
 }
 const { loadConfig, lockDevices } = await import("../lib/config.ts");
 const { findBox } = await import("../lib/box.ts");
-const { acquire, QueueFullError } = await import("../lib/gpulock.ts");
+const { acquire, gpuStatus, QueueFullError } = await import("../lib/gpulock.ts");
 const { emitEvent } = await import("../lib/events.ts");
 const br = await import("../lib/boxrun.ts");
 
@@ -100,13 +100,25 @@ const finish = (rc, extra = "") => {
 };
 
 // 1. Preflight: the box is not halted; the scripts, paths and interpreters exist, parse and take their arguments. No GPU, no lock.
-const pre = ssh(cfg.boxRun.deepPreflight ? br.deepPreflightScript(sr, req.cmd) : br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
+// boxRun.lookAhead: the parts that load the box's CPU (the argument check runs the script's imports, the dry run the
+// whole command) never run while another timing run holds the box; they wait for this run's own turn in the queue.
+const othersTiming = () => gpuStatus(cfg.stateDir, boxName).holders.some((h) => h.timing && h.id !== lock?.id);
+const defer = !!cfg.boxRun.lookAhead && othersTiming();
+if (req.dryRun && !sr.dryRunEnv) finish(2, `: box ${boxName} has no safeRun.dryRunEnv (its scripts' dry-run variable)`);
+const heavyChecks = (argCheck) => {
+  if (argCheck) {
+    const p = ssh(br.deepPreflightScript(sr, req.cmd), { tries: 5 });
+    if (p.code !== 0) finish(p.code === 255 ? 255 : p.code);
+  }
+  if (req.dryRun) {
+    const dry = ssh(br.dryRunScript(sr, req.cmd), { tries: 3 });
+    if (dry.code !== 0) finish(dry.code === 255 ? 255 : 5);
+  }
+};
+const pre = ssh(cfg.boxRun.deepPreflight ? br.deepPreflightScript(sr, req.cmd, { argCheck: !defer }) : br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
 if (pre.code !== 0) finish(pre.code === 255 ? 255 : pre.code);
-if (req.dryRun) {
-  if (!sr.dryRunEnv) finish(2, `: box ${boxName} has no safeRun.dryRunEnv (its scripts' dry-run variable)`);
-  const dry = ssh(br.dryRunScript(sr, req.cmd), { tries: 3 });
-  if (dry.code !== 0) finish(dry.code === 255 ? 255 : 5);
-}
+if (defer) say(`${boxName} is measuring: the argument check${req.dryRun ? " and the dry run" : ""} wait for this run's turn`);
+else heavyChecks(false);
 
 // 2. The box's queue: the harness GPU lock for this box (or its device), by priority (loom-pi gpu status BOX shows it).
 // A short run (boxRun.shortS) goes ahead of longer ones of its priority; a lane's queued runs are capped per device.
@@ -125,6 +137,11 @@ try {
   finish(7, "; queue it again when one of them has started");
 }
 stamp("acquired");
+if (defer) {
+  // Our turn; on a box with devices another device may still be measuring: then they are skipped, not run beside it.
+  if (othersTiming()) say(`skipped the deferred checks: a timing run holds another device of ${boxName}`);
+  else heavyChecks(!!cfg.boxRun.deepPreflight);
+}
 let rc = 1;
 try {
   // 3. A detached run, then wait for it; a dropped connection does not lose it.
