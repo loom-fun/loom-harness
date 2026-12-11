@@ -2,8 +2,8 @@
   "_doc": "What a qwen4 workspace's loom-distro.json adds next to recipe.json's \"recipes\" (README.md). Every value here is a placeholder: \"mylab\" stands for whatever CLI leases and drives your Windows machine (it must start a detached job reading its script on stdin, wait for it, fetch a file from the run, kill a job); the paths are yours.",
   "boxes": [
     {
-      "name": "linux-box",
-      "host": "user@linux-box.example",
+      "name": "box-a",
+      "host": "user@box-a.example",
       "vars": {
         "python": "/opt/loom/venv/bin/python3",
         "venv": "/opt/loom/venv",
@@ -12,16 +12,16 @@
         "paramSrc": "/opt/loom/weights/qwen4/parameter",
         "tokenizer": "/opt/loom/weights/qwen4/tokenizer.json",
         "probeScript": "/opt/loom/work/patch_logit_probe.py",
-        "stageSsh": "ssh -o BatchMode=yes user@linux-box.example"
+        "stageSsh": "ssh -o BatchMode=yes user@box-a.example"
       }
     }
   ],
-  "gpuLocks": { "lockOnly": ["windows-box"] },
+  "gpuLocks": { "lockOnly": ["win-1"] },
   "cli": {
     "waitChunkS": 600,
     "lockTimeoutMin": 240,
     "machines": {
-      "windows-box": {
+      "win-1": {
         "start": ["mylab", "job", "{run}", "{name}"],
         "wait": ["mylab", "wait", "{run}", "{name}", "--timeout", "{timeoutS}", "--tail", "200"],
         "exitPattern": "^job \\S+ exited (-?\\d+)$",

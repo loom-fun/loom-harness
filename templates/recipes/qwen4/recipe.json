@@ -3,7 +3,7 @@
   "recipes": {
     "default": {
       "transport": "boxjob",
-      "box": "linux-box",
+      "box": "box-a",
       "stage": "bash submit/qwen4/stage.sh ssh --ssh '{stageSsh}' --commit {commit} --dest {candDir} --param-src {paramSrc} --tokenizer {tokenizer}",
       "candDir": "{remoteRoot}/submit/{lane}/{commit}",
       "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",
@@ -31,7 +31,7 @@
     },
     "windows": {
       "transport": "cli",
-      "box": "windows-box",
+      "box": "win-1",
       "stage": "bash submit/qwen4/stage.sh cli --ship '{stageShip}' --exec '{stageExec}' --src '{remoteSrc}' --commit {commit} --dest '{candDir}' --param-src '{paramSrc}' --tokenizer '{tokenizer}'",
       "candDir": "{remoteRoot}\\submit\\{lane}\\{commit}",
       "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",

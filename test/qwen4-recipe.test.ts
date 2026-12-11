@@ -57,7 +57,7 @@ test("recipe.json: both recipes are complete, their metrics and gates agree, and
 
 test("the example cli machine resolves in config", () => {
   const cfg = resolveConfig(example, { cwd: tmp("q4cfg-") });
-  const m = cfg.cli.machines["windows-box"];
+  const m = cfg.cli.machines["win-1"];
   assert.deepEqual(m.start.slice(0, 2), ["mylab", "job"]);
   assert.ok(new RegExp(m.exitPattern!, "m").test("tail\njob t1-bench exited 0"));
   assert.equal(cfg.cli.waitChunkS, 600);
