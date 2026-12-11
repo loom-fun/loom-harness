@@ -208,6 +208,35 @@ the table (print those when the parser has to run where the traces are); without
 Raw outputs stay under `STATE/submit/profiles/`. A workspace with a local `commands.profile` keeps the local profile
 unless `recipe` or `commit` is given. The example is `templates/recipes/local-example/profile.sh` and `hotspots.sh`.
 
+## Release (lib/releaserecipe.ts, `loom_release`, `loom-pi submit release`)
+
+A recipe of kind `release` lists what makes a release of one commit (default: the champion), in order: verify the
+candidate, build the card and artifacts, the gates, and last the publish steps (a push to a public hub). The harness
+runs them through the recipe's transport (`where: "local"` runs a step on this machine); each must exit 0 and any
+`LOOM_GATE` line it prints must pass. A failing step stops the release (`release-failed` event); infra is retried.
+
+```jsonc
+"release": {
+  "kind": "release", "build": "make -C {candDir}",
+  "release": { "steps": [
+      { "name": "verify", "cmd": "bash {workspace}/release.sh verify {candDir} {commit}" },
+      { "name": "card",   "cmd": "bash {workspace}/release.sh card {candDir} {commit}", "where": "local" },
+      { "name": "gates",  "cmd": "bash {workspace}/gate.sh {candDir}" },
+      { "name": "publish", "cmd": "bash {workspace}/release.sh publish {candDir} {commit}", "publish": true } ],
+    "approve": [] }
+}
+```
+
+**Publishing is never automatic.** A publish step runs only when that exact commit is approved for that recipe: a commit
+(7 to 40 hex characters) a person wrote into `release.approve`, or a recorded decision `approve release RECIPE COMMIT`
+(`loom-pi submit approve-release RECIPE COMMIT [--by NAME]`, which the user or an overseer runs; it is a
+`loom-pi decide` decision). The lane's guard refuses both commands from a lane's shell or jobs, and loom-distro.json is a
+protected file. Without an approval the run stops before the first publish step, says "awaiting approval" with the
+command, and raises a `ready-for-release` event for the overseer. Each finished step is marked under
+`STATE/submit/releases/RECIPE/COMMIT/`, so running the release again after the approval runs only what is left, and a
+publish step that succeeded never runs again for that commit. Lanes start it with `loom_release {recipe?, commit?}` (a
+`loom-release-*` job whose end carries the outcome); overseers with `loom-pi submit release [RECIPE] [--commit C]`.
+
 ## Record (lib/conclude.ts)
 
 The same APIs loom_try uses: a variant row (stages, rounds, metrics, verdict, conditions: hash, box, device, recipe,

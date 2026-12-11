@@ -67,6 +67,33 @@
           "noiseFloorPct": 1,
           "maxRegressPct": 2
         }
+      },
+      "release": {
+        "kind": "release",
+        "build": "make -C {candDir}",
+        "release": {
+          "steps": [
+            {
+              "name": "verify",
+              "cmd": "bash {workspace}/release.sh verify {candDir} {commit}"
+            },
+            {
+              "name": "card",
+              "cmd": "bash {workspace}/release.sh card {candDir} {commit}"
+            },
+            {
+              "name": "gates",
+              "cmd": "bash {workspace}/gate.sh {candDir}",
+              "timeoutS": 1800
+            },
+            {
+              "name": "publish",
+              "cmd": "bash {workspace}/release.sh publish {candDir} {commit}",
+              "publish": true
+            }
+          ],
+          "approve": []
+        }
       }
     }
   }

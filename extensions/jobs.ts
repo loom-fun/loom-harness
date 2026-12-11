@@ -17,6 +17,7 @@ import { PollWatch } from "../lib/polling.ts";
 import { JobCoalescer, formatStillRunning, type JobMessage } from "../lib/jobcoalesce.ts";
 import { FINISH_JOB } from "../lib/status.ts";
 import { PROFILE_JOB_PREFIX } from "../lib/recipeprofile.ts";
+import { RELEASE_JOB_PREFIX } from "../lib/releaserecipe.ts";
 import { inFlight } from "../lib/queue.ts";
 import { track as findTrack, tracks, workerJobs } from "../lib/tracks.ts";
 import { runTag } from "../lib/boxrun.ts";
@@ -96,7 +97,7 @@ export default function (piBase: ExtensionAPI) {
         if (s.name.startsWith(FILL_PREFIX)) continue; // background fill: its row is in box-runs.jsonl, the worker is not woken
         // A companion's answer is the head of the log; a failure carries its error.
         // loom_finish's job ends with its whole summary (every stage, the first failure's detail): a longer tail.
-        const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name.startsWith(PROFILE_JOB_PREFIX) ? 4600 : s.name === FINISH_JOB || s.cmd.includes("box-run.mjs") ? 3000 : 800);
+        const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name.startsWith(PROFILE_JOB_PREFIX) || s.name.startsWith(RELEASE_JOB_PREFIX) ? 4600 : s.name === FINISH_JOB || s.cmd.includes("box-run.mjs") ? 3000 : 800);
         finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: label + (s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}`) });
       }
       // boxRun.fill: an idle box's queue gets the next fill item (lib/boxfill.ts), checked every 30 s.

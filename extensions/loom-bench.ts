@@ -26,6 +26,7 @@ import { liveInFlight, takeResults } from "../lib/queue.ts";
 import { startRunners, startSubmitRunner } from "../lib/pause.ts";
 import { hasRecipes, recipesOfKind } from "../lib/recipe.ts";
 import { profileRecipe, startProfileJob } from "../lib/recipeprofile.ts";
+import { startReleaseJob } from "../lib/releaserecipe.ts";
 import { stageLines } from "../lib/stages.ts";
 import { loomProfile } from "../lib/loomprofile.ts";
 import { championCheckDue } from "../lib/championcheck.ts";
@@ -66,7 +67,7 @@ export default function (piBase: ExtensionAPI) {
     applyVenvToProcess(cfg.venv);
     // Tools whose feature is off cost no context: the lead pool (leads.tool, retired by research rounds) and the
     // research question tool (researchRounds.enabled).
-    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(recipesOfKind(cfg, "bench").length ? [] : ["loom_submit"]), ...(recipesOfKind(cfg, "shootout").length ? [] : ["loom_shootout"])];
+    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(recipesOfKind(cfg, "bench").length ? [] : ["loom_submit"]), ...(recipesOfKind(cfg, "shootout").length ? [] : ["loom_shootout"]), ...(recipesOfKind(cfg, "release").length ? [] : ["loom_release"])];
     const active = (pi as any).getActiveTools?.() as string[] | undefined;
     if (active && hide.some((n) => active.includes(n))) (pi as any).setActiveTools(active.filter((n) => !hide.includes(n)));
     git = new Git(defaultRunner, cfg.workspace, cfg.source);
@@ -237,6 +238,23 @@ export default function (piBase: ExtensionAPI) {
       const sub = await submitShootout({ cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) }, { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe }, p.variants ?? []);
       getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe, shootout: (p.variants ?? []).length });
       return text(sub.text, { status: sub.kind, trial: sub.trial });
+    },
+  });
+
+  pi.registerTool({
+    name: "loom_release",
+    label: "Loom release",
+    description:
+      "Run the project's release recipe (submit.recipes, kind \"release\"; docs/submit.md \"Release\") for a commit (default: the champion): the harness runs its steps in order (verify the candidate, build the card and artifacts, gates) as a job; the outcome arrives when it ends. Publishing to a public hub never happens without a person's approval of that exact commit: without one it stops before publishing and tells the overseer. Use it instead of release scripts of your own; do not poll.",
+    parameters: Type.Object({
+      recipe: Type.Optional(Type.String({ description: "A release recipe of submit.recipes (default: the first one)" })),
+      commit: Type.Optional(Type.String({ description: "The commit to release (default: the champion)" })),
+    }),
+    async execute(_id, p: any) {
+      const names = recipesOfKind(cfg, "release");
+      if (!names.length) return text("loom_release needs a release recipe in loom-distro.json (submit.recipes, kind \"release\"). Nothing was started.", { status: "refused" });
+      const r = startReleaseJob(cfg, new JobStore(path.join(cfg.stateDir, "jobs")), { recipe: p.recipe ?? names[0], ...(p.commit ? { commit: p.commit } : {}) });
+      return text(r.text, { status: r.ok ? "started" : "refused", ...(r.job ? { job: r.job } : {}) });
     },
   });
 

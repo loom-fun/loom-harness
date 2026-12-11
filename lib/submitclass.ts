@@ -66,6 +66,8 @@ export function classify(f: StepFailure): Classified {
   const timedOut = f.rc === 124 || f.rc === 137;
   if (f.step === "stage" || f.step === "check" || f.step === "build") return { cls: "compile", why: `${what} ${timedOut ? "timed out" : `failed (exit ${f.rc})`}` };
   if (f.step === "profile") return { cls: "infra", why: `profile failed (exit ${f.rc}); it only informs` };
+  // A release step has no champion to compare with: its failure is the release's to fix.
+  if (f.step === "release") return { cls: "runtime", why: `release ${timedOut ? "timed out" : `failed (exit ${f.rc})`}` };
   // screen, bench, gate: the champion decides whose fault it is.
   if (f.controlOk === undefined) return { cls: "control", why: `${what} failed; checking the champion` };
   if (!f.controlOk) return { cls: "infra", why: `${what} fails on the champion too` };

@@ -445,6 +445,15 @@ tail). The profile of a keep uses the same table in its verdict. Why: lanes hand
 parsers (struct.unpack over ssh) per candidate, about 4% of lane spend; the reading still produces the next idea, so it
 stays with the agent.
 
+**Release recipe** (lib/releaserecipe.ts, docs/submit.md "Release"; `loom_release` shown only when a `kind: "release"`
+recipe exists; `loom-pi submit release|approve-release`). The steps of a release of one commit run in order through the
+recipe's transport (lib/recipesession.ts), each marked done per commit; publish steps (`publish: true`, last) run only
+with an approval of that exact commit: a person's `release.approve` entry in the protected config, or a recorded
+decision `approve release RECIPE COMMIT`. The lane's guard (lib/guard.ts approvesRelease) refuses recording one from a
+lane's bash or job_start. Without approval the run stops before publishing with a `ready-for-release` event; `released`
+and `release-failed` events report the rest. Why: release and RC work (card benches, HF dev pushes, smoke checks) was
+3% of jobs and 15% in one lane, scripted by hand each time, with pushes that need the user's OK.
+
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
 compaction). Over maxChars the agent gets the first headChars (6000), up to errorLines (40) error lines from the middle

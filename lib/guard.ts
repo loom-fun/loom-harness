@@ -154,7 +154,17 @@ export function sleepWait(command: string, maxS: number): number | undefined {
 
 const foreignList = (st: GuardState) => st.foreignGpu.map((p) => `${p.comm} (pid ${p.pid}, running ${Math.round(p.etimes / 60)} min)`).join(", ");
 
+/** A command that would record a release approval (lib/releaserecipe.ts): a person's decision, never an agent's. */
+export function approvesRelease(command: string): Denial | undefined {
+  if (/\bloom-pi\s+submit\s+approve-release\b|\bloom-pi\s+decide\b[^\n]*\bapprove\s+release\b|\bapproveRelease\s*\(/i.test(command)) {
+    return { reason: "Approving a release to publish is a person's decision (the user or the overseer), never this session's. Say the release is ready (it told the overseer already) and work on something else." };
+  }
+  return undefined;
+}
+
 export function checkCommand(command: string, st: GuardState, timeoutS?: number): Denial | undefined {
+  const approval = approvesRelease(command);
+  if (approval) return approval;
   // Killing GPU servers by name or by a process filter would also stop another run's server.
   if (killsServers(command) && st.foreignGpu.length) {
     return { reason: `This would stop servers by name, and ${foreignList(st)} is not yours: another run is using the GPU. Stop only what you started: job_stop for a job; loom_try cleans up its own servers.` };

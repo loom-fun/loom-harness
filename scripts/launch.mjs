@@ -129,10 +129,13 @@ usage:
                               gpuLocks.lockOnly: run it as a job, its end says you hold it); run holds it for CMD;
                               halt-clear: a box runner's HALT, after a health check (lib/boxrun.ts); usage: per box
                               from box-runs.jsonl, busy %, wait/hold hours, empty-queue minutes (lib/boxruns.ts)
-  loom-pi submit status | list | calibrate [RECIPE] [--pairs N]
+  loom-pi submit status | list | calibrate [RECIPE] [--pairs N] | release [RECIPE] [--commit C]
+              | approve-release RECIPE COMMIT [--by NAME]
                               loom_submit (docs/submit.md): candidates in flight and the latest verdicts; the recipes
                               and whether each can run; an A/A run of a recipe's bench (the champion on both arms)
-                              that sets the noise floors for its machine (box or box:device)
+                              that sets the noise floors for its machine (box or box:device); release: a release
+                              recipe's steps for a commit (default the champion), stopping before publish steps
+                              until approve-release records a person's approval for that exact commit
   loom-pi lint PKG [--vs PKG | --all]
                               the static lint of a built package (lib/lint.ts): concurrent write/read hazards and
                               approximate math; findings new vs --vs (default: the champion's package), or --all;
@@ -1299,7 +1302,7 @@ export async function main(argv) {
     // loom_submit's runner from the shell (docs/submit.md): the recipes, what is in flight, the A/A calibration.
     const { loadConfig } = await import("../lib/config.ts");
     const S = await import("../lib/submitrun.ts");
-    const o = options(opts.rest, ["--pairs"], []);
+    const o = options(opts.rest, ["--pairs", "--commit", "--by"], []);
     const [sub, recipe] = o._;
     const cfg = loadConfig(findWorkspace(cwd));
     if (sub === "list" || sub === "status" || !sub) return void console.log(await S.submitStatus(cfg, sub === "list" ? "list" : "status"));
@@ -1317,7 +1320,27 @@ export async function main(argv) {
       }
       return void console.log(r.text);
     }
-    throw new Error("usage: loom-pi submit status | list | calibrate [RECIPE] [--pairs N]");
+    if (sub === "release") {
+      // A release recipe for one commit, in the foreground (an overseer runs it as a job); publishing needs an approval.
+      const { defaultRunner } = await import("../lib/exec.ts");
+      const { Git } = await import("../lib/git.ts");
+      const { loadTransports } = await import("../lib/transport.ts");
+      const { runRelease } = await import("../lib/releaserecipe.ts");
+      await loadTransports();
+      const r = await runRelease({ cfg, git: new Git(defaultRunner, cfg.workspace, cfg.source), run: defaultRunner, log: (s) => process.stderr.write(s) }, { ...(recipe ? { recipe } : {}), ...(o["--commit"] ? { commit: o["--commit"][0] } : {}) });
+      console.log(r.text);
+      process.exitCode = r.status === "released" || r.status === "awaiting-approval" ? 0 : 1;
+      return;
+    }
+    if (sub === "approve-release") {
+      // The user's (or an overseer's) approval to publish one commit with one release recipe: a recorded decision.
+      const { approveRelease } = await import("../lib/releaserecipe.ts");
+      const commit = o._[2];
+      if (!recipe || !commit) throw new Error("usage: loom-pi submit approve-release RECIPE COMMIT [--by NAME]");
+      const id = approveRelease(cfg, recipe, commit, o["--by"] ? o["--by"][0] : "user");
+      return void console.log(`recorded ${id}: publishing ${commit} with recipe ${recipe} is approved; run the release again (loom-pi submit release ${recipe} --commit ${commit})`);
+    }
+    throw new Error("usage: loom-pi submit status | list | calibrate [RECIPE] [--pairs N] | release [RECIPE] [--commit C] | approve-release RECIPE COMMIT [--by NAME]");
   }
   if (opts.cmd === "lint") {
     const { loadConfig } = await import("../lib/config.ts");

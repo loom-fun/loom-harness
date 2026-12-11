@@ -16,9 +16,19 @@ export type StepName = "stage" | "check" | "build" | "screen" | "bench" | "gate"
 
 /**
  * What a recipe is for: "bench" (loom_submit: a candidate to a verdict), "shootout" (loom_shootout: several variants
- * against the champion in one locked microbench run, ranked; reject-only).
+ * against the champion in one locked microbench run, ranked; reject-only), "release" (lib/releaserecipe.ts: verify,
+ * build artifacts, gates, then publish steps that run only with an explicit approval).
  */
-export type RecipeKind = "bench" | "shootout";
+export type RecipeKind = "bench" | "shootout" | "release";
+
+/** One step of a release recipe: on the recipe's machine (default) or this one; a publish step needs an approval. */
+export interface ReleaseStep {
+  name: string;
+  cmd: string;
+  where: "box" | "local";
+  publish: boolean;
+  timeoutS?: number;
+}
 
 export interface Recipe {
   name: string;
@@ -52,6 +62,11 @@ export interface Recipe {
    * Its metrics, primary and lowerIsBetter are in `bench` (bench.cmd is the shootout's command, looks [pairs]).
    */
   shootout?: { cmd: string; pairs: number; maxVariants: number; then?: string };
+  /**
+   * kind "release": the steps in order (publish steps last); `approve` lists commits (7+ hex characters of each) whose
+   * publish steps may run without a recorded approval decision. Nothing publishes without one or the other.
+   */
+  release?: { steps: ReleaseStep[]; approve: string[] };
   /** Infra retries per submission (a failed step is run again), then "unmeasured". */
   retries: number;
   /** Seconds between infra retries (multiplied by the retry number). */
@@ -78,7 +93,7 @@ export function submitRecipes(cfg: Pick<LoomConfig, "submit">): Record<string, R
 export const hasRecipes = (cfg: Pick<LoomConfig, "submit">) => Object.keys(submitRecipes(cfg)).length > 0;
 
 /** A raw recipe's kind (default bench). */
-export const kindOf = (raw: Record<string, any> | undefined): RecipeKind => (raw?.kind === "shootout" ? "shootout" : "bench");
+export const kindOf = (raw: Record<string, any> | undefined): RecipeKind => (raw?.kind === "shootout" || raw?.kind === "release" ? raw.kind : "bench");
 
 /** The names of the recipes of one kind, in config order. */
 export const recipesOfKind = (cfg: Pick<LoomConfig, "submit">, kind: RecipeKind) => Object.entries(submitRecipes(cfg)).filter(([, v]) => kindOf(v) === kind).map(([k]) => k);
@@ -121,13 +136,23 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
   const device = raw.device ? String(raw.device) : undefined;
   if (device && boxCfg && boxCfg.devices?.length && !device.split(/[+,]/).every((d) => boxCfg.devices!.includes(d) || ["both", "all"].includes(d))) errors.push(`box ${box} has no device ${device} (its devices: ${boxCfg.devices.join(", ")})`);
   const rawKind = raw.kind === undefined ? "bench" : String(raw.kind);
-  if (!["bench", "shootout"].includes(rawKind)) errors.push(`kind ${rawKind} is not one of bench, shootout`);
+  if (!["bench", "shootout", "release"].includes(rawKind)) errors.push(`kind ${rawKind} is not one of bench, shootout, release`);
   const kind = kindOf(raw);
   const so = kind === "shootout" ? (raw.shootout ?? {}) : undefined;
   if (so && !so.cmd) errors.push("shootout.cmd is missing: the microbench prints one LOOM_PAIR line per pair and variant");
   // A shootout's bench is its microbench: one look of `pairs` pairs per variant.
   const b = so ? { cmd: so.cmd, looks: [Math.max(1, Math.floor(num(so.pairs, 3)))], metrics: so.metrics, primary: so.primary, lowerIsBetter: so.lowerIsBetter } : (raw.bench ?? {});
-  if (!so && !b.cmd) errors.push("bench.cmd is missing: the bench prints one LOOM_PAIR line per pair");
+  const rel = kind === "release" ? (raw.release ?? {}) : undefined;
+  if (!so && !rel && !b.cmd) errors.push("bench.cmd is missing: the bench prints one LOOM_PAIR line per pair");
+  const relSteps: ReleaseStep[] = (Array.isArray(rel?.steps) ? rel.steps : []).map((x: any, i: number) => ({ name: String(x?.name ?? `step${i + 1}`), cmd: String(x?.cmd ?? ""), where: x?.where === "local" ? ("local" as const) : ("box" as const), publish: x?.publish === true, ...(x?.timeoutS ? { timeoutS: Number(x.timeoutS) } : {}) }));
+  if (rel) {
+    if (!relSteps.length) errors.push("release.steps is empty: name the verify, artifact, gate and publish steps");
+    for (const x of relSteps) if (!x.cmd) errors.push(`release step ${x.name} has no cmd`);
+    if (new Set(relSteps.map((x) => x.name)).size !== relSteps.length) errors.push("release step names must differ");
+    const firstPublish = relSteps.findIndex((x) => x.publish);
+    if (firstPublish >= 0 && relSteps.slice(firstPublish).some((x) => !x.publish)) errors.push("release publish steps must come after every other step");
+    for (const a of strings(rel.approve)) if (!/^[0-9a-f]{7,40}$/.test(a)) errors.push(`release.approve ${a} is not a commit (7 to 40 hex characters)`);
+  }
   const looks = Array.isArray(b.looks) && b.looks.length ? b.looks.map(Number) : [3, 6, 10];
   if (!looks.every((n: number, i: number) => Number.isInteger(n) && n > 0 && (i === 0 || n > looks[i - 1]))) errors.push(`bench.looks must be increasing whole numbers of pairs (got ${JSON.stringify(b.looks)})`);
   const gates = (Array.isArray(raw.gates) ? raw.gates : []).map((g: any, i: number) => ({ name: String(g?.name ?? `gate${i + 1}`), cmd: String(g?.cmd ?? ""), ...(g?.timeoutS ? { timeoutS: Number(g.timeoutS) } : {}) }));
@@ -164,6 +189,7 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
         }
       : {}),
     keep: { noiseFloorPct: num(keepRaw.noiseFloorPct, 1), maxRegressPct: num(keepRaw.maxRegressPct, 2), requireGates },
+    ...(rel ? { release: { steps: relSteps, approve: strings(rel.approve) } } : {}),
     ...(so ? { shootout: { cmd: String(so.cmd ?? ""), pairs: looks[0], maxVariants: Math.max(1, Math.floor(num(so.maxVariants, 6))), ...(so.then ? { then: String(so.then) } : {}) } } : {}),
     retries: Math.max(0, Math.floor(num(raw.retries, 2))),
     retryWaitS: Math.max(0, num(raw.retryWaitS, 60)),
@@ -174,7 +200,7 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
   for (const m of recipe.bench.primary) if (recipe.bench.metrics.length && !recipe.bench.metrics.includes(m)) errors.push(`bench.primary ${m} is not in bench.metrics`);
   // Every template with dummy values: an unknown placeholder is a config error now, not a failed step later.
   const dummy = Object.fromEntries(PLACEHOLDERS.map((p) => [p, "x"])) as Record<string, string>;
-  const templates: Array<[string, string | undefined]> = [["stage", recipe.stage], ["candDir", recipe.candDir], ["check", recipe.check], ["build", recipe.build], ["screen", recipe.screen?.cmd], ["bench", recipe.bench.cmd], ["profile", recipe.profile?.cmd], ["profile.parse", recipe.profile?.parse], ...(recipe.profile?.results ?? []).map((f): [string, string] => ["profile.results", f]), ["outDir", recipe.outDir], ...gates.map((g: { name: string; cmd: string }): [string, string] => [`gate ${g.name}`, g.cmd])];
+  const templates: Array<[string, string | undefined]> = [["stage", recipe.stage], ["candDir", recipe.candDir], ["check", recipe.check], ["build", recipe.build], ["screen", recipe.screen?.cmd], ["bench", recipe.bench.cmd], ["profile", recipe.profile?.cmd], ["profile.parse", recipe.profile?.parse], ...(recipe.profile?.results ?? []).map((f): [string, string] => ["profile.results", f]), ["outDir", recipe.outDir], ...gates.map((g: { name: string; cmd: string }): [string, string] => [`gate ${g.name}`, g.cmd]), ...relSteps.map((x): [string, string] => [`release step ${x.name}`, x.cmd])];
   for (const [what, tpl] of templates) {
     if (!tpl) continue;
     try {

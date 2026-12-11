@@ -10,7 +10,7 @@ import { type Proc, carriesAnyMarker, gpuProcs, listProcs, newGpuProcs } from ".
 import { markerOwner, othersMeasuring, workspaceTag } from "../lib/lockroot.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { addOwned, foreignGpu, pruneOwned, readOwned } from "../lib/owned.ts";
-import { LoopBreaker, checkCommand, checkQuiet, needsGpuCheck, skillDirPrelude } from "../lib/guard.ts";
+import { LoopBreaker, approvesRelease, checkCommand, checkQuiet, needsGpuCheck, skillDirPrelude } from "../lib/guard.ts";
 import { readState } from "../lib/state.ts";
 import { bless, hiddenHit, isProtected, relToWorkspace, verifyProtected } from "../lib/protect.ts";
 import { traceEmit } from "../lib/shared.ts";
@@ -56,6 +56,8 @@ export default function (piBase: ExtensionAPI) {
       }
     }
     if (event.toolName === "job_start") {
+      const approval = approvesRelease(String(event.input?.cmd ?? ""));
+      if (approval) return deny(approval.reason, "bash");
       if (event.input?.box) return undefined; // runs on another machine: no load here
       const q = checkQuiet(String(event.input?.cmd ?? ""), measuringHere(), Date.now(), cfg.rules.remoteCommands);
       return q ? deny(q.reason, "quiet") : undefined;
