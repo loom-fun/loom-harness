@@ -1,0 +1,8 @@
+{"kind": "note", "text": "not a lever"}
+{"kind": "lever", "lever": "win", "outcome": "kept", "reason": "all rows up 3/3", "evidence": ".loom-distro/results/win_ab3.json", "ts": "2026-12-09T00:00:00Z"}
+{"kind": "lever", "lever": "abba2", "outcome": "kept", "reason": "both pairs positive", "evidence": "remote:/data/x/summary.json and .loom-distro/results/abba_summary.json"}
+{"kind": "lever", "lever": "pcts", "outcome": "kept", "reason": "short +1.6%", "artifact": {"path": "RESULTS/pcts_ab3.json"}}
+{"kind": "lever", "lever": "legs", "outcome": "rejected", "reason": "gate failed", "evidence": ".loom-distro/results/legs_ab3.json"}
+{"kind": "lever", "lever": "vision", "outcome": "rejected", "reason": "slower", "evidence": ".loom-distro/results/vision_ab3.json"}
+{"kind": "lever", "lever": "micro", "outcome": "rejected", "reason": "microbench", "evidence": ".loom-distro/results/microbench.json"}
+{"kind": "lever", "lever": "open", "outcome": "open", "reason": "in progress"}
