@@ -1,0 +1,15 @@
+# herdr's server in its own systemd --user unit instead of the terminal's scope: on 2026-12-08 systemd-oomd killed the
+# terminal scope, and herdr's server (and every agent in it) went with it. Clients (`herdr`) attach to it as before.
+[Unit]
+Description=herdr server (terminal workspaces of the agents)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/herdr server
+Restart=on-failure
+RestartSec=5
+# Stopping the unit stops the server only; its panes' processes end with it as they do today.
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

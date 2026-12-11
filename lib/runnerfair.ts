@@ -4,7 +4,7 @@
 // preflight (rig3, ~40 s) always found the queue empty and exited: rig3 ran no trial for 6 h (2026-11-25).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { LoomConfig } from "./config.ts";
+import { type LoomConfig, readConfigRaw } from "./config.ts";
 
 /** A runner's marker: idle since `idleSince`, refreshed at every poll (`seen`). */
 export interface IdleMark {
@@ -73,7 +73,7 @@ export function freshBoxStates(cfg: LoomConfig): { enabled: string[]; disabled: 
   const file = path.join(cfg.workspace, "loom-distro.json");
   if (fs.existsSync(file)) {
     try {
-      const raw = JSON.parse(fs.readFileSync(file, "utf-8"));
+      const raw = readConfigRaw(file); // with its extends chain
       const targetPlatform: string | undefined =
         typeof raw?.trial?.targetPlatform === "string" ? raw.trial.targetPlatform : cfg.trial.targetPlatform;
       if (Array.isArray(raw?.boxes)) {
@@ -117,7 +117,7 @@ export function localTimedAllowed(cfg: LoomConfig): boolean {
   const file = path.join(cfg.workspace, "loom-distro.json");
   if (fs.existsSync(file)) {
     try {
-      const raw = JSON.parse(fs.readFileSync(file, "utf-8"));
+      const raw = readConfigRaw(file); // with its extends chain
       if (raw?.trial?.localTimed === false) return false;
       if (raw?.trial?.localTimed === true) return true;
     } catch {

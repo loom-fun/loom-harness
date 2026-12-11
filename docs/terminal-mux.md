@@ -31,6 +31,16 @@ Two caveats: tmux inside a herdr pane hides the agent from herdr, but herdr insi
 move one at a time. And messaging stays keystrokes in both: real delivery to pi agents is the harness inbox
 (`loom-pi tell`, `lib/mail.ts`), which neither multiplexer replaces.
 
+## When herdr itself dies
+
+`herdr server` ran inside the GNOME Terminal scope, so on 2026-12-08 systemd-oomd's kill of that scope took the server
+and every agent with it. `templates/systemd/` has a `herdr-server.service` (its own cgroup) with an
+`OOMScoreAdjust=-500` drop-in (an unprivileged user manager ignores values under its own 100; the unit still starts)
+and `loom-watchdog.service` + `.timer` (every 2 min; scripts/watchdog.mjs, lib/watchdog.ts): herdr's server not
+answering on its socket, registered agents missing from `agent.list`, a lane whose pi exited and left its pane at a
+shell (a pane in the agent's directory with no agent). `loom-pi watchdog install` prints the commands; nothing is
+installed by the harness.
+
 ## Agent state
 
 pi 1.5 reports its own state (idle, working, done, blocked, error) to the terminal over OSC 7501. herdr's main branch

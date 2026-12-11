@@ -62,6 +62,9 @@ The current fleet (2026-12-06), for example:
 | `qwen38dual` | `qwen38dual-overseer` | `~/Projects/loom` (Claude Code) | oversees kernels and system; brief `qwen38dual/OVERSEER.md` |
 | `qwen4` | `qwen4-overseer` | `~/Projects/loom` (Claude Code) | oversees qwen4; brief `qwen4-35b/OVERSEER.md` |
 
+A lane's loom-distro.json can start with `"extends": "../loom-distro.json"` to take the project's settings (piModel,
+compaction, locks, boxes, ...) and override only what differs; the nearer file wins key by key.
+
 ## 3. Open your agents
 
 ```sh
@@ -167,3 +170,9 @@ model, name and mail role, its last session), or plain `loom-pi DIR -- --continu
 herdr restart, `loom-pi pane restore` brings back every recorded agent of the project you are in (`--all`: every
 project), resumed; an agent that is still live is left alone, and one herdr brought back unnamed is named again. `loom-pi reload` loads new harness code into
 running agents at a safe moment.
+
+A watchdog from outside herdr notices when herdr's server dies or an agent is gone (2026-12-08: an OOM kill took herdr
+and three projects down unnoticed). `loom-pi watchdog --once` looks now; `loom-pi watchdog install` prints the systemd
+--user commands for a timer every 2 minutes and for herdr's server in its own OOM-protected unit (it installs nothing).
+Each new problem is an incident event in the lane's workspace and a ping to `<project>-overseer`; with `--restart` a
+dead lane starts again with `--continue`. It reads the agent registry (`~/.cache/loom-harness/agents.json`).

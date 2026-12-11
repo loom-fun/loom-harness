@@ -14,6 +14,9 @@ import * as path from "node:path";
 import { registerLockRoot } from "./lockroot.ts";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_EXACT_KERNELS } from "./lint.ts";
+import { type LaneCfg, laneCfg } from "./laneisolation.ts";
+import { DEFAULT_DISMISS_RULES, type DismissCfg } from "./dialogs.ts";
+import { type AdmissionCfg, DEFAULT_ADMISSION } from "./admission.ts";
 
 /**
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
@@ -690,7 +693,12 @@ export interface LoomConfig {
    * maxWaitS: the longest job_status wait. Each return from a wait is a request on the whole context, usually uncached
    * after a long wait, so one long wait beats several 15-minute ones (docs/cost-analysis-2026-12.md).
    */
-  jobs: { box: boolean; asyncFinish: boolean; defaultWaitS: number; maxWaitS: number; memoryMaxGB: number | string; scratchDir: string; minTmpFreeGiB: number; pollNudge: { enabled: boolean; turns: number }; coalesce: { enabled: boolean; windowS: number } };
+  /**
+   * admission (lib/admission.ts): a local job is refused while MemAvailable is under minMemAvailableGiB (16) or the
+   * RAM-backed tmpDir (/tmp) is over maxTmpUsedPct (50) full, naming the user's biggest /tmp entries, with an infra event; the
+   * workspace's .loom-distro/tmp loses entries untouched for pruneTmpH (24). Default on: the 2026-12-08 fleet OOM.
+   */
+  jobs: { box: boolean; asyncFinish: boolean; defaultWaitS: number; maxWaitS: number; memoryMaxGB: number | string; scratchDir: string; minTmpFreeGiB: number; pollNudge: { enabled: boolean; turns: number }; coalesce: { enabled: boolean; windowS: number }; admission: AdmissionCfg };
   /**
    * Research rounds (lib/researchround.ts, redesign F3): one Opus call that writes at most maxEntries checked entries
    * (fact, closed door, mechanism; source, bound, falsification rung) to `knowledge`, every everyH hours or for a
@@ -886,6 +894,18 @@ export interface LoomConfig {
    * absolute here). job_start, job_status, job_stop, loom_note and loom_implement take `track` to act there.
    */
   tracks: Record<string, string>;
+  /**
+   * What a harness lane (loom-pi DIR) loads of the user's global pi packages (lib/laneisolation.ts). Default
+   * "deny-interactive" with deny ["pi-cached-compaction", "pi-distro:extensions/memory.ts"]: the memory capture's
+   * "Remember this?" dialog froze lanes 23 times and the cached compaction replaces the harness's handoff.
+   */
+  lane: LaneCfg;
+  /**
+   * Foreign dialogs a lane answers itself (lib/dialogs.ts, extensions/dialogs.ts): a select or confirm whose title
+   * matches a rule gets the rule's safe answer after afterS seconds and one incident event. Default on, afterS 20 (under
+   * supervise.dialogAfterS, so an answered dialog never raises a question), rules: pi-distro's memory capture -> "No".
+   */
+  dismissDialogs: DismissCfg;
   compaction: {
     enabled: boolean;
     softTokens: number;
@@ -1050,6 +1070,8 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     },
     companions: { ...(raw.companions ?? {}) },
     implement: { enabled: true, ...(raw.implement ?? {}) },
+    lane: laneCfg(raw.lane),
+    dismissDialogs: { enabled: true, afterS: 20, rules: DEFAULT_DISMISS_RULES, ...(raw.dismissDialogs ?? {}) },
     tracks: Object.fromEntries(Object.entries((raw.tracks ?? {}) as Record<string, string>).map(([k, v]) => [k, path.resolve(workspace, String(v))])),
     resume: { reanchorAfterH: 6, reanchorRuns: 3, ...(raw.resume ?? {}) },
     queue: { refuseRecipes: false, ...(raw.queue ?? {}) },
@@ -1065,6 +1087,8 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       ...(raw.jobs?.scratchDir ? { scratchDir: ex(raw.jobs.scratchDir, path.join(home, ".cache", "loom-scratch")) } : {}),
       pollNudge: { enabled: true, turns: 2, ...(raw.jobs?.pollNudge ?? {}) },
       coalesce: { enabled: true, windowS: 60, ...(raw.jobs?.coalesce ?? {}) },
+      // Under the test suite the host's memory never decides a job_start unless the test sets jobs.admission.
+      admission: { ...DEFAULT_ADMISSION, ...(process.env.LOOM_DISTRO_TEST === "1" ? { enabled: false } : {}), ...(raw.jobs?.admission ?? {}) },
     },
     researchRounds: { enabled: false, everyH: 8, plateauTrials: 6, maxPerDay: 4, model: String(raw.piModel ?? ""), effort: "high", maxEntries: 3, knowledge: "KNOWLEDGE.md", autoGoalPct: 5, tell: true, feedback: true, timeoutS: 1800, ...(raw.researchRounds ?? {}), ...(sdEnabled ? { enabled: false } : {}) },
     keepWarm: { enabled: false, maxWaitMin: 3, maxWarms: 3, maxMissPct: 20, minWarms: 5, maxRunningWarms: 3, ...(raw.keepWarm ?? {}) },
@@ -1176,14 +1200,54 @@ function withEnv(raw: Record<string, any>): Record<string, any> {
 export function loadConfig(cwd: string, agentDir?: string): LoomConfig {
   for (const dir of [cwd, agentDir]) {
     if (!dir) continue;
+    const file = path.join(dir, "loom-distro.json");
+    let raw: Record<string, any>;
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, "loom-distro.json"), "utf-8"));
-      return resolveConfig(withEnv(raw), { cwd });
+      raw = JSON.parse(fs.readFileSync(file, "utf-8"));
     } catch {
-      // try the next location
+      continue; // try the next location
     }
+    // A broken extends chain (a cycle, a missing parent) is refused, not silently replaced by defaults.
+    if (raw?.extends !== undefined) raw = readConfigRaw(file);
+    return resolveConfig(withEnv(raw), { cwd });
   }
   return resolveConfig(withEnv({}), { cwd });
+}
+
+const isPlainObject = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** `over` on top of `base`: objects merge key by key, anything else (arrays, null, scalars) from `over` replaces. */
+export function deepMerge(base: Record<string, any>, over: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = isPlainObject(v) && isPlainObject(out[k]) ? deepMerge(out[k], v) : v;
+  return out;
+}
+
+/**
+ * A loom-distro.json with its `extends` chain applied: `"extends": "../loom-distro.json"` (a path relative to the file
+ * that names it) puts the file on top of its parent, merged deep, the child winning, so a project's lanes share
+ * piModel, thinking, compaction, locks, boxes and the rest from one file. Chains are allowed; a cycle or a missing or
+ * unreadable parent throws. Relative paths inside an inherited file still resolve from the workspace that loads it.
+ */
+export function readConfigRaw(file: string, read: (f: string) => string = (f) => fs.readFileSync(f, "utf-8")): Record<string, any> {
+  const chain: string[] = [];
+  const load = (f: string): Record<string, any> => {
+    const abs = path.resolve(f);
+    if (chain.includes(abs)) throw new Error(`loom-distro.json: extends cycle ${[...chain, abs].join(" -> ")}`);
+    chain.push(abs);
+    let raw: any;
+    try {
+      raw = JSON.parse(read(abs));
+    } catch (e) {
+      throw new Error(chain.length > 1 ? `loom-distro.json: ${chain[chain.length - 2]} extends ${abs}, which cannot be read: ${(e as Error).message}` : `${abs}: ${(e as Error).message}`);
+    }
+    if (!isPlainObject(raw)) throw new Error(`${abs}: not a JSON object`);
+    if (raw.extends === undefined) return raw;
+    if (typeof raw.extends !== "string" || !raw.extends) throw new Error(`${abs}: "extends" must be a path to another loom-distro.json`);
+    const { extends: parent, ...own } = raw;
+    return deepMerge(load(path.resolve(path.dirname(abs), parent)), own);
+  };
+  return load(file);
 }
 
 /** The harness's own root directory ({harness} in command templates), e.g. for scripts/loom/perf_decode.py. */

@@ -1,0 +1,12 @@
+# The fleet watchdog (scripts/watchdog.mjs): one look at herdr and the agent registry. Started by loom-watchdog.timer.
+# Installed by the commands `loom-pi watchdog install` prints (@ROOT@ and @NODE_BIN@ filled in then).
+# Add --restart to ExecStart to start dead lanes again with --continue (at most 3 times an hour per lane).
+[Unit]
+Description=loom-harness fleet watchdog (herdr server, registered agents, dead lanes)
+
+[Service]
+Type=oneshot
+Environment=PATH=@NODE_BIN@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@ROOT@/bin/loom-pi watchdog --once
+# Never kill what it starts (a restarted lane belongs to herdr's server, not to this unit).
+KillMode=process

@@ -18,6 +18,7 @@ import { shell, systemPython, localEnv } from "./platform.ts";
 import { readState } from "./state.ts";
 import { unmappedLocalPaths } from "./box.ts";
 import { cachedCompactionLeftOn } from "./initws.ts";
+import { laneConflicts } from "./laneisolation.ts";
 
 export interface Check {
   name: string;
@@ -55,6 +56,26 @@ export function compactionOwnerCheck(workspace: string, piAgentDir: string): Che
   return left.length
     ? fail("compaction owner", `${left.join(", ")} (global pi package) is on in ${workspace}: its summary replaces the harness's handoff`, "run: loom-pi init (writes .pi/settings.json with it off; merges an existing one), then reload the agent")
     : ok("compaction owner", "the harness (no global pi-cached-compaction on in this project)");
+}
+
+/**
+ * A lane must not load a global compaction extension or one that opens interactive dialogs (lib/laneisolation.ts
+ * KNOWN_CONFLICTS): checked against what the launcher will leave in .pi/settings.json with this config.
+ */
+export function laneExtensionsCheck(cfg: Pick<LoomConfig, "workspace" | "stateDir" | "lane">, piAgentDir: string): Check {
+  const read = (f: string) => {
+    try {
+      return JSON.parse(fs.readFileSync(f, "utf-8"));
+    } catch {
+      return undefined;
+    }
+  };
+  const projectPiDir = path.join(cfg.workspace, ".pi");
+  const owned = read(path.join(cfg.stateDir, "lane-pi-settings.json"))?.owned ?? [];
+  const left = laneConflicts(read(path.join(piAgentDir, "settings.json")), read(path.join(projectPiDir, "settings.json")), cfg.lane, { agentDir: piAgentDir, projectPiDir, owned });
+  return left.length
+    ? warn("lane extensions", `a lane here would load ${left.join("; ")}`, `lane.globalExtensions "deny-interactive" (default) without these in lane.allow, or fix the entry for the package in ${path.join(projectPiDir, "settings.json")}`)
+    : ok("lane extensions", `no conflicting global extension in a lane (lane.globalExtensions ${cfg.lane.globalExtensions})`);
 }
 const warn = (name: string, detail: string, fix?: string): Check => ({ name, level: "warn", detail, fix });
 const fail = (name: string, detail: string, fix?: string): Check => ({ name, level: "fail", detail, fix });
@@ -111,6 +132,7 @@ export async function runDoctor(cfg: LoomConfig, d: DoctorDeps): Promise<Check[]
   out.push(gitV ? ok("git", gitV) : fail("git", "needed for champion snapshots", "install git"));
 
   out.push(compactionOwnerCheck(cfg.workspace, d.piAgentDir ?? process.env.PI_CODING_AGENT_DIR ?? path.join(process.env.HOME ?? "", ".pi", "agent")));
+  out.push(laneExtensionsCheck(cfg, d.piAgentDir ?? process.env.PI_CODING_AGENT_DIR ?? path.join(process.env.HOME ?? "", ".pi", "agent")));
   out.push(exists(path.join(cfg.workspace, "loom-distro.json")) ? ok("config", path.join(cfg.workspace, "loom-distro.json")) : warn("config", `no loom-distro.json in ${cfg.workspace}; defaults apply`, "run: loom-pi init"));
 
   if (gitV) {

@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Git } from "./git.ts";
 import { verifyProtected } from "./protect.ts";
-import { HARNESS_ROOT, type LoomConfig, fillTemplate } from "./config.ts";
+import { HARNESS_ROOT, type LoomConfig, fillTemplate, readConfigRaw } from "./config.ts";
 import { floorsFrom, deviceKey, readCalibration } from "./calibrate.ts";
 import { gatherConditions, sdkVersion } from "./conditions.ts";
 import { emitEvent } from "./events.ts";
@@ -185,7 +185,7 @@ function enabledBoxesNow(cfg: LoomConfig): Array<{ name: string; enabled: boolea
   const file = path.join(cfg.workspace, "loom-distro.json");
   if (fs.existsSync(file)) {
     try {
-      const raw = JSON.parse(fs.readFileSync(file, "utf-8"));
+      const raw = readConfigRaw(file); // with its extends chain
       if (Array.isArray(raw?.boxes)) {
         const disk = new Map<string, boolean>();
         for (const b of raw.boxes) if (b?.name) disk.set(String(b.name), b.enabled !== false);
