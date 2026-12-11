@@ -90,10 +90,10 @@ test("loom-pi digest --wait sleeps through routine changes and returns at once o
   assert.equal(r0.stdout.trim(), "nothing actionable in 0 min (1 workspace)");
   emitEvent(a, "compacted", "context 180k -> 40k");
   assert.equal(run("--wait", "0").stdout.trim(), "nothing actionable in 0 min (1 workspace, 1 routine event)", "the old --wait MIN form is the heartbeat");
-  emitEvent(a, "question", "merge c36fix into main?");
+  emitEvent(a, "question", "merge fix-a into main?");
   const r1 = run("--wait", "--heartbeat", "1", "--every", "1");
   assert.equal(r1.status, 0, r1.stderr);
-  assert.match(r1.stdout, /^wake: lane-w: question\nlane-w: session down; .*\n  \d\d:\d\d question: merge c36fix into main\?\n$/);
+  assert.match(r1.stdout, /^wake: lane-w: question\nlane-w: session down; .*\n  \d\d:\d\d question: merge fix-a into main\?\n$/);
 });
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -318,7 +318,7 @@ test("waitDigest: each waiter has its own memo, so a cron and a watcher never hi
   emitEvent(a, "kept", "t12 kept: dec_tps +3.1%");
   assert.match((await waitOn([a], cron, clock(T0))).text, /^wake: lane-m: kept\n/);
   assert.match((await waitOn([a], watcher, clock(T0))).text, /^wake: lane-m: kept\n/, "the cron's wake did not consume it");
-  assert.equal(memoPath("/c", { role: "qwen4-overseer", mode: "wait" }), "/c/digest-qwen4-overseer-wait.json");
+  assert.equal(memoPath("/c", { role: "proj-overseer", mode: "wait" }), "/c/digest-proj-overseer-wait.json");
   assert.equal(memoPath("/c", { mode: "changed" }), "/c/digest-user-changed.json");
   assert.equal(memoPath("/c", { memo: "cron", mode: "wait" }), "/c/digest-cron.json");
   assert.equal(memoPath("/c", { memo: "/tmp/x.json", mode: "wait" }), "/tmp/x.json");
@@ -328,15 +328,15 @@ test("waitDigest: mail to the overseer (or its own role) wakes; mail to a lane d
   const a = ws("lane-p");
   const root = tmp("mail-");
   const memo = path.join(tmp("dgm-"), "m.json");
-  send({ from: "ds-port", to: "overseer", text: "old news" }, root, new Date(T0 - MIN));
-  const mail = { root, roles: ["overseer", "qwen4-overseer"] };
+  send({ from: "lane-port", to: "overseer", text: "old news" }, root, new Date(T0 - MIN));
+  const mail = { root, roles: ["overseer", "proj-overseer"] };
   const c = clock(T0, [
-    [T0 + 2 * MIN, () => send({ from: "ds-port", to: "ds-perf", text: "rebase" }, root, new Date(T0 + 2 * MIN))],
-    [T0 + 5 * MIN, () => send({ from: "ds-port", to: "qwen4-overseer", text: "[blocker] dualrig down" }, root, new Date(T0 + 5 * MIN))],
+    [T0 + 2 * MIN, () => send({ from: "lane-port", to: "lane-perf", text: "rebase" }, root, new Date(T0 + 2 * MIN))],
+    [T0 + 5 * MIN, () => send({ from: "lane-port", to: "proj-overseer", text: "[blocker] box-a down" }, root, new Date(T0 + 5 * MIN))],
   ]);
   const r = await waitOn([a], memo, c, { mail });
   assert.equal(c.t, T0 + 5 * MIN);
-  assert.match(r.text, /^wake: 1 mail to overseer\/qwen4-overseer\nlane-p: [^\n]*\nmail 12-10 10:05 ds-port -> qwen4-overseer: \[blocker\] dualrig down$/);
+  assert.match(r.text, /^wake: 1 mail to overseer\/proj-overseer\nlane-p: [^\n]*\nmail 12-10 10:05 lane-port -> proj-overseer: \[blocker\] box-a down$/);
   assert.equal((await waitOn([a], memo, clock(T0 + 6 * MIN), { mail, heartbeatMs: 0 })).woke, false);
 });
 
