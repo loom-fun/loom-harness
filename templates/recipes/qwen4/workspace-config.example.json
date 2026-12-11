@@ -1,5 +1,5 @@
 {
-  "_doc": "What a qwen4 workspace's loom-distro.json adds next to recipe.json's \"recipes\" (README.md). Every value here is a placeholder: \"mylab\" stands for whatever CLI leases and drives your Windows machine (it must start a detached job reading its script on stdin, wait for it, fetch a file from the run, kill a job); the paths are yours.",
+  "_doc": "What a qwen4 workspace's loom-distro.json adds next to recipe.json's \"submit\" (README.md). Every value here is a placeholder: \"mylab\" stands for whatever CLI leases and drives your Windows machine (it must start a detached job reading its script on stdin, wait for it, fetch a file from the run, kill a job); the paths are yours.",
   "boxes": [
     {
       "name": "box-a",

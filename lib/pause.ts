@@ -22,6 +22,7 @@ import { type Probe, markedPids, preflight } from "./gpu.ts";
 import { markerOwner } from "./lockroot.ts";
 import type { JobStore } from "./jobs.ts";
 import { eligible } from "./runnerfair.ts";
+import { hasRecipes } from "./recipe.ts";
 import { Ledger } from "./ledger.ts";
 import { shell, stopPid, localEnv } from "./platform.ts";
 import { inFlight, liveRunning, queued, requeueRunning, running } from "./queue.ts";
@@ -221,10 +222,19 @@ function enabledBoxesNow(cfg: LoomConfig): Array<{ name: string; enabled: boolea
   return cfg.boxes.filter((b) => b.enabled);
 }
 
-/** The trial runner jobs: the local one and one per enabled box (lib/box.ts), each a trial-run.mjs. */
+/** The loom_submit runner job (scripts/submit-run.mjs): one per workspace, when it has recipes. */
+export const SUBMIT_JOB = "loom-submit";
+export const submitRunnerJob = (cfg: LoomConfig) => ({ name: SUBMIT_JOB, cmd: `node --disable-warning=ExperimentalWarning "${HARNESS_ROOT}/scripts/submit-run.mjs" "${cfg.workspace}"` });
+
+/** The trial runner jobs: the local one and one per enabled box (lib/box.ts), each a trial-run.mjs; with recipes, the submit runner. */
 export function runnerJobs(cfg: LoomConfig): Array<{ name: string; cmd: string }> {
   const run = `node --disable-warning=ExperimentalWarning "${HARNESS_ROOT}/scripts/trial-run.mjs" "${cfg.workspace}"`;
-  return [{ name: RUNNER_JOB, cmd: run }, ...enabledBoxesNow(cfg).map((b) => ({ name: `${RUNNER_JOB}-${b.name}`, cmd: `${run} --box ${b.name}` }))];
+  return [{ name: RUNNER_JOB, cmd: run }, ...enabledBoxesNow(cfg).map((b) => ({ name: `${RUNNER_JOB}-${b.name}`, cmd: `${run} --box ${b.name}` })), ...(hasRecipes(cfg) ? [submitRunnerJob(cfg)] : [])];
+}
+
+/** Start the submit runner unless it runs (it exits when no recipe item is queued). */
+export function startSubmitRunner(cfg: LoomConfig, store: JobStore): void {
+  if (store.status(SUBMIT_JOB)?.state !== "running") store.start({ name: SUBMIT_JOB, cmd: submitRunnerJob(cfg).cmd, cwd: cfg.workspace, memoryMax: cfg.jobs?.memoryMaxGB });
 }
 
 /**
@@ -233,10 +243,13 @@ export function runnerJobs(cfg: LoomConfig): Array<{ name: string; cmd: string }
  * the tick looked at the local runner only: with it busy, a halo runner that stopped for a reload was never started
  * again and a long trial (trial.focusBoxes: halo only) waited (t100, 2026-11-26 01:09).
  */
-export function runnersToStart(cfg: LoomConfig, store: JobStore, queuedInputs: Array<{ focus?: string; box?: string; fix?: boolean; perfExemptReason?: string }>, now = Date.now()): Array<{ name: string; cmd: string }> {
+export function runnersToStart(cfg: LoomConfig, store: JobStore, queuedAll: Array<{ focus?: string; box?: string; fix?: boolean; perfExemptReason?: string; recipe?: string }>, now = Date.now()): Array<{ name: string; cmd: string }> {
+  // loom_submit candidates are the submit runner's; trial runners judge the rest.
+  const queuedInputs = queuedAll.filter((i) => !i.recipe);
   return runnerJobs(cfg).filter((j) => {
     const st = store.status(j.name);
     if (st?.state === "running") return false;
+    if (j.name === SUBMIT_JOB) return queuedAll.some((i) => !!i.recipe);
     const isLocal = j.name === RUNNER_JOB;
     // Box runners back off 10 min after a failed preflight (exit 3); local runner restarts immediately whenever a queued trial can run on local.
     if (!isLocal && st?.exitCode === 3 && now - (Date.parse(st.startedAt) + st.seconds * 1000) < 10 * 60_000) return false;
@@ -252,7 +265,7 @@ export function runnersToStart(cfg: LoomConfig, store: JobStore, queuedInputs: A
 }
 
 /** Start any stopped runner (including local after runnerLingerMin) that has an eligible queued trial. Returns started job names. */
-export function ensureRunners(cfg: LoomConfig, store: JobStore, queuedInputs: Array<{ focus?: string; box?: string; fix?: boolean; perfExemptReason?: string }>, now = Date.now()): string[] {
+export function ensureRunners(cfg: LoomConfig, store: JobStore, queuedInputs: Array<{ focus?: string; box?: string; fix?: boolean; perfExemptReason?: string; recipe?: string }>, now = Date.now()): string[] {
   const started: string[] = [];
   for (const j of runnersToStart(cfg, store, queuedInputs, now)) {
     store.start({ name: j.name, cmd: j.cmd, cwd: cfg.workspace, memoryMax: cfg.jobs?.memoryMaxGB });
@@ -263,7 +276,7 @@ export function ensureRunners(cfg: LoomConfig, store: JobStore, queuedInputs: Ar
 
 /** Start every runner job that is not running (each exits when the queue is empty). */
 export function startRunners(cfg: LoomConfig, store: JobStore): void {
-  for (const j of runnerJobs(cfg)) if (store.status(j.name)?.state !== "running") store.start({ name: j.name, cmd: j.cmd, cwd: cfg.workspace, memoryMax: cfg.jobs?.memoryMaxGB });
+  for (const j of runnerJobs(cfg)) if (j.name !== SUBMIT_JOB && store.status(j.name)?.state !== "running") store.start({ name: j.name, cmd: j.cmd, cwd: cfg.workspace, memoryMax: cfg.jobs?.memoryMaxGB });
 }
 
 /** Stop all active trial runners, finish/release/automain/numgate/other workspace jobs, requeue running trials, and clear state activity. */

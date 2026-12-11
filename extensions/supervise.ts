@@ -50,7 +50,7 @@ import { doneLine, nextGoal, takeBacklog } from "../lib/neverpark.ts";
 import { formatArtifact, landed, parseArtifact, places } from "../lib/lanewait.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
-const PROGRESS_TOOLS = new Set(["edit", "write", "clone_block", "replace_range", "loom_try", "loom_note", "loom_revert", "loom_finish"]);
+const PROGRESS_TOOLS = new Set(["edit", "write", "clone_block", "replace_range", "loom_try", "loom_submit", "loom_note", "loom_revert", "loom_finish"]);
 
 interface Memo {
   lastScoutMs?: number;

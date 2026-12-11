@@ -48,7 +48,7 @@ export const DEFAULT_POLICY: Policy = {
 };
 
 const EDIT_TOOLS = new Set(["edit", "write", "clone_block", "replace_range"]);
-const BOUNDARY_TOOLS = new Set(["loom_try", "loom_note", "loom_finish", "loom_status", "loom_revert"]);
+const BOUNDARY_TOOLS = new Set(["loom_try", "loom_submit", "loom_note", "loom_finish", "loom_status", "loom_revert"]);
 
 export interface PolicyState {
   ctxTokens: number;

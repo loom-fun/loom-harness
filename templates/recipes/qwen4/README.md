@@ -6,7 +6,7 @@ pieces for its own benchmark and gates; the harness only needs their output line
 
 | File | Runs on | What it does |
 |---|---|---|
-| `recipe.json` | config | Two recipes: `default` (a Linux box over ssh, transport `boxjob`) and `windows` (a Windows machine driven by a lab CLI, transport `cli`). Copy the `recipes` block into the workspace's `loom-distro.json`. |
+| `recipe.json` | config | Two recipes: `default` (a Linux box over ssh, transport `boxjob`) and `windows` (a Windows machine driven by a lab CLI, transport `cli`). Copy the `submit` block (`submit.recipes`) into the workspace's `loom-distro.json`. |
 | `workspace-config.example.json` | config | The box variables the recipes use, and a `cli.machines` entry for the Windows machine (`mylab` stands for your CLI). |
 | `stage.sh` | laptop | Puts a commit's `pkg/` and `scripts/` on the machine (git archive over ssh, or the CLI's ship + a PowerShell copy), links the weights instead of copying them, adds this directory's adapters under `submit/`, and marks the dir with the commit so a second call is free. |
 | `qwen4_abba.py` | machine | The bench adapter: paired ABBA of champion against candidate, prints one `LOOM_PAIR` line per pair. |

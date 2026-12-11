@@ -15,7 +15,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export const STAGES = ["screen", "gate", "guard", "profile", "release", "fill", "other"] as const;
+// stage, check, build and bench: loom_submit's recipe steps (docs/submit.md).
+export const STAGES = ["screen", "gate", "guard", "profile", "release", "fill", "stage", "check", "build", "bench", "other"] as const;
 export type Stage = (typeof STAGES)[number];
 
 export interface BoxRunRow {
