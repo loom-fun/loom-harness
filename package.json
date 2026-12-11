@@ -1,7 +1,7 @@
 {
-  "name": "loom-distro",
+  "name": "loom-harness",
   "version": "0.1.0",
-  "description": "A pi package for Loom kernel porting and optimization: cheap-first variant pipeline, benchmark ledger, background jobs, edit economy, smart compaction, and structured traces. Layers on pi-distro.",
+  "description": "A harness for porting and optimizing Loom model kernels with coding agents: measured trials on real GPUs, a shared record of what worked, and a fleet of pi lanes that runs with little human attention.",
   "keywords": ["pi-package"],
   "license": "MIT",
   "type": "module",
