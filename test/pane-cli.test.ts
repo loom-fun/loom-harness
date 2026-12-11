@@ -68,6 +68,24 @@ test("pane new --kind claude: the folder is trusted for Claude first, and its se
   const [e] = readRegistry(s.reg);
   assert.deepEqual(start.slice(-3), ["--", "--session-id", e.sessionId]);
   assert.deepEqual([e.kind, e.args], ["claude", []]);
+  assert.ok(s.calls().find((c) => c[0] === "tab" && c[1] === "create").includes("CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000"), "the default compact window");
+  assert.equal(e.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "200000");
+});
+
+test("pane new --kind claude: --compact-window and --state go into its environment and its record; config sets the default", async () => {
+  const s = setup();
+  fs.writeFileSync(path.join(s.home, ".claude.json"), JSON.stringify({ projects: {} }));
+  const env = { HOME: s.home, LOOM_AGENTS_FILE: s.reg, FAKE_HERDR_LOG: s.log, FAKE_HERDR_WORKSPACES: JSON.stringify([{ workspace_id: "w5", label: "proj" }]) };
+  const r = await pane(["new", "proj-overseer", s.ws, "--kind", "claude", "--herdr-workspace", "proj", "--compact-window", "300k", "--state", "OVERSEER_STATE.md"], env);
+  assert.equal(r.code, 0, r.err);
+  const tab = s.calls().find((c) => c[0] === "tab" && c[1] === "create");
+  assert.ok(tab.includes("CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000") && tab.includes(`LOOM_OVERSEER_STATE=${s.ws}/OVERSEER_STATE.md`), tab.join(" "));
+  assert.deepEqual(readRegistry(s.reg)[0].env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "300000", LOOM_OVERSEER_STATE: `${s.ws}/OVERSEER_STATE.md`, LOOM_MAIL_ROLE: "proj-overseer", LOOM_MAIL_PROJECT: "proj" });
+  fs.writeFileSync(path.join(s.ws, "loom-distro.json"), JSON.stringify({ workspace: ".", claudeAgent: { autoCompactWindow: 0 } }));
+  fs.writeFileSync(s.log, "");
+  assert.equal((await pane(["new", "proj-two", s.ws, "--kind", "claude", "--herdr-workspace", "proj"], env)).code, 0);
+  assert.ok(!s.calls().find((c) => c[0] === "tab" && c[1] === "create").some((a) => a.startsWith("CLAUDE_CODE_AUTO_COMPACT_WINDOW")), "0 in the folder's config: not set");
+  assert.match((await pane(["new", "lane", s.ws, "--compact-window", "200k"], env)).err, /for --kind claude/);
 });
 
 test("pane list, keys, ping (busy), relaunch (live, adopted) and close over the socket", async () => {
@@ -124,6 +142,7 @@ test("pane restore: the caller's project's recorded agents that are not live sta
     const calls = s.calls();
     assert.match(calls.find((c) => c[1] === "run")[3], /'--model' 'gw\/neon' '--continue'$/);
     assert.deepEqual(calls.find((c) => c[1] === "start").slice(-3), ["--", "--resume", "s-7"]);
+    assert.ok(calls.some((c) => c.includes("LOOM_MAIL_ROLE=qwen4-overseer") && c.includes("CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000")), "an overseer recorded without a compact window gets the default");
     assert.ok(!calls.some((c) => c.includes("LOOM_MAIL_ROLE=ds-perf")), "another project: not without --all");
     assert.match((await pane(["restore"], { ...env, HERDR_WORKSPACE_ID: "" })).err, /not in a herdr workspace; say --all/);
   } finally {

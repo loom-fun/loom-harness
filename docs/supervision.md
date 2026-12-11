@@ -63,13 +63,32 @@ reads, two cron watchers polling every 10 minutes.
   question. Lanes also do not load that extension by default (`lane.globalExtensions`, docs/architecture.md).
 - Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
 - The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
-- An overseer on a schedule starts each check with `loom-pi digest --changed WORKSPACE...` (lib/digest.ts): one line
-  per workspace (session, champion, queue item, trials, jobs, inbox) and the events since its last check, or "no
-  changes in N workspaces", after which the check ends. Its memo is `~/.cache/loom-harness/digest.json` (`--memo`).
-  Without `--changed` it shows everything and moves nothing. The Claude overseer's 5- and 10-minute checks were a
-  quarter of its cache reads in the week of 2026-11-29, about 3.5 requests each at a ~540k context, mostly to learn
-  that nothing had changed (docs/cost-analysis-2026-12.md). For lanes that run without the harness it has nothing to
-  read; they still need `loom-pi pane state`.
+- An overseer's only recurring trigger is one background watcher, `loom-pi digest --wait --project PROJECT
+  --heartbeat 180` (lib/digest.ts waitDigest). It blocks with no model and returns when something needs the overseer:
+  a stall flag it has not seen (new, or stepped up 1x -> 4x -> 16x), a lane's session going down, a new champion, an
+  event of a type in `supervise.digest.wakeEvents` (question, stalled, kept, fast-track, result, async-result,
+  ready-for-release, incident, champion-failed, release-failed, promote-main-failed, unpublishable), a new
+  `verdict.json` under the state directory's jobs/, results/ or submit/, or mail to `overseer` or the overseer's own
+  role. The first line says why (`wake: lane-a: question; lane-b: OVERDUE job bench (>2h)`); every workspace's line
+  and the waking events follow, routine events only counted (`(+3 routine: compacted 2, async-launched 1)`). After 3 h
+  with nothing it prints one line, `nothing actionable in 3 h (...)`, and the overseer re-arms it. It does not wake on
+  job-list or inbox-count changes, a lane's own compaction, launches or other routine progress: on any change the old
+  `--wait` woke its overseer 3 times in its first minute at ~800k context, and the overseer then put `sleep 900` in
+  front of it beside its 10-minute cron (2026-12-11). Crons are for one-off deadlines only (a reboot, a morning
+  brief, a GO/NO-GO time); in 2026-12-06..10, 963 scheduled checks were 58% of the overseers' spend and 600 of them
+  did nothing.
+- `--project NAME` covers the project's registered loom-pi agents (`loom-pi pane list NAME`) and their tracks, and
+  reads the project's mail; workspaces named on the command line are added. Each waiter keeps its own memo,
+  `~/.cache/loom-harness/digest-<$LOOM_MAIL_ROLE>-<wait|changed>.json` (`--memo NAME|FILE` to choose), so a watcher and
+  a manual `--changed` look never hide changes from each other (they shared digest.json and each saw "no changes"
+  after the other). A waiter that has not seen a workspace starts from now: old events are not news, standing flags
+  are. `supervise.digest.wakeOn: "any"` brings back the old any-change rule for a workspace.
+- `loom-pi digest --changed WORKSPACE...` is still the one-call look for a check by hand: one line per workspace
+  (session, champion, queue item, trials, jobs, inbox) and the events since its last `--changed` look, or "no
+  changes in N workspaces". Without `--changed` it shows everything and moves nothing. For lanes that run without the
+  harness it has nothing to read; they still need `loom-pi pane state`.
+- Read a job's `verdict.json` (or `NAME.verdict.json`) instead of grepping its log: the wake prints its verdict and
+  summary line.
 - The digest also flags stalls, which a line without clock readings could not show (a job 38 min on a test, a tool
   call stuck 20 min, a lane 2 h blocked: humans caught these before the overseers did, 2026-12-07..10). A main's
   line includes its tracks' running jobs (`track/job`). Flags, each naming the threshold it crossed and never the
@@ -81,7 +100,7 @@ reads, two cron watchers polling every 10 minutes.
   8h). The session's heartbeat (session.json) carries what they need: idle since when, the longest tool call, its
   pane.
 - `digest --wait` therefore also wakes when a lane goes from working to idle with nothing running ("idle, nothing
-  running", after `idleWakeMin`), and on a dialog in a lane's pane: where the live session's heartbeat names its pane
+  running", after `idleWakeMin`; once per idle stretch: a cleared flag re-arms), and on a dialog in a lane's pane: where the live session's heartbeat names its pane
   (HERDR_PANE_ID or TMUX_PANE), the digest reads it with lib/mux.ts `paneStatus` and flags `DIALOG (the pane waits
   on a decision)` when it is blocked. A pane that cannot be read is skipped; lanes without a heartbeat are not read.
   This replaces the hand-written watch scripts overseers re-armed 167 times.
@@ -139,3 +158,24 @@ the recent ledger's p75 up to the end of perf while it is still there, of whole 
 guards, long-context trials (focus long or a `-long` lever) apart. Backstops whatever the expectation: no progress
 update (the runner stamps each run) for `stallNoProgressMin` (30), or a run past `stallCeilingMin` (240). While a trial
 waits for the GPU only the ceiling applies. The old single median (8-12 min) made every guarded trial a false stall.
+
+## Overseer state and context size (Claude Code overseers)
+
+Overseers re-read their whole context on every request: in 2026-12-06..10 the median request re-read 467k tokens and
+80% of their spend was cache reads; sessions only compacted at ~970k. Three pieces keep that small without losing
+what matters:
+
+- `loom-pi pane new NAME DIR --kind claude` sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (200000 by default; `--compact-window
+  N`, or `claudeAgent.autoCompactWindow` in DIR's loom-distro.json; 0 leaves it unset). Claude Code reads it as a token
+  count (200000 or 200k), 100k to 1M, ahead of its `autoCompactWindow` setting. A 200k window was estimated at about
+  half the overseers' cost. Relaunch and restore give it again (and add it to an overseer recorded before it existed).
+- What must survive compaction lives in `OVERSEER_STATE.md` beside the overseer's brief: user rules with dates, goals,
+  lanes, decisions, open questions and approvals, merge and release state, machines, one-off next checks (template:
+  templates/overseer/OVERSEER_STATE.md). The overseer updates it when any of these change, not at the end of a turn.
+- A Claude Code `SessionStart` hook with matcher `compact|resume` prints OVERSEER.md and OVERSEER_STATE.md back into
+  the context. `loom-pi overseer install-hooks DIR [--state FILE]...` prints the fragment for DIR/.claude/settings.json
+  (and the merged file when one exists); it writes nothing. Overseers that share a folder each get their own files
+  through `--state FILE` on `pane new`, which sets `LOOM_OVERSEER_STATE` for the hook.
+
+Leases on lab machines are kept by `loom-pi lease keep` on a systemd timer (docs/architecture.md), from the lab tool
+commands in the workspace's `leases` config, so no overseer turn is spent extending them.

@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { formatBlock, readBlock } from "./block.ts";
-import type { LoomConfig } from "./config.ts";
+import { DEFAULT_DIGEST_WAKE_EVENTS, type LoomConfig } from "./config.ts";
 import { readEvents } from "./events.ts";
 import type { AgentState } from "./mux.ts";
 import { pending } from "./inbox.ts";
@@ -28,6 +28,12 @@ export interface WorkspaceDigest {
   events: string[];
   /** The events file's length, where the next digest starts. */
   eventIndex: number;
+  /** Each event's type, in the order of `events` (digest --wait wakes only on some). */
+  eventTypes?: string[];
+  /** What needs someone (digest --wait wakes when one is new): stall flags, "idle, nothing running", an approval. */
+  flags?: string[];
+  alive?: boolean;
+  champion?: string;
 }
 
 /**
@@ -52,6 +58,10 @@ export interface DigestThresholds {
 export const DEFAULT_THRESHOLDS: DigestThresholds = { jobOverdueMin: 30, jobOverdueFactor: 2, blockStaleMin: 30, idleWakeMin: 2, idleMin: 15, toolMin: 15 };
 
 export interface DigestOptions {
+  /** Event types that wake digest --wait (supervise.digest.wakeEvents). */
+  wakeEvents?: string[];
+  /** Where job verdicts (verdict.json, NAME.verdict.json) are looked for, relative to the state directory. */
+  verdictDirs?: string[];
   /** A main's tracks (lib/tracks.ts): their running jobs count as the workspace's. */
   tracks?: Array<{ name: string; stateDir: string }>;
   thresholds?: Partial<DigestThresholds>;
@@ -82,7 +92,8 @@ export function digestOptions(cfg: LoomConfig): DigestOptions {
   } catch {
     // a track whose config does not load: its jobs are not seen
   }
-  return { tracks: ts, thresholds: { ...cfg.supervise.digest, blockStaleMin: cfg.supervise.blockStaleMin } };
+  const { wakeEvents, verdictDirs, ...th } = cfg.supervise.digest;
+  return { tracks: ts, thresholds: { ...th, blockStaleMin: cfg.supervise.blockStaleMin }, wakeEvents, verdictDirs };
 }
 
 const fmtMin = (m: number) => (m >= 120 ? `${Math.round(m / 60)}h` : `${Math.round(m)}m`);
@@ -150,11 +161,26 @@ export function workspaceDigest(workspace: string, stateDir: string, fromEvent?:
     line: `${path.basename(workspace)}: ${parts.join("; ")}`,
     events: fresh.map((e) => `  ${e.ts.slice(11, 16)} ${e.type}: ${e.text.split("\n")[0].slice(0, 200)}`),
     eventIndex: evs.length ? Math.max(...evs.map((e) => e.index)) + 1 : (fromEvent ?? 0),
+    eventTypes: fresh.map((e) => e.type),
+    flags: [...(idle ? ["idle, nothing running"] : []), ...(block?.on === "approval" ? [`approval: ${block.text.split("\n")[0].slice(0, 120)}`] : []), ...flags],
+    alive,
+    champion: st.champion?.label ?? "none",
   };
 }
 
+export interface MemoEntry {
+  line: string;
+  eventIndex: number;
+  /** The flags at the last look (digest --wait wakes on one that is new). */
+  flags?: string[];
+  alive?: boolean;
+  champion?: string;
+  /** The newest verdict file's mtime already reported. */
+  verdictMs?: number;
+}
+
 export interface DigestMemo {
-  [workspace: string]: { line: string; eventIndex: number };
+  [workspace: string]: MemoEntry;
 }
 
 export function readMemo(file: string): DigestMemo {
@@ -181,7 +207,7 @@ export function formatDigest(ds: WorkspaceDigest[], memo: DigestMemo, changed: b
   let same = 0;
   for (const d of ds) {
     const moved = memo[d.workspace]?.line !== d.line || d.events.length > 0;
-    next[d.workspace] = { line: d.line, eventIndex: d.eventIndex };
+    next[d.workspace] = { ...memo[d.workspace], ...entryOf(d) };
     if (changed && !moved) {
       same++;
       continue;
@@ -227,4 +253,223 @@ export function newPosts(postsFile: string, role: string, from: number): { lines
     }
   });
   return { lines, index: all.length };
+}
+
+const entryOf = (d: WorkspaceDigest): MemoEntry => ({ line: d.line, eventIndex: d.eventIndex, flags: d.flags ?? [], alive: d.alive, champion: d.champion });
+
+/** The event types that wake `digest --wait` by default (lib/config.ts DEFAULT_DIGEST_WAKE_EVENTS). */
+export const DEFAULT_WAKE_EVENTS = DEFAULT_DIGEST_WAKE_EVENTS;
+
+/** Verdict files (verdict.json, NAME.verdict.json) under `dirs` of a state directory, two levels deep, newer than `sinceMs`. */
+export function newVerdicts(stateDir: string, dirs: string[], sinceMs: number): { lines: string[]; maxMs: number } {
+  const found: Array<{ file: string; ms: number }> = [];
+  const walk = (d: string, depth: number) => {
+    let ents: fs.Dirent[] = [];
+    try {
+      ents = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory() && depth > 0) walk(f, depth - 1);
+      else if (e.isFile() && (e.name === "verdict.json" || e.name.endsWith(".verdict.json"))) {
+        const ms = fs.statSync(f).mtimeMs;
+        if (ms > sinceMs) found.push({ file: f, ms });
+      }
+    }
+  };
+  for (const d of dirs) walk(path.resolve(stateDir, d), 2);
+  found.sort((a, b) => a.ms - b.ms);
+  const lines = found.map(({ file }) => {
+    let v: any;
+    try {
+      v = JSON.parse(fs.readFileSync(file, "utf-8"));
+    } catch {
+      return `  verdict ${path.relative(stateDir, file)}: unreadable`;
+    }
+    // The one line a verdict carries, else its first fields: the overseer reads this instead of grepping logs.
+    const said = typeof v?.summary === "string" ? v.summary : typeof v?.line === "string" ? v.line : JSON.stringify(v);
+    return `  verdict ${path.relative(stateDir, file)}: ${String(v?.verdict ?? v?.status ?? "")}${v?.verdict ?? v?.status ? " " : ""}${said.split("\n")[0].slice(0, 240)}`;
+  });
+  return { lines, maxMs: found.length ? found[found.length - 1].ms : sinceMs };
+}
+
+/**
+ * Why a workspace's look should wake the overseer, against what the waiter saw last (`prev`): a flag it has not seen
+ * (a new stall, or one stepping up 1x -> 4x -> 16x, which changes its text), the session going down, a new champion,
+ * an event of a waking type, a new verdict file. A workspace seen for the first time wakes only on its flags.
+ */
+export function wakeReasons(d: WorkspaceDigest, prev: MemoEntry | undefined, wakeEvents: string[], verdicts: string[] = []): string[] {
+  const ws = path.basename(d.workspace);
+  const seen = new Set(prev?.flags ?? []);
+  const out = (d.flags ?? []).filter((f) => !seen.has(f)).map((f) => `${ws}: ${f}`);
+  if (prev?.alive && d.alive === false) out.push(`${ws}: session down`);
+  if (prev?.champion !== undefined && d.champion !== undefined && prev.champion !== d.champion) out.push(`${ws}: new champion ${d.champion}`);
+  const types = [...new Set((d.eventTypes ?? []).filter((t) => wakeEvents.includes(t)))];
+  if (types.length) out.push(`${ws}: ${types.join(", ")}`);
+  if (verdicts.length) out.push(`${ws}: ${verdicts.length} new verdict${verdicts.length === 1 ? "" : "s"}`);
+  return out;
+}
+
+/**
+ * What a wake prints: the reasons on the first line, then every workspace's line (the context the overseer would
+ * otherwise fetch with a second call), the waking events and verdicts in full, and the routine events only counted.
+ */
+export function formatWake(reasons: string[], ds: Array<WorkspaceDigest & { wake: string[]; verdicts?: string[] }>, extra: string[] = []): string {
+  const out = [`wake: ${reasons.join("; ").slice(0, 600)}`];
+  for (const d of ds) {
+    out.push(d.line);
+    const types = d.eventTypes ?? [];
+    const routine: Record<string, number> = {};
+    d.events.forEach((e, i) => {
+      if (d.wake.includes(types[i])) out.push(e);
+      else routine[types[i] ?? "?"] = (routine[types[i] ?? "?"] ?? 0) + 1;
+    });
+    const n = Object.values(routine).reduce((a, b) => a + b, 0);
+    if (n) out.push(`  (+${n} routine: ${Object.entries(routine).map(([t, k]) => `${t} ${k}`).join(", ")})`);
+    out.push(...(d.verdicts ?? []));
+  }
+  return [...out, ...extra].join("\n");
+}
+
+/** Mail to any of `roles` under `root` sent after `sinceIso`: one line each, and the newest time seen. */
+export function newMail(root: string, roles: string[], sinceIso: string): { lines: string[]; newest: string } {
+  let newest = sinceIso;
+  const lines: string[] = [];
+  const all: Array<{ to: string; from: string; text: string; sentAt: string }> = [];
+  for (const role of [...new Set(roles)]) {
+    const dir = path.join(root, role.replace(/[^\w.-]/g, "_"), "mail");
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+    } catch {
+      continue;
+    }
+    for (const f of files) {
+      try {
+        const m = JSON.parse(fs.readFileSync(path.join(dir, f), "utf-8"));
+        if (typeof m.sentAt === "string" && m.sentAt > sinceIso) all.push(m);
+      } catch {
+        // a message being written
+      }
+    }
+  }
+  for (const m of all.sort((a, b) => a.sentAt.localeCompare(b.sentAt))) {
+    lines.push(`mail ${m.sentAt.slice(5, 16).replace("T", " ")} ${m.from} -> ${m.to}: ${String(m.text).split("\n")[0].slice(0, 300)}`);
+    if (m.sentAt > newest) newest = m.sentAt;
+  }
+  return { lines, newest };
+}
+
+/**
+ * A waiter's own memo file: `--memo NAME` (no slash) is ~/.cache/loom-harness/digest-NAME.json, a path is itself;
+ * none is keyed by the caller's mail role and the mode, so a scheduled `--changed` check and a `--wait` watcher never
+ * consume each other's changes (both used digest.json and each saw "no changes" after the other, 2026-12-11).
+ */
+export function memoPath(cacheDir: string, o: { memo?: string; role?: string; mode: "wait" | "changed" }): string {
+  if (o.memo) return o.memo.includes("/") ? o.memo : path.join(cacheDir, `digest-${o.memo.replace(/[^\w.-]/g, "_")}.json`);
+  return path.join(cacheDir, `digest-${(o.role || "user").replace(/[^\w.-]/g, "_")}-${o.mode}.json`);
+}
+
+/** A project's workspaces: its registered pi agents' folders (lib/agents.ts), then each one's tracks, once each. */
+export function projectWorkspaces(entries: Array<{ kind: string; project: string; dir: string }>, project: string, tracksOf: (dir: string) => string[] = () => []): string[] {
+  const out: string[] = [];
+  const add = (d: string) => {
+    const r = path.resolve(d);
+    if (!out.includes(r)) out.push(r);
+  };
+  for (const e of entries.filter((x) => x.kind === "loom-pi" && x.project === project)) {
+    add(e.dir);
+    for (const t of tracksOf(e.dir)) add(t);
+  }
+  return out;
+}
+
+const fmtSpan = (ms: number) => (ms >= 120 * 60_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.round(ms / 60_000)} min`);
+
+export interface WaitDigestOptions {
+  cfgs: LoomConfig[];
+  memoFile: string;
+  /** The mail root and the roles whose mail wakes the waiter ("overseer", the overseer's own role). */
+  mail?: { root: string; roles: string[] };
+  heartbeatMs: number;
+  everyMs: number;
+  /** Pane states for the DIALOG flag (lib/mux.ts paneStatus); none: no pane is read. */
+  paneStatus?: (pane: string) => Promise<{ state: AgentState }>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * `loom-pi digest --wait`: block until something needs the overseer (wakeReasons, or mail to it), then print why and
+ * the whole picture; after `heartbeatMs` with nothing, one line. The memo is the waiter's own: routine changes are
+ * consumed only when it wakes or beats, so the wake shows them counted; the flags are kept current at every look, so a
+ * flag that clears and comes back wakes again.
+ */
+export async function waitDigest(o: WaitDigestOptions): Promise<{ text: string; woke: boolean }> {
+  const now = o.now ?? Date.now;
+  const t0 = now();
+  const memo = readMemo(o.memoFile);
+  const opts = new Map(o.cfgs.map((c) => [c.workspace, digestOptions(c)]));
+  const dirsOf = (c: LoomConfig) => opts.get(c.workspace)?.verdictDirs ?? ["jobs", "results", "submit"];
+  // A workspace this waiter has not seen starts from now: its old events and verdicts are not news, its flags are.
+  for (const c of o.cfgs) {
+    if (memo[c.workspace]) continue;
+    const d = workspaceDigest(c.workspace, c.stateDir, undefined, now(), opts.get(c.workspace));
+    memo[c.workspace] = { ...entryOf(d), flags: [], verdictMs: newVerdicts(c.stateDir, dirsOf(c), 0).maxMs };
+  }
+  const mailKey = o.mail ? `mail:${o.mail.root}` : "";
+  if (o.mail && !memo[mailKey]) memo[mailKey] = { line: new Date(t0).toISOString(), eventIndex: 0 };
+  writeMemo(o.memoFile, memo);
+  const lookAll = async () => {
+    const panes = o.paneStatus ? await paneStates(o.cfgs, o.paneStatus, now()) : {};
+    return o.cfgs.map((c) => {
+      const prev = memo[c.workspace];
+      const op = { ...opts.get(c.workspace), pane: panes[c.workspace] };
+      const d = workspaceDigest(c.workspace, c.stateDir, prev.eventIndex, now(), op);
+      const v = newVerdicts(c.stateDir, dirsOf(c), prev.verdictMs ?? 0);
+      const any = c.supervise.digest.wakeOn === "any";
+      const wake = any ? [...new Set(d.eventTypes ?? [])] : (op.wakeEvents ?? DEFAULT_WAKE_EVENTS);
+      const reasons = any ? (prev.line !== d.line || d.events.length || v.lines.length ? [`${path.basename(c.workspace)}: changed`] : []) : wakeReasons(d, prev, wake, v.lines);
+      return { ...d, wake, verdicts: v.lines, verdictMs: v.maxMs, reasons };
+    });
+  };
+  const settle = (ds: Awaited<ReturnType<typeof lookAll>>) => {
+    for (const d of ds) memo[d.workspace] = { ...entryOf(d), verdictMs: d.verdictMs };
+  };
+  let routine = 0;
+  const r = await waitForChange(
+    async () => {
+      const ds = await lookAll();
+      const mail = o.mail ? newMail(o.mail.root, o.mail.roles, memo[mailKey].line) : { lines: [], newest: "" };
+      const reasons = [...ds.flatMap((d) => d.reasons), ...(mail.lines.length ? [`${mail.lines.length} mail to ${o.mail!.roles.join("/")}`] : [])];
+      if (reasons.length) {
+        settle(ds);
+        if (mail.lines.length) memo[mailKey] = { line: mail.newest, eventIndex: 0 };
+        writeMemo(o.memoFile, memo);
+        return formatWake(reasons, ds, mail.lines);
+      }
+      // Nothing to wake for: keep the flags current (a cleared flag re-arms), leave the rest for the wake to count.
+      let moved = false;
+      for (const d of ds) {
+        const m = memo[d.workspace];
+        if (JSON.stringify(m.flags ?? []) !== JSON.stringify(d.flags ?? []) || m.alive !== d.alive) {
+          memo[d.workspace] = { ...m, flags: d.flags ?? [], alive: d.alive };
+          moved = true;
+        }
+      }
+      if (moved) writeMemo(o.memoFile, memo);
+      routine = ds.reduce((n, d) => n + d.events.length, 0);
+      if (now() - t0 >= o.heartbeatMs) {
+        settle(ds);
+        writeMemo(o.memoFile, memo);
+      }
+      return undefined;
+    },
+    { everyMs: o.everyMs, maxMs: o.heartbeatMs, now, sleep: o.sleep },
+  );
+  if (r.changed) return { text: r.text, woke: true };
+  // waitForChange's last look ran at or after the heartbeat and settled the memo.
+  return { text: `nothing actionable in ${fmtSpan(now() - t0)} (${o.cfgs.length} workspace${o.cfgs.length === 1 ? "" : "s"}${routine ? `, ${routine} routine event${routine === 1 ? "" : "s"}` : ""})`, woke: false };
 }

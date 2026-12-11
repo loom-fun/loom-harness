@@ -48,6 +48,14 @@ loom-pi pane new qwen4-overseer ~/Projects/loom --herdr-workspace qwen4 --kind c
 With `--kind claude`, herdr starts Claude Code in the new tab and names it; the arguments after `--` go to claude.
 The folder is trusted for Claude first (`~/.claude.json`), so its folder-trust dialog does not stop the start, and
 the session gets its own id (`--session-id`), so `loom-pi pane relaunch NAME --resume` finds it again.
+It also gets `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` (`--compact-window N` to change, 0 to leave it unset), so its
+context stays small; with `--state FILE` its SessionStart hook re-reads that file after each compaction. Once per
+overseer folder, print the hook and add it yourself (nothing is written):
+
+```sh
+loom-pi overseer install-hooks DIR          # the fragment for DIR/.claude/settings.json (OVERSEER.md, OVERSEER_STATE.md)
+cp templates/overseer/OVERSEER_STATE.md DIR/ # then fill it in: user rules, lanes, decisions, open questions
+```
 
 Overseers: copy the cheat sheet into Claude Code once, `cp -r claude/skills/loom-overseer ~/.claude/skills/` (or into
 `~/Projects/loom/.claude/skills/` for sessions started there).
@@ -96,10 +104,10 @@ loom-pi pane read kernels --lines 40 # its screen
 loom-pi pane wait kernels            # block until it is idle, done or blocked
 loom-pi digest --changed ~/Projects/loom/work/qwen38dual-mains/* ~/Projects/loom/work/qwen4-35b
                                      # one line per workspace and its new events, or "no changes"
-loom-pi digest --wait 60 ~/Projects/loom/work/qwen4-35b ~/Projects/loom/work/qwen4-lanes/*
-                                     # an overseer's loop: blocks, with no model, until something moved or a
-                                     # post to "overseer" arrived ($LOOM_MAIL_PROJECT), at most 60 min; run it in the
-                                     # background instead of a timed check (80% of timed checks found nothing)
+loom-pi digest --wait --project PROJECT --heartbeat 180
+                                     # an overseer's only recurring trigger: blocks, with no model, until something
+                                     # needs it (new stall flag, question, verdict, champion, incident, release,
+                                     # mail to it), at most 3 h; run it in the background and re-arm it on return
 loom-pi status                       # in a workspace: champion, queue, trials, jobs, events, lever health
                                      # (kept of concluded, non-keep streak, champion-curve AUC)
 node scripts/seed-closed-doors.mjs --rejected ~/Projects/loom/work/qwen4-35b/lanes/REJECTED.md WS
@@ -211,3 +219,10 @@ and three projects down unnoticed). `loom-pi watchdog --once` looks now; `loom-p
 --user commands for a timer every 2 minutes and for herdr's server in its own OOM-protected unit (it installs nothing).
 Each new problem is an incident event in the lane's workspace and a ping to `<project>-overseer`; with `--restart` a
 dead lane starts again with `--continue`. It reads the agent registry (`~/.cache/loom-harness/agents.json`).
+
+Machine leases are kept alive the same way. Put your lab tool's commands in a workspace's loom-distro.json, for
+example `"leases": {"list": "mylab leases --json", "extend": "mylab extend {machine} --hours {hours}"}` (the list
+prints `MACHINE EXPIRES` lines or a JSON array of {machine, expires}; `listPattern` reads other formats), then run
+`loom-pi lease keep --once` there to see what it would extend and `loom-pi lease install` for the timer commands
+(every 10 min). It extends only leases you already hold on machines the fleet uses, when less than 45 min is left;
+it never takes or releases one. With no `leases` config it does nothing.

@@ -20,6 +20,14 @@ import { DEFAULT_DISMISS_RULES, type DismissCfg } from "./dialogs.ts";
 import { type AdmissionCfg, DEFAULT_ADMISSION } from "./admission.ts";
 
 /**
+ * The event types that wake `digest --wait` (supervise.digest.wakeEvents): a question, a stall, a verdict (kept,
+ * fast-track, a trial not kept, an async result), something that must not happen, a release ready or failing. Not
+ * compactions, launches, rankings, scouts or other routine progress: on any change the watcher woke the overseer 3
+ * times in its first minute at ~800k context (2026-12-11), and the overseer put `sleep 900` in front of it.
+ */
+export const DEFAULT_DIGEST_WAKE_EVENTS = ["question", "stalled", "kept", "fast-track", "result", "async-result", "ready-for-release", "incident", "champion-failed", "release-failed", "promote-main-failed", "unpublishable"];
+
+/**
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
  * during a timed stage (rig-2 debugging was blocked through a 34-minute guard stage).
  */
@@ -695,8 +703,11 @@ export interface LoomConfig {
      * The digest's stall flags (lib/digest.ts DigestThresholds, minutes; 0: off): a job past max(jobOverdueFactor x
      * its median, jobOverdueMin), the agent idle with nothing running (idleWakeMin: a wake-up for digest --wait;
      * idleMin: IDLE-NO-WORK), one tool call past toolMin. blockStaleMin is the block threshold.
+     * wakeOn ("actionable"): what wakes `digest --wait` in this workspace: a new flag, the session going down, a new
+     * champion, an event of a type in wakeEvents (lib/digest.ts DEFAULT_WAKE_EVENTS), a new verdict file under
+     * verdictDirs (relative to the state directory); "any" is the old rule, any change of the line or any event.
      */
-    digest: { jobOverdueMin: number; jobOverdueFactor: number; idleWakeMin: number; idleMin: number; toolMin: number };
+    digest: { jobOverdueMin: number; jobOverdueFactor: number; idleWakeMin: number; idleMin: number; toolMin: number; wakeOn: "actionable" | "any"; wakeEvents: string[]; verdictDirs: string[] };
     /** Start `loom-pi scout` on a plateau or when the hottest kernel changes (needs scout.model). */
     autoScout: boolean;
     scoutEveryMin: number;
@@ -798,6 +809,21 @@ export interface LoomConfig {
    * `loom-pi gpu acquire|release|status NAME`, instead of claiming them by broadcast mail (neon A4).
    */
   gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[]; lockOnly?: string[] };
+  /**
+   * A Claude Code agent started here by `loom-pi pane new --kind claude` (an overseer): autoCompactWindow (200000; 0: not
+   * set) goes into its environment as CLAUDE_CODE_AUTO_COMPACT_WINDOW, Claude Code's auto-compact window in tokens
+   * (100k to 1M; it takes precedence over the autoCompactWindow setting). Overseers compacted only at ~970k and re-read a
+   * median 467k context per request (2026-12-06..10); a 200k window was estimated at about half their cost.
+   */
+  claudeAgent: { autoCompactWindow: number };
+  /**
+   * Keeping machine leases alive (`loom-pi lease keep`, lib/leases.ts; nothing configured: it does nothing). list: a
+   * command printing the leases held, `MACHINE EXPIRES` per line (ISO time, UTC when it has no zone) or a JSON array of
+   * {machine, expires}; listPattern: a regex with named groups machine and expires to read another format; extend: a
+   * command with {machine} and {hours}; marginMin: extend when less is left; extendHours; machines: machines to keep
+   * besides gpuLocks.lockOnly and those with a held GPU lock. It never takes or gives back a lease.
+   */
+  leases: { list?: string; listPattern?: string; extend?: string; marginMin: number; extendHours: number; machines: string[] };
   /**
    * The "cli" transport (lib/transport-cli.ts): machines the harness reaches only through an external CLI that starts a
    * detached job, waits for it and fetches its files (a lab CLI for leased machines is the example in
@@ -1203,6 +1229,8 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
+    claudeAgent: { autoCompactWindow: 200_000, ...(raw.claudeAgent ?? {}) },
+    leases: { marginMin: 45, extendHours: 2, machines: [], ...(raw.leases ?? {}) },
     cli: { machines: {}, waitChunkS: 600, lockTimeoutMin: 240, ...(raw.cli ?? {}), ...(raw.cli?.fetchDir ? { fetchDir: ex(raw.cli.fetchDir, stateDir) } : {}) },
     boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) }, fill: { enabled: false, idleMin: 2, items: [], ...(raw.boxRun?.fill ?? {}) } },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
@@ -1278,7 +1306,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       transientBackoff: { enabled: false, firstMin: 7, minMin: 5, maxMin: 10, ...(raw.supervise?.transientBackoff ?? {}) },
       neverPark: { enabled: true, backlog: true, backlogFile: "BACKLOG.md", hotspot: true, remeasure: false, ...(raw.supervise?.neverPark ?? {}) },
       stuck: { enabled: true, errorRepeats: 3, lookRepeats: 4, blockCycles: 3, blockWindowMin: 10, ...(raw.supervise?.stuck ?? {}) },
-      digest: { jobOverdueMin: 30, jobOverdueFactor: 2, idleWakeMin: 2, idleMin: 15, toolMin: 15, ...(raw.supervise?.digest ?? {}) },
+      digest: { jobOverdueMin: 30, jobOverdueFactor: 2, idleWakeMin: 2, idleMin: 15, toolMin: 15, wakeOn: "actionable", wakeEvents: [...DEFAULT_DIGEST_WAKE_EVENTS], verdictDirs: ["jobs", "results", "submit"], ...(raw.supervise?.digest ?? {}) },
     },
     // A local agent keeps its KV resident and pays a long prefill after any restart, so it compacts earlier.
     compaction: {

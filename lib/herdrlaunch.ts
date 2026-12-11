@@ -110,7 +110,7 @@ const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * herdr sees it (nameAgent). kind "claude": herdr starts Claude Code in the tab with `piArgs` as its arguments and
  * names it itself (`herdr agent start --kind claude`), e.g. a project's overseer beside its agents.
  */
-export function startInHerdr(o: { name: string; dir: string; label: string; workspaceId?: string; loomPi: string; piArgs?: string[]; kind?: "loom-pi" | "claude"; herdr?: Herdr }): { pane: string; workspace: string; label: string; created: boolean; named: boolean } {
+export function startInHerdr(o: { name: string; dir: string; label: string; workspaceId?: string; loomPi: string; piArgs?: string[]; kind?: "loom-pi" | "claude"; env?: Record<string, string>; herdr?: Herdr }): { pane: string; workspace: string; label: string; created: boolean; named: boolean } {
   const herdr = o.herdr ?? herdrCli;
   // herdr's own rule for agent names (herdr --skill): lowercase, unique among live agents.
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(o.name)) throw new Error(`agent name must match [a-z][a-z0-9_-]{0,31} (herdr's rule): ${o.name}`);
@@ -120,7 +120,7 @@ export function startInHerdr(o: { name: string; dir: string; label: string; work
   const ws = o.workspaceId ? all.find((w: any) => w.workspace_id === o.workspaceId) : all.find((w: any) => w.label === o.label);
   if (o.workspaceId && !ws) throw new Error(`no herdr workspace ${o.workspaceId}`);
   const label: string = ws?.label ?? o.label;
-  const env = ["--env", `LOOM_MAIL_ROLE=${o.name}`, "--env", `LOOM_MAIL_PROJECT=${label}`];
+  const env = ["--env", `LOOM_MAIL_ROLE=${o.name}`, "--env", `LOOM_MAIL_PROJECT=${label}`, ...Object.entries(o.env ?? {}).flatMap(([k, v]) => ["--env", `${k}=${v}`])];
   let pane: string;
   let workspace: string;
   if (ws) {
@@ -153,4 +153,31 @@ export async function nameAgent(o: { pane: string; name: string; timeoutMs?: num
     }
   }
   return false;
+}
+
+/**
+ * A token count as Claude Code reads CLAUDE_CODE_AUTO_COMPACT_WINDOW: digits, or with a k or M suffix (200k, 1M).
+ * 0 or "off": not set. Claude Code 2.1.308 accepts 100k to 1M (below 100k it uses 100k, above 1M it warns and ignores
+ * it), so values outside are refused here.
+ */
+export function compactWindow(v: string | number): number {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*$/.exec(String(v));
+  if (String(v).trim() === "off" || (m && Number(m[1]) === 0)) return 0;
+  if (!m) throw new Error(`compact window ${JSON.stringify(v)}: a token count such as 200000 or 200k (0 or off: not set)`);
+  const n = Math.round(Number(m[1]) * (m[2] === "" ? 1 : m[2].toLowerCase() === "k" ? 1000 : 1_000_000));
+  if (n < 100_000 || n > 1_000_000) throw new Error(`compact window ${n}: Claude Code takes 100000 to 1000000 tokens (0 or off: not set)`);
+  return n;
+}
+
+/**
+ * The environment a Claude agent starts with (`loom-pi pane new --kind claude`): its auto-compact window
+ * (--compact-window, else claudeAgent.autoCompactWindow, else 200000) and the state files its SessionStart hook prints
+ * (--state, lib/overseerstate.ts), when given.
+ */
+export function claudeEnv(o: { flag?: string; configured?: number; state?: string[]; dir: string }): Record<string, string> {
+  const n = compactWindow(o.flag ?? o.configured ?? 200_000);
+  return {
+    ...(n ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(n) } : {}),
+    ...(o.state?.length ? { LOOM_OVERSEER_STATE: o.state.map((f) => path.resolve(o.dir, f)).join(":") } : {}),
+  };
 }
