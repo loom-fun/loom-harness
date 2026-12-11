@@ -22,6 +22,8 @@ import { runTag } from "../lib/boxrun.ts";
 import { workspaceTag } from "../lib/lockroot.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import * as fs from "node:fs";
+import { admitLocalJob, pruneScratch } from "../lib/admission.ts";
+import { emitEvent } from "../lib/events.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 
@@ -30,6 +32,9 @@ export default function (piBase: ExtensionAPI) {
   let store: JobStore;
   let cfg: LoomConfig;
   let idleRemindedAt = 0;
+  /** jobs.admission: the scratch prune at most hourly, an infra event for refusals at most every 10 min. */
+  let prunedAt = 0;
+  let refusedEventAt = 0;
   let timer: NodeJS.Timeout | undefined;
   let watch: PollWatch | undefined;
   let coalescer = new JobCoalescer(0);
@@ -148,6 +153,21 @@ export default function (piBase: ExtensionAPI) {
       // Local disk-space guard: refuse to start local jobs when /tmp tmpfs has < minTmpFreeGiB free (default 8 GiB),
       // and export disk-backed scratchDir as TMPDIR / LOOM_SCRATCH_DIR so packages/microbenches stay off /tmp tmpfs.
       let tmpWarn = "";
+      if (!p.box && cfg) {
+        if (Date.now() - prunedAt >= 3_600_000) {
+          prunedAt = Date.now();
+          const gone = pruneScratch(path.join(cfg.workspace, ".loom-distro", "tmp"), cfg.jobs.admission.pruneTmpH);
+          if (gone.length) traceEmit("scratch_pruned", { count: gone.length, entries: gone.slice(0, 20) });
+        }
+        const adm = admitLocalJob(cfg.jobs.admission);
+        if (!adm.ok) {
+          if (Date.now() - refusedEventAt >= 600_000) {
+            refusedEventAt = Date.now();
+            emitEvent(cfg, "infra", `local job ${p.name} refused: ${adm.error}`, { memAvailableGiB: adm.memAvailableGiB, tmpUsedPct: adm.tmpUsedPct });
+          }
+          return text(`refused to start local job ${p.name}: ${adm.error}`, { status: "refused", memAvailableGiB: adm.memAvailableGiB, tmpUsedPct: adm.tmpUsedPct });
+        }
+      }
       if (!p.box) {
         const chk = checkTmpSpace({ minFreeGiB: cfg?.jobs.minTmpFreeGiB ?? 8 });
         if (!chk.ok) return text(`refused to start local job ${p.name}: ${chk.error}`, { status: "refused", tmpFreeGiB: chk.freeGiB });

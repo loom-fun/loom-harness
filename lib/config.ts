@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_EXACT_KERNELS } from "./lint.ts";
 import { type LaneCfg, laneCfg } from "./laneisolation.ts";
 import { DEFAULT_DISMISS_RULES, type DismissCfg } from "./dialogs.ts";
+import { type AdmissionCfg, DEFAULT_ADMISSION } from "./admission.ts";
 
 /**
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
@@ -692,7 +693,12 @@ export interface LoomConfig {
    * maxWaitS: the longest job_status wait. Each return from a wait is a request on the whole context, usually uncached
    * after a long wait, so one long wait beats several 15-minute ones (docs/cost-analysis-2026-12.md).
    */
-  jobs: { box: boolean; asyncFinish: boolean; defaultWaitS: number; maxWaitS: number; memoryMaxGB: number | string; scratchDir: string; minTmpFreeGiB: number; pollNudge: { enabled: boolean; turns: number }; coalesce: { enabled: boolean; windowS: number } };
+  /**
+   * admission (lib/admission.ts): a local job is refused while MemAvailable is under minMemAvailableGiB (16) or the
+   * RAM-backed tmpDir (/tmp) is over maxTmpUsedPct (50) full, naming the user's biggest /tmp entries, with an infra event; the
+   * workspace's .loom-distro/tmp loses entries untouched for pruneTmpH (24). Default on: the 2026-12-08 fleet OOM.
+   */
+  jobs: { box: boolean; asyncFinish: boolean; defaultWaitS: number; maxWaitS: number; memoryMaxGB: number | string; scratchDir: string; minTmpFreeGiB: number; pollNudge: { enabled: boolean; turns: number }; coalesce: { enabled: boolean; windowS: number }; admission: AdmissionCfg };
   /**
    * Research rounds (lib/researchround.ts, redesign F3): one Opus call that writes at most maxEntries checked entries
    * (fact, closed door, mechanism; source, bound, falsification rung) to `knowledge`, every everyH hours or for a
@@ -1077,6 +1083,8 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       ...(raw.jobs?.scratchDir ? { scratchDir: ex(raw.jobs.scratchDir, path.join(home, ".cache", "loom-scratch")) } : {}),
       pollNudge: { enabled: true, turns: 2, ...(raw.jobs?.pollNudge ?? {}) },
       coalesce: { enabled: true, windowS: 60, ...(raw.jobs?.coalesce ?? {}) },
+      // Under the test suite the host's memory never decides a job_start unless the test sets jobs.admission.
+      admission: { ...DEFAULT_ADMISSION, ...(process.env.LOOM_DISTRO_TEST === "1" ? { enabled: false } : {}), ...(raw.jobs?.admission ?? {}) },
     },
     researchRounds: { enabled: false, everyH: 8, plateauTrials: 6, maxPerDay: 4, model: String(raw.piModel ?? ""), effort: "high", maxEntries: 3, knowledge: "KNOWLEDGE.md", autoGoalPct: 5, tell: true, feedback: true, timeoutS: 1800, ...(raw.researchRounds ?? {}), ...(sdEnabled ? { enabled: false } : {}) },
     keepWarm: { enabled: false, maxWaitMin: 3, maxWarms: 3, maxMissPct: 20, minWarms: 5, maxRunningWarms: 3, ...(raw.keepWarm ?? {}) },
