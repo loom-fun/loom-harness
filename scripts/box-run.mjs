@@ -131,7 +131,7 @@ try {
   lock = await acquire(
     cfg.stateDir,
     lockName,
-    { who: req.who, purpose: req.cmd.slice(0, 120), priority: req.priority, timing: true, ...(short ? { short } : {}) },
+    { who: req.who, purpose: req.cmd.slice(0, 120), priority: req.priority, timing: true, ...(short ? { short } : {}), ...(req.fill ? { fill: true } : {}) },
     { maxWaitMin: cfg.gpuLocks.maxWaitMin, maxQueuedPerLane: cfg.boxRun.maxQueuedPerLane, pollMs: test ? 50 : 5000, onWait: (why, pos) => say(`queued for ${lockName}: position ${pos} (${why})`) },
   );
 } catch (e) {

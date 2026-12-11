@@ -362,6 +362,17 @@ the rounds it would have saved on the others. On 2026-12-10 over every workspace
 50 rejects at the defaults, 0 changed verdicts, 99 rounds saved (bar 0.5: 65 rejects, 0 changed, 160 rounds); with 1 pair or a 1% bar it would have dropped 2
 parked stack items. Why: 60% of rejects were perf regressions (87 by 5% or more) that paid the full gate battery
 first; gates took 106 of the 293 non-kept job-hours (opus §1.4, P5; neon C4).
+**Background fill** (lib/boxfill.ts, `boxRun.fill: {enabled, idleMin, items}`, default off, 2, []). Each item is
+`{name, box, cmd, device?, timeoutS?, results?}`: a champion re-measure, a profiling sweep, a held-out confirmation of a
+recent keep. The worker's session process looks every 30 s: when a box with items (enabled, with safeRun) has had no
+holder and no waiter, from any workspace on the lock root, for idleMin minutes, it takes the box's fill claim
+(`<lock root>/gpu/BOX/fill.claim`, one workspace at a time, lapsing after 5 min) and starts the box's next item (round
+robin, STATE/boxfill.json) as job `boxfill-NAME` through box-run: priority other, `fill` (behind every other waiter,
+whatever its priority or age), lever `fill:NAME`, stage `fill`. One item is one run, and the next starts only after
+the queue has been empty for idleMin again, so real work preempts fill at a run boundary. A fill job's end does not
+wake the agent (its row is in box-runs.jsonl) and it is not one of the agent's running jobs. Not lib/autofeed.ts: that
+makes loom_try candidates for the trial runner, which the box-run lanes do not use. Why: dualrig sat idle 15 h in 63
+gaps of 5 min or more with an empty queue, while 258 lane-hours waited on it at other times (opus §1.3, P4).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

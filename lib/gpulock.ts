@@ -52,11 +52,14 @@ export interface GpuRequest {
   devices?: string[];
   /** A short job (boxRun.shortS): ahead of longer ones of its priority, until they age (maxWaitMin). */
   short?: boolean;
+  /** Background fill (lib/boxfill.ts): behind every other waiter, whatever its priority or age. */
+  fill?: boolean;
 }
 
-export interface GpuHolder extends Required<Omit<GpuRequest, "etaMin" | "ws" | "weight" | "detached" | "expiresAt" | "devices" | "short">> {
+export interface GpuHolder extends Required<Omit<GpuRequest, "etaMin" | "ws" | "weight" | "detached" | "expiresAt" | "devices" | "short" | "fill">> {
   devices?: string[];
   short?: boolean;
+  fill?: boolean;
   ws?: string;
   weight?: number;
   detached?: boolean;
@@ -165,6 +168,7 @@ const waiterOrder = (now: number, maxWaitMin: number, yieldFromLane?: GpuLane) =
   const br = b.priority === "release";
   if (ar !== br) return ar ? -1 : 1;
   if (ar && br) return Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id);
+  if (!!a.fill !== !!b.fill) return a.fill ? 1 : -1;
   if (yieldFromLane) {
     const aYields = laneOfGpuEntry(a.who, a.purpose) === yieldFromLane;
     const bYields = laneOfGpuEntry(b.who, b.purpose) === yieldFromLane;
@@ -308,7 +312,7 @@ export function tryAcquire(stateDir: string, name: string, req: GpuRequest, opts
     try {
       me = JSON.parse(fs.readFileSync(wfile, "utf-8"));
     } catch {
-      me = { id, who: req.who, purpose: req.purpose, priority: req.priority, timing: req.timing, pid: req.pid ?? process.pid, host: os.hostname(), since: new Date().toISOString(), ...(req.etaMin !== undefined ? { etaMin: req.etaMin } : {}), ...(req.ws ? { ws: req.ws } : {}), ...(req.weight && req.weight !== 1 ? { weight: req.weight } : {}), ...(req.detached ? { detached: true } : {}), ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}), ...(devices ? { devices } : {}), ...(req.short ? { short: true } : {}) };
+      me = { id, who: req.who, purpose: req.purpose, priority: req.priority, timing: req.timing, pid: req.pid ?? process.pid, host: os.hostname(), since: new Date().toISOString(), ...(req.etaMin !== undefined ? { etaMin: req.etaMin } : {}), ...(req.ws ? { ws: req.ws } : {}), ...(req.weight && req.weight !== 1 ? { weight: req.weight } : {}), ...(req.detached ? { detached: true } : {}), ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}), ...(devices ? { devices } : {}), ...(req.short ? { short: true } : {}), ...(req.fill ? { fill: true } : {}) };
       // boxRun.maxQueuedPerLane: one lane cannot fill a box's queue (qwen38dual native queued 10+ long sweeps).
       const cap = opts.maxQueuedPerLane ?? 0;
       if (cap > 0) {

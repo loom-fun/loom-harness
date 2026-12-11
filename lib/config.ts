@@ -8,6 +8,7 @@
 
 import type { SpillCfg } from "./spill.ts";
 import type { NumericGateConfig } from "./numericgate.ts";
+import type { FillCfg } from "./boxfill.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -750,7 +751,12 @@ export interface LoomConfig {
    * tools/screen-replay.mjs, says it changes no verdict on the lanes' ledgers): a request's screen command runs first
    * under the same lock and rejects (exit 8) when no metric's best pair + slackPct reaches barPct (lib/screen.ts).
    */
-  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean; lookAhead: boolean; screen: { enabled: boolean; barPct: number; slackPct: number } };
+  /**
+   * fill (off): when a box's queue has been empty idleMin (2) minutes, the next of `items` ({name, box, cmd, device?,
+   * timeoutS?, results?}: champion re-measure, profiling sweeps, held-out confirmations) runs as job boxfill-NAME behind
+   * every other waiter, one item per empty spell (lib/boxfill.ts).
+   */
+  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean; lookAhead: boolean; screen: { enabled: boolean; barPct: number; slackPct: number }; fill: FillCfg };
   /**
    * Laptop <-> box traffic (home network data cap, user 2026-11-26; scripts/box-exec.mjs). delta: a new package or trial
    * tree is sent as an rsync delta against packages already on that box (and the last tree shipped there, kept as
@@ -1089,7 +1095,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
-    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) } },
+    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) }, fill: { enabled: false, idleMin: 2, items: [], ...(raw.boxRun?.fill ?? {}) } },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },

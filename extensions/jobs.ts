@@ -19,6 +19,7 @@ import { FINISH_JOB } from "../lib/status.ts";
 import { inFlight } from "../lib/queue.ts";
 import { track as findTrack, tracks, workerJobs } from "../lib/tracks.ts";
 import { runTag } from "../lib/boxrun.ts";
+import { FILL_PREFIX, FillWatch, fillTick } from "../lib/boxfill.ts";
 import { workspaceTag } from "../lib/lockroot.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import * as fs from "node:fs";
@@ -33,6 +34,8 @@ export default function (piBase: ExtensionAPI) {
   let timer: NodeJS.Timeout | undefined;
   let watch: PollWatch | undefined;
   let coalescer = new JobCoalescer(0);
+  const fillWatch = new FillWatch();
+  let fillCheckedAt = 0;
   /** The worker's own jobs still running (not the harness's runners, supervisor jobs or autonomous release), its tracks' too. */
   /**
    * What else runs, on every job message: a woken agent asked job_status for it next (2,008 turns of only job_status,
@@ -56,7 +59,7 @@ export default function (piBase: ExtensionAPI) {
   pi.on("turn_end", () => {
     if (!watch) return;
     const waiting = [
-      ...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-")).map((j) => `job ${j.name}`),
+      ...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-") && !j.name.startsWith(FILL_PREFIX)).map((j) => `job ${j.name}`),
       ...inFlight(cfg.stateDir).map((i) => `trial ${i.frozen.trial}`),
       // A main's tracks run their jobs in the lanes' stores: without them a main polling a lane's job was never told.
       ...tracks(cfg).flatMap((t) => workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs"))).map((j) => `job ${t.name}/${j.name}`)),
@@ -84,10 +87,21 @@ export default function (piBase: ExtensionAPI) {
         if (s.name.startsWith("supervise-")) continue; // the supervisor's own scouts and overseer report through events
         if (s.name.startsWith("autorelease-")) continue; // the autonomous release reports through events; the worker is not asked
         if (s.name.startsWith("loom-champion-check")) continue; // reports through state and a champion-failed event
+        if (s.name.startsWith(FILL_PREFIX)) continue; // background fill: its row is in box-runs.jsonl, the worker is not woken
         // A companion's answer is the head of the log; a failure carries its error.
         // loom_finish's job ends with its whole summary (every stage, the first failure's detail): a longer tail.
         const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name === FINISH_JOB || s.cmd.includes("box-run.mjs") ? 3000 : 800);
         finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: label + (s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}`) });
+      }
+      // boxRun.fill: an idle box's queue gets the next fill item (lib/boxfill.ts), checked every 30 s.
+      if (cfg.boxRun.fill.enabled && Date.now() - fillCheckedAt >= 30_000) {
+        fillCheckedAt = Date.now();
+        try {
+          for (const n of fillTick(cfg, fillWatch, (name, cmd) => store.start({ name, cmd, cwd: cfg.workspace, memoryMax: cfg.jobs.memoryMaxGB, systemdRun: true, gpu: true }), (pre) => store.list().some((j) => j.state === "running" && j.name.startsWith(pre))))
+            traceEmit("box_fill", { name: n });
+        } catch (e) {
+          traceEmit("box_fill_error", { error: String((e as Error).message).slice(0, 300) });
+        }
       }
       // One wake-up for clean CPU-job completions that land close together (jobs.coalesce); urgent ones go at once.
       for (const m of coalescer.step(Date.now(), finished, workerJobsRunning())) {

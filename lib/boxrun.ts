@@ -44,6 +44,8 @@ export interface BoxRunRequest {
   jobMeta?: string;
   /** The job's log, for the record. */
   log?: string;
+  /** Background fill (lib/boxfill.ts): queued behind every other waiter. */
+  fill?: boolean;
   /** A short paired perf screen to run first (boxRun.screen; lib/screen.ts): it can only reject. */
   screen?: { cmd: string; timeoutS?: number };
 }

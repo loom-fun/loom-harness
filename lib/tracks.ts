@@ -48,7 +48,7 @@ export function trackOf(cfg: Pick<LoomConfig, "tracks">, cwd: string, p: string)
 
 /** A job store's worker jobs: the agent's own, not the harness's runners, scouts or releases. */
 export const workerJobs = (store: JobStore) =>
-  store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-") && !j.name.startsWith("loom-champion-check"));
+  store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-") && !j.name.startsWith("loom-champion-check") && !j.name.startsWith("boxfill-"));
 
 /** Every track's running worker jobs, as "track/job" names. */
 export function trackJobsRunning(cfg: Pick<LoomConfig, "tracks">): string[] {

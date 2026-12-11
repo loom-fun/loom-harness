@@ -345,3 +345,44 @@ test("screen rule and replay: reject only when no metric's best pair + slack rea
   assert.deepEqual(rep.changed.map((c) => c.label), ["t2"], "a kept row screened out is a changed verdict");
   assert.equal(rep.roundsSaved, 1, "t1's third round; t3 passes on its latency metric");
 });
+
+test("background fill: after the box's queue has been empty idleMin, one item starts as a box-run behind every waiter; busy boxes and a lost claim start nothing", async () => {
+  const { FillWatch, fillTick, nextFillItem } = await import("../lib/boxfill.ts");
+  const { tryAcquire, release, gpuStatus } = await import("../lib/gpulock.ts");
+  const { loadConfig } = await import("../lib/config.ts");
+  const items = [{ name: "champ-remeasure", box: "dualrig", cmd: "bash champ.sh" }, { name: "prof-sweep", box: "dualrig", cmd: "bash prof.sh", device: "igpu" }];
+  const { ws } = world(false, { top: { boxRun: { fill: { enabled: true, idleMin: 2, items } } } });
+  const cfg = loadConfig(ws);
+  const sd = cfg.stateDir;
+  const watch = new FillWatch();
+  const started: Array<[string, string]> = [];
+  const start = (n: string, c: string) => started.push([n, c]);
+  const t0 = Date.parse("2026-12-10T12:00:00Z");
+  const busy = tryAcquire(sd, "dualrig", { who: "kernels", purpose: "gate", priority: "trial", timing: true });
+  assert.deepEqual(fillTick(cfg, watch, start, () => false, t0), [], "held: not idle");
+  release(sd, "dualrig", busy.id);
+  assert.deepEqual(fillTick(cfg, watch, start, () => false, t0 + 60_000), [], "empty for 0 min");
+  assert.deepEqual(fillTick(cfg, watch, start, () => false, t0 + 2 * 60_000), [], "empty for 1 min");
+  assert.deepEqual(fillTick(cfg, watch, start, () => true, t0 + 4 * 60_000), [], "a fill job of ours is running");
+  assert.deepEqual(fillTick(cfg, watch, start, () => false, t0 + 4 * 60_000), ["boxfill-champ-remeasure"]);
+  const req = JSON.parse(fs.readFileSync(started[0][1].match(/'([^']+\.json)'$/)![1], "utf-8"));
+  assert.deepEqual([req.priority, req.fill, req.stage, req.lever, req.cmd], ["other", true, "fill", "fill:champ-remeasure", "bash champ.sh"]);
+  // Another workspace on the same lock root lost the claim; the next item is round robin.
+  assert.deepEqual(fillTick(cfg, new FillWatch(), start, () => false, t0), []);
+  assert.deepEqual(fillTick(cfg, new FillWatch(), start, () => false, t0 + 3 * 60_000), [], "claimed by the first");
+  assert.equal(nextFillItem(sd, items, "dualrig")?.name, "prof-sweep");
+  // A fill waiter goes behind every other waiter, even a later one of the same priority.
+  assert.ok(tryAcquire(sd, "dualrig", { who: "x", purpose: "hold", priority: "trial", timing: true }).ok);
+  tryAcquire(sd, "dualrig", { who: "fill", purpose: "f", priority: "other", timing: true, fill: true });
+  tryAcquire(sd, "dualrig", { who: "late", purpose: "l", priority: "other", timing: true });
+  assert.deepEqual(gpuStatus(sd, "dualrig").waiters.map((w) => w.who), ["late", "fill"]);
+});
+
+test("background fill claim: one workspace per box until it lapses (by the claim's own time)", async () => {
+  const { claimFill } = await import("../lib/boxfill.ts");
+  const sd = tmp("claim-");
+  const t0 = Date.parse("2030-01-01T00:00:00Z");
+  assert.equal(claimFill(sd, "dualrig", t0), true);
+  assert.equal(claimFill(sd, "dualrig", t0 + 4 * 60_000), false);
+  assert.equal(claimFill(sd, "dualrig", t0 + 6 * 60_000), true, "lapsed after 5 min");
+});
