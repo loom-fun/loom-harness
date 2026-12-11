@@ -46,12 +46,12 @@ test("kernel stems drop shape and variant tokens, so variants of one kernel are 
 test("kernel mentions skip lane@commit and hashes, and expand one brace group", () => {
   assert.deepEqual(kernelMentions("dual-design@c4b4760 and lane @ e831bba fused @experts_combine into @hc_fused_cdu_moe_le{4,8}."), ["experts_combine", "hc_fused_cdu_moe_le4", "hc_fused_cdu_moe_le8"]);
   assert.deepEqual(kernelMentions("@deadbeef1 is a hash"), []);
+  assert.deepEqual(kernelMentions("Credits: @qwen-pflong (Stage 2) on @gdn_recur_window"), ["gdn_recur_window"]);
 });
 
-test("stems match when equal or when the shorter is a two-token prefix of the longer", () => {
+test("stems match only when equal (a short stem would absorb every longer kernel)", () => {
   assert.ok(stemsMatch("hc_fused_cdu", "hc_fused_cdu"));
-  assert.ok(stemsMatch("hc_down", "hc_down_ss"));
-  assert.ok(!stemsMatch("hc", "hc_down_ss"));
+  assert.ok(!stemsMatch("flash_next", "flash_next_matrix"));
   assert.ok(!stemsMatch("hc_down_ss", "hc_down_fused"));
 });
 
@@ -76,6 +76,8 @@ test("stage, effect and labelled lines are read from the note", () => {
   assert.equal(parseStage("KILLED at microbench rung (d) on win-rig-03 (0 wasted A/B)"), "microbench rung (d) on win-rig-03");
   assert.equal(parseStage("won microbench +60% but e2e 3-pair ABBAAB showed only +0.1%"), "e2e A/B");
   assert.equal(parseStage("cold-DRAM microbench rung (d): 0.80x"), "microbench");
+  assert.equal(parseStage("0 spills, 4/4 twins; regressed in ABBA"), "e2e A/B", "no spill is not a build failure");
+  assert.equal(parseStage("build failed: unknown op"), "build");
   assert.equal(parseEffect("unsloth-think -1.21% [-1.65%, -0.77%] worse"), "-1.21% CI [-1.65%,-0.77%]");
   assert.equal(parseEffect("regressed -8.38% at ring=32"), "-8.38%");
   assert.equal(parseEffect("no numbers"), undefined);
@@ -171,7 +173,7 @@ test("seeding imports past rejected lever notes and REJECTED.md sections, idempo
     [
       "# Rejected",
       "",
-      "## 2026-12-09 — [Qwen4] r4 Lane `hcle4`: `@hc_fused_cdu_le4` (strict 0-ULP) — **CLOSED AT HARDWARE CEILING**",
+      "## 2026-12-09 — [Qwen4] [qwen4-lanes]: r4 Lane `hcle4`: `@hc_fused_cdu_le4` (strict 0-ULP) — **CLOSED AT HARDWARE CEILING**",
       "- **Why**: +0.34% E2E < 0.5% noise.",
       "- HELD-FIXED: 123W rig3",
       "",
@@ -186,7 +188,7 @@ test("seeding imports past rejected lever notes and REJECTED.md sections, idempo
   assert.ok(hc, "the heading's kernel gives the family");
   assert.equal(hc.ts, "2026-12-09T00:00:00.000Z");
   assert.equal(hc.heldFixed, "123W rig3");
-  assert.doesNotMatch(hc.lever, /^2026/);
+  assert.match(hc.lever, /^r4 Lane hcle4:/, "without the date and the [Project] [lane]: tags");
 });
 
 test("scripts/seed-closed-doors.mjs seeds lever notes and --rejected REJECTED.md", () => {

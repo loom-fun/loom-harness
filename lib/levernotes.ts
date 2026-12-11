@@ -55,7 +55,8 @@ export function kernelStem(name: string): string | undefined {
 /** Kernel names a text cites as @name (not lane@commit, not a bare hash). */
 export function kernelMentions(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/(?<![\w-])@([A-Za-z_][A-Za-z0-9_]*(?:\{[^{}\s]*\}[A-Za-z0-9_]*)*)/g)) {
+  // Not lane@commit, and not a lane or author handle (@qwen-pflong): those continue with a hyphen.
+  for (const m of text.matchAll(/(?<![\w-])@([A-Za-z_][A-Za-z0-9_]*(?:\{[^{}\s]*\}[A-Za-z0-9_]*)*)(?![\w-])/g)) {
     if (/^[0-9a-f]{7,40}$/i.test(m[1])) continue;
     out.push(...expandBraces(m[1]));
   }
@@ -102,11 +103,12 @@ function familyFromKeys(keys: string[] | undefined): LeverFamily | undefined {
   return { stems: keys.filter((k) => k.startsWith("@")).map((k) => k.slice(1)), prefix: keys.find((k) => k.startsWith("lever:"))?.slice(6) ?? "" };
 }
 
-/** Two stems are one family when equal, or when the shorter is a token prefix of the longer with two tokens or more. */
+/**
+ * Two stems are one family when equal. (A two-token stem matching every longer one, @flash_next against every
+ * flash_next_* kernel, flagged unrelated levers on the qwen4 ledger; stems already drop the variant tokens.)
+ */
 export function stemsMatch(a: string, b: string): boolean {
-  if (a === b) return true;
-  const [s, l] = a.length <= b.length ? [a.split("_"), b.split("_")] : [b.split("_"), a.split("_")];
-  return s.length >= 2 && s.every((t, i) => l[i] === t);
+  return a === b;
 }
 
 const normLever = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -157,7 +159,7 @@ export function parseStage(text: string): string | undefined {
   }
   if (/\b(abba\w*|paired|e2e|end[- ]to[- ]end|a\/b)\b/i.test(text)) return "e2e A/B";
   if (/\b(parity|asan|gate)\b[^.;]{0,30}\b(fail\w*|mismatch\w*)/i.test(text)) return "gate";
-  if (/\b(build|compile)\b[^.;]{0,30}\bfail/i.test(text) || /\bspill(s|ed)\b/i.test(text)) return "build";
+  if (/\b(build|compile)\b[^.;]{0,30}\bfail/i.test(text)) return "build";
   if (/\b(before (any )?gpu|before building|design)\b/i.test(text)) return "design";
   return undefined;
 }
@@ -514,7 +516,8 @@ export function seedDoorsFromRejectedMd(cfg: DoorCfg, file: string): number {
     const heading = unmark(head.replace(/^#{2,3}\s+/, ""));
     const d = /(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/.exec(heading);
     const ts = d ? `${d[1]}T${d[2] ?? "00:00"}:00.000Z` : new Date(fs.statSync(file).mtimeMs).toISOString();
-    const lever = heading.replace(/^\d{4}-\d{2}-\d{2}(\s+\d{2}:\d{2})?(\s+[A-Z]{2,4})?\s*[—–-]\s*/, "");
+    // Without the date and the [Project] [lane]: tags, which would otherwise be every lever's prefix.
+    const lever = heading.replace(/^\d{4}-\d{2}-\d{2}(\s+\d{2}:\d{2})?(\s+[A-Z]{2,4})?\s*[—–-]\s*/, "").replace(/^(\[[^\]]*\]\s*)+:?\s*/, "");
     const bodyText = body.join("\n");
     const door = doorFromNote(cfg, {
       trial: `rejected-md:${createHash("sha1").update(heading).digest("hex").slice(0, 10)}`,
