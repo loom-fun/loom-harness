@@ -52,6 +52,9 @@ The current fleet (2026-12-06), for example:
 | `qwen38dual` | `qwen38dual-overseer` | `~/Projects/loom` (Claude Code) | oversees kernels and system; brief `qwen38dual/OVERSEER.md` |
 | `qwen4` | `qwen4-overseer` | `~/Projects/loom` (Claude Code) | oversees qwen4; brief `qwen4-35b/OVERSEER.md` |
 
+A lane's loom-distro.json can start with `"extends": "../loom-distro.json"` to take the project's settings (piModel,
+compaction, locks, boxes, ...) and override only what differs; the nearer file wins key by key.
+
 ## 3. Open your agents
 
 ```sh

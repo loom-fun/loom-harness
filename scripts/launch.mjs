@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { laneArgs, laneCfg, laneConflicts, laneSettings } from "../lib/laneisolation.ts";
+import { readConfigRaw } from "../lib/config.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -211,15 +212,8 @@ export function resolvePi(env, exists = fs.existsSync, home = os.homedir()) {
  * per-process flags, so ~/.pi is never touched. Isolated mode uses its own config directory.
  */
 /** The workspace's configured venv (loom-distro.json "venv", ~ expanded), if it exists. */
-function configuredVenv(workspace, exists, read, home) {
-  const f = path.join(workspace, "loom-distro.json");
-  if (!exists(f)) return undefined;
-  let v;
-  try {
-    v = JSON.parse(read(f)).venv;
-  } catch {
-    return undefined;
-  }
+function configuredVenv(workspace, rawCfg, exists, home) {
+  const v = rawCfg?.venv;
   if (typeof v !== "string" || !v) return undefined;
   const abs = v.startsWith("~/") ? path.join(home, v.slice(2)) : path.resolve(workspace, v);
   return exists(abs) ? abs : undefined;
@@ -235,9 +229,10 @@ export function plan(opts, env, cwd, { exists = fs.existsSync, home = os.homedir
   let rawCfg = {};
   if (exists(cfgPath)) {
     try {
-      rawCfg = JSON.parse(read(cfgPath)) ?? {};
-    } catch {
-      // defaults
+      rawCfg = readConfigRaw(cfgPath, read);
+    } catch (e) {
+      // A broken extends chain is refused; an unreadable file itself means defaults, as before.
+      if (/extends/.test(e.message)) throw e;
     }
   }
   if (rawCfg?.prompt?.appendAgentsLoom === false) appendAgentsLoom = false;
@@ -255,7 +250,7 @@ export function plan(opts, env, cwd, { exists = fs.existsSync, home = os.homedir
     notes.push(`isolated pi config: ${dir}`);
   }
   // The agent's own builds, microbenchmarks and profiles use the SDK its trials use: the configured venv first.
-  const venv = configuredVenv(workspace, exists, read, home);
+  const venv = configuredVenv(workspace, rawCfg, exists, home);
   if (venv) {
     runEnv.LOOM_VENV = venv;
     runEnv.PATH = env.PATH ? `${venv}/bin${path.delimiter}${env.PATH}` : `${venv}/bin`;

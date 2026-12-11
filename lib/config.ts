@@ -1196,14 +1196,54 @@ function withEnv(raw: Record<string, any>): Record<string, any> {
 export function loadConfig(cwd: string, agentDir?: string): LoomConfig {
   for (const dir of [cwd, agentDir]) {
     if (!dir) continue;
+    const file = path.join(dir, "loom-distro.json");
+    let raw: Record<string, any>;
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, "loom-distro.json"), "utf-8"));
-      return resolveConfig(withEnv(raw), { cwd });
+      raw = JSON.parse(fs.readFileSync(file, "utf-8"));
     } catch {
-      // try the next location
+      continue; // try the next location
     }
+    // A broken extends chain (a cycle, a missing parent) is refused, not silently replaced by defaults.
+    if (raw?.extends !== undefined) raw = readConfigRaw(file);
+    return resolveConfig(withEnv(raw), { cwd });
   }
   return resolveConfig(withEnv({}), { cwd });
+}
+
+const isPlainObject = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** `over` on top of `base`: objects merge key by key, anything else (arrays, null, scalars) from `over` replaces. */
+export function deepMerge(base: Record<string, any>, over: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = isPlainObject(v) && isPlainObject(out[k]) ? deepMerge(out[k], v) : v;
+  return out;
+}
+
+/**
+ * A loom-distro.json with its `extends` chain applied: `"extends": "../loom-distro.json"` (a path relative to the file
+ * that names it) puts the file on top of its parent, merged deep, the child winning, so a project's lanes share
+ * piModel, thinking, compaction, locks, boxes and the rest from one file. Chains are allowed; a cycle or a missing or
+ * unreadable parent throws. Relative paths inside an inherited file still resolve from the workspace that loads it.
+ */
+export function readConfigRaw(file: string, read: (f: string) => string = (f) => fs.readFileSync(f, "utf-8")): Record<string, any> {
+  const chain: string[] = [];
+  const load = (f: string): Record<string, any> => {
+    const abs = path.resolve(f);
+    if (chain.includes(abs)) throw new Error(`loom-distro.json: extends cycle ${[...chain, abs].join(" -> ")}`);
+    chain.push(abs);
+    let raw: any;
+    try {
+      raw = JSON.parse(read(abs));
+    } catch (e) {
+      throw new Error(chain.length > 1 ? `loom-distro.json: ${chain[chain.length - 2]} extends ${abs}, which cannot be read: ${(e as Error).message}` : `${abs}: ${(e as Error).message}`);
+    }
+    if (!isPlainObject(raw)) throw new Error(`${abs}: not a JSON object`);
+    if (raw.extends === undefined) return raw;
+    if (typeof raw.extends !== "string" || !raw.extends) throw new Error(`${abs}: "extends" must be a path to another loom-distro.json`);
+    const { extends: parent, ...own } = raw;
+    return deepMerge(load(path.resolve(path.dirname(abs), parent)), own);
+  };
+  return load(file);
 }
 
 /** The harness's own root directory ({harness} in command templates), e.g. for scripts/loom/perf_decode.py. */
