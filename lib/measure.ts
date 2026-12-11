@@ -151,7 +151,8 @@ export function usableRounds(rounds: Round[], armDiffC: number): { used: Round[]
   return { used, dropped: rounds.length - used.length };
 }
 
-export function decide(rounds: Round[], cfg: LoomConfig, confidence = 0.95, floors: Record<string, number> = {}): Decided {
+/** `up`: whether a metric is better higher (default by its name, lib/stats.ts); a recipe can name its own (lib/recipe.ts). */
+export function decide(rounds: Round[], cfg: LoomConfig, confidence = 0.95, floors: Record<string, number> = {}, up: (metric: string) => boolean = higherIsBetter): Decided {
   const { used, dropped } = usableRounds(rounds, cfg.measure.armDiffC);
   const keys = new Set<string>();
   for (const r of used) for (const k of Object.keys(r.trial)) if (k in r.champ) keys.add(k);
@@ -165,7 +166,7 @@ export function decide(rounds: Round[], cfg: LoomConfig, confidence = 0.95, floo
     comparisons[k] = comparePaired(
       has.map((r) => r.champ[k]),
       has.map((r) => r.trial[k]),
-      { floorPct: floors[k] ?? cfg.noiseFloorPct, higherIsBetter: higherIsBetter(k), confidence },
+      { floorPct: floors[k] ?? cfg.noiseFloorPct, higherIsBetter: up(k), confidence },
     );
   }
   const entries = Object.entries(comparisons);
@@ -186,7 +187,7 @@ export function decide(rounds: Round[], cfg: LoomConfig, confidence = 0.95, floo
   // gains must resolve at least so far, its named losses stay within their bounds, any other loss as measure.tradeoff.
   const at = cfg.measure.approvedTrade;
   if (worse && at) {
-    const gain = (k: string, c: PairedComparison) => (higherIsBetter(k) ? c.deltaPct : -c.deltaPct);
+    const gain = (k: string, c: PairedComparison) => (up(k) ? c.deltaPct : -c.deltaPct);
     const losses = entries.filter(([k, c]) => c.verdict === "worse" && vetoes(k)).map(([k, c]) => ({ metric: k, pct: -gain(k, c) })).sort((a, b) => b.pct - a.pct);
     const named = losses.filter((l) => l.metric in at.losses);
     const others = losses.filter((l) => !(l.metric in at.losses));
@@ -202,7 +203,7 @@ export function decide(rounds: Round[], cfg: LoomConfig, confidence = 0.95, floo
     }
   }
   if (worse && tr && tr.ratio > 0) {
-    const gain = (k: string, c: PairedComparison) => (higherIsBetter(k) ? c.deltaPct : -c.deltaPct);
+    const gain = (k: string, c: PairedComparison) => (up(k) ? c.deltaPct : -c.deltaPct);
     const gains = entries.filter(([k, c]) => isPrimary(k) && c.verdict === "better").map(([k, c]) => ({ metric: k, pct: gain(k, c) })).sort((a, b) => b.pct - a.pct);
     const losses = entries.filter(([k, c]) => c.verdict === "worse" && vetoes(k)).map(([k, c]) => ({ metric: k, pct: -gain(k, c) })).sort((a, b) => b.pct - a.pct);
     const openPrimary = !cfg.measure.anyPrimaryWins && entries.some(([k, c]) => isPrimary(k) && c.verdict === "inconclusive");
