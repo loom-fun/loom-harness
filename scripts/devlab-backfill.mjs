@@ -14,7 +14,6 @@ import { loadConfig } from "../lib/config.ts";
 import { loadDevlabRuns, saveDevlabRuns } from "../lib/devlabstore.ts";
 import {
   DEFAULT_CONFIRM_QUEUE_PATH,
-  DEFAULT_QWEN38_HANDOFF_MD,
   ingestBatchArtifacts,
   resolveLaneStateDir,
 } from "../lib/devlabingest.ts";
@@ -49,7 +48,10 @@ for (const rec of runs) {
   const isCompleted = rec.status === "completed" || rec.status === "cleaned" || live?.status === "completed";
   if (!isCompleted || !rec.runId) continue;
 
-  const targetStateDir = resolveLaneStateDir(rec.workspace, cfg.stateDir);
+  const lanes = cfg.devlab.lanes;
+  const targetStateDir = resolveLaneStateDir(rec.workspace, cfg.stateDir, lanes);
+  // A run of a lane with its own state directory is that workspace's: not this one's screen and confirm queues.
+  const ownQueues = !(rec.workspace && lanes[rec.workspace]?.stateDir);
   const artDir = path.join(targetStateDir, "devlab", "artifacts", rec.batchId);
   fs.mkdirSync(artDir, { recursive: true });
   const hasFiles = fs.readdirSync(artDir).length > 0;
@@ -60,9 +62,10 @@ for (const rec of runs) {
     runRec: rec,
     artDir,
     experimentsJsonlPath: path.join(targetStateDir, "experiments.jsonl"),
-    screenQueuePath: rec.workspace === "qwen38" ? undefined : path.join(cfg.stateDir, "devlab", "screen_queue.json"),
-    confirmQueuePath: rec.workspace === "qwen38" ? undefined : DEFAULT_CONFIRM_QUEUE_PATH,
-    qwen38HandoffMdPath: DEFAULT_QWEN38_HANDOFF_MD,
+    screenQueuePath: ownQueues ? path.join(cfg.stateDir, "devlab", "screen_queue.json") : undefined,
+    confirmQueuePath: ownQueues ? DEFAULT_CONFIRM_QUEUE_PATH : undefined,
+    lanes,
+    devices: cfg.devlab.devices,
   });
   for (const v of ing.verdicts) {
     const deltaStr = Object.entries(v.metrics)

@@ -5,12 +5,14 @@
 // candidates (not already confirmed on rig3) into rig3_confirm_queue.jsonl.
 //
 // Usage:
-//   node --disable-warning=ExperimentalWarning scripts/devlab-rejudge.mjs WORKSPACE [--dry-run]
+//   node --disable-warning=ExperimentalWarning scripts/devlab-rejudge.mjs WORKSPACE [--dry-run] [--scratch DIR]
+//
+// --scratch DIR: a campaign's scratch directory whose pkg_<name> packages are the screened candidates (source "sweep").
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { loadConfig } from "../lib/config.ts";
+import { defaultDevlabLane, loadConfig } from "../lib/config.ts";
 import { loadDevlabRuns } from "../lib/devlabstore.ts";
 import { TRADE_REBUILD_INSTRUCTION } from "../lib/devlab.ts";
 import { DEFAULT_CONFIRM_QUEUE_PATH, DEFAULT_TRADE_REBUILDS_PATH, parseDevlabArtifactsDir } from "../lib/devlabingest.ts";
@@ -25,9 +27,10 @@ const artsRoot = path.join(cfg.stateDir, "devlab", "artifacts");
 const expPath = path.join(cfg.stateDir, "experiments.jsonl");
 const sqPath = path.join(cfg.stateDir, "devlab", "screen_queue.json");
 const directResPath = path.join(os.homedir(), ".cache", "loom-harness", "devlab", "rig3_direct_results.jsonl");
-const ovScratch = path.join(os.homedir(), ".cache", "loom-scratch", "overnight-perf-20261202");
+const scratchIdx = args.indexOf("--scratch");
+const ovScratch = scratchIdx >= 0 && args[scratchIdx + 1] ? path.resolve(args[scratchIdx + 1]) : "";
 
-// Build lookup for local pkg_dir + source tag (both screen_queue.json and overnight-perf-20261202)
+// Build lookup for local pkg_dir + source tag (screen_queue.json and the --scratch campaign's packages)
 const pkgLookup = new Map();
 if (fs.existsSync(sqPath)) {
   try {
@@ -37,7 +40,7 @@ if (fs.existsSync(sqPath)) {
     }
   } catch {}
 }
-if (fs.existsSync(ovScratch)) {
+if (ovScratch && fs.existsSync(ovScratch)) {
   for (const d of fs.readdirSync(ovScratch)) {
     if (d.startsWith("pkg_")) {
       const shortName = d.slice(4);
@@ -64,7 +67,7 @@ if (fs.existsSync(artsRoot)) {
     const artDir = path.join(artsRoot, batchId);
     if (!fs.statSync(artDir).isDirectory()) continue;
     const runRec = runsByBatch.get(batchId);
-    const parsed = parseDevlabArtifactsDir(artDir);
+    const parsed = parseDevlabArtifactsDir(artDir, { lanes: cfg.devlab.lanes, devices: cfg.devlab.devices, laneHint: runRec?.workspace });
     for (const v of parsed) {
       if (v.kind !== "screen") continue;
       const slug = slugifyCandidate(v.trialHint);
@@ -83,7 +86,7 @@ if (fs.existsSync(artsRoot)) {
           kind: "screen",
           rejudged: true,
           backend: "devlab",
-          lane: "inkling2",
+          lane: runRec?.workspace ?? defaultDevlabLane(cfg.devlab.lanes),
           label: v.trialHint,
           batchId,
           prNumber: runRec?.prNumber,

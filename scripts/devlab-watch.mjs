@@ -190,7 +190,7 @@ watchChild.on("exit", () => {
     const pushScript = path.join(HARNESS_ROOT, "scripts", "devlab-push-candidate.py");
     for (const del of plan.deleteBranches) {
       spawnSync("python3", [pushScript, "delete-branch", "--repo", del.repo, "--branch", del.branch,
-        "--baseline-repo", cfg.devlab.baselineRepo || "loom-fun/unsloth-Inkling-2-Mini-loom"], { encoding: "utf-8" });
+        ...(cfg.devlab.baselineRepo ? ["--baseline-repo", cfg.devlab.baselineRepo] : [])], { encoding: "utf-8" });
     }
     if (plan.closePr) {
       cur.status = "cleaned";

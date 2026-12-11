@@ -21,6 +21,7 @@ import {
   type DevlabRunRecord,
   type DevlabScreenMetricDelta,
 } from "./devlab.ts";
+import { type DevlabConfig, defaultDevlabLane } from "./config.ts";
 import { slugifyCandidate } from "./rig3worker.ts";
 import {
   checkRunnerDecodeCollapse,
@@ -177,9 +178,36 @@ function extractServeErrorSnippet(jdir: string): string | undefined {
   return undefined;
 }
 
-/** Parse all `devlab-*` job directories inside an artifact directory into structured verdicts. */
-export function parseDevlabArtifactsDir(artDir: string): ParsedJobVerdict[] {
+/**
+ * The lane a job belongs to: the devlab.lanes name in its `sab-<lane>-` job name, else `hint` (its run's workspace),
+ * else the first primary lane.
+ */
+function jobLane(jobName: string, lanes: DevlabConfig["lanes"], hint?: string): string | undefined {
+  const named = Object.keys(lanes).sort((a, b) => b.length - a.length).find((n) => jobName.startsWith(`sab-${n}-`));
+  return named ?? (hint && lanes[hint] ? hint : defaultDevlabLane(lanes)) ?? hint;
+}
+
+/** A job name less its `sab-screen-` or `sab-<lane>-` prefix and a non-default `<device>-` after it: the trial. */
+function trialOfJob(jobName: string, lanes: DevlabConfig["lanes"], devices: string[]): string {
+  if (jobName.startsWith("sab-screen-")) return jobName.slice("sab-screen-".length);
+  const lane = Object.keys(lanes).sort((a, b) => b.length - a.length).find((n) => jobName.startsWith(`sab-${n}-`));
+  if (!lane) return jobName;
+  const rest = jobName.slice(`sab-${lane}-`.length);
+  const dev = devices.slice(1).find((d) => rest.startsWith(`${d}-`));
+  return dev ? rest.slice(dev.length + 1) : rest;
+}
+
+/**
+ * Parse all `devlab-*` job directories inside an artifact directory into structured verdicts. `lanes`/`devices`
+ * (devlab.lanes, devlab.devices) name the job prefixes and each lane's decode floors; `laneHint`: the run's workspace.
+ */
+export function parseDevlabArtifactsDir(
+  artDir: string,
+  opts: { lanes?: DevlabConfig["lanes"]; devices?: DevlabConfig["devices"]; laneHint?: string } = {},
+): ParsedJobVerdict[] {
   if (!fs.existsSync(artDir)) return [];
+  const lanes = opts.lanes ?? {};
+  const deviceNames = Object.keys(opts.devices ?? {});
   const subdirs = fs.readdirSync(artDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => path.join(artDir, d.name));
@@ -195,7 +223,7 @@ export function parseDevlabArtifactsDir(artDir: string): ParsedJobVerdict[] {
     let summary: any = {};
     try { if (fs.existsSync(sumPath)) summary = JSON.parse(fs.readFileSync(sumPath, "utf-8")); } catch {}
     const jobName = String(summary.job || path.basename(jdir).replace(/^devlab-/, ""));
-    const trialHint = jobName.replace(/^sab-screen-/, "").replace(/^sab-inkling2-/, "").replace(/^sab-qwen38-/, "").replace(/^sab-qwen4-(?:r9700-)?/, "");
+    const trialHint = trialOfJob(jobName, lanes, deviceNames);
     const runner = typeof summary.runner === "string" ? summary.runner : undefined;
     const resMap: Record<string, string> = summary.results || {};
 
@@ -350,12 +378,12 @@ export function parseDevlabArtifactsDir(artDir: string): ParsedJobVerdict[] {
 
     // Check runner telemetry degradation AND decode-collapse gate (<50% median or < model floor -> DEGRADED_RUNNER!)
     const tel = checkTelemetryDegraded(readRunnerTelemetry(jdir));
-    const laneGuess = jobName.toLowerCase().includes("qwen") ? "qwen38" : "inkling2";
+    const laneGuess = jobLane(jobName, lanes, opts.laneHint);
     const collapse = checkRunnerDecodeCollapse({
       decode: [...(mf.decode || []), ...(ms.decode || [])],
       decode_2k: [...(mf.decode_2k || []), ...(ms.decode_2k || [])],
       decode_32k: [...(mf.decode_32k || []), ...(ms.decode_32k || [])],
-    }, laneGuess);
+    }, laneGuess, laneGuess ? lanes[laneGuess]?.decodeFloors : undefined);
     const runnerIsDegraded = tel.degraded || collapse.degraded;
     const degradedReasons = [...tel.reasons, ...collapse.reasons];
     if (runner && process.env.LOOM_DISTRO_TEST !== "1") {
@@ -382,7 +410,7 @@ export function parseDevlabArtifactsDir(artDir: string): ParsedJobVerdict[] {
       }
     }
 
-    // A/A calibration jobs (aa-*, aa-mn-*, aa-r*, aa-cal*, qwen-aa-cal*) MUST NEVER be judged as candidates or queued to rig3!
+    // A/A calibration jobs (aa-*, aa-mn-*, aa-r*, aa-cal*, <lane>-aa-cal*) MUST NEVER be judged as candidates or queued to rig3!
     const isAaCalibration = /(?:^|[-_])aa[-_]/i.test(jobName) || /(?:^|[-_])aa[-_]/i.test(trialHint);
     // Verify from actual perf_*.jsonl rows whether `--seed` matched nonces were genuinely used (`"nonce": "seed ..."`)!
     const matchedNonce = [...funFiles, ...stgFiles].some((fp) => {
@@ -433,32 +461,13 @@ export function parseDevlabArtifactsDir(artDir: string): ParsedJobVerdict[] {
  * enqueues `PASS_TO_RIG3` winners into `rig3_confirm_queue.jsonl`.
  * Returns `ok: false` if 0 job verdicts were parsed (blocking PR cleanup!).
  */
-export const DEFAULT_QWEN38_STATE_DIR = path.join(
-  os.homedir(), "Projects", "loom", "work", "qwen38flash", ".loom-distro",
-);
-export const DEFAULT_QWEN38_HANDOFF_MD = path.join(
-  os.homedir(), ".cache", "loom-harness", "devlab", "handoff-qwen38.md",
-);
-export const DEFAULT_QWEN4_STATE_DIR = path.join(
-  os.homedir(), "Projects", "loom", "work", "qwen4-35b", ".loom-distro",
-);
-export const DEFAULT_QWEN4_HANDOFF_MD = path.join(
-  os.homedir(), ".cache", "loom-harness", "devlab", "handoff-qwen4.md",
-);
-
-/** Resolve the target workspace `.loom-distro` directory for a DevLab run's lane (strict isolation!). */
+/** The state directory (.loom-distro) a DevLab run's verdicts go to: its lane's devlab.lanes stateDir, else the ingesting workspace's. */
 export function resolveLaneStateDir(
   workspace: string | undefined,
   defaultStateDir: string,
-  overrides?: { qwen38StateDir?: string; qwen4StateDir?: string },
+  lanes: DevlabConfig["lanes"] = {},
 ): string {
-  if (workspace === "qwen4") {
-    return overrides?.qwen4StateDir || DEFAULT_QWEN4_STATE_DIR;
-  }
-  if (workspace === "qwen38") {
-    return overrides?.qwen38StateDir || DEFAULT_QWEN38_STATE_DIR;
-  }
-  return defaultStateDir;
+  return (workspace && lanes[workspace]?.stateDir) || defaultStateDir;
 }
 
 export const DEFAULT_TRADE_REBUILDS_PATH = path.join(
@@ -472,8 +481,9 @@ export function ingestBatchArtifacts(opts: {
   screenQueuePath?: string;
   confirmQueuePath?: string;
   tradeRebuildsPath?: string;
-  qwen38HandoffMdPath?: string;
-  qwen4HandoffMdPath?: string;
+  /** devlab.lanes: the run's lane's handoff, kbench directory and confirm pattern, and every lane's job prefixes. */
+  lanes?: DevlabConfig["lanes"];
+  devices?: DevlabConfig["devices"];
 }): {
   ok: boolean;
   parsedJobs: number;
@@ -481,8 +491,11 @@ export function ingestBatchArtifacts(opts: {
   verdicts: ParsedJobVerdict[];
   reason: string;
 } {
+  const lanes = opts.lanes ?? {};
+  const laneName = opts.runRec.workspace && lanes[opts.runRec.workspace] ? opts.runRec.workspace : defaultDevlabLane(lanes);
+  const lane = laneName ? lanes[laneName] : undefined;
   // Fast-path for packed `kbench` artifacts (`kbench_results.json`): ingest per-kernel times into
-  // experiments.jsonl (kind="kbench") and route ready 4-rung manifests to ~/.cache/loom-scratch/inkling2/agents/kbench_results/!
+  // experiments.jsonl (kind="kbench") and write ready 4-rung manifests to the lane's kbenchDir.
   const kbFiles: string[] = [];
   if (fs.existsSync(opts.artDir)) {
     const stack = [opts.artDir];
@@ -497,8 +510,8 @@ export function ingestBatchArtifacts(opts: {
   }
   if (kbFiles.length > 0) {
     const nowIso = new Date().toISOString();
-    const outAgentDir = path.join(os.homedir(), ".cache", "loom-scratch", "inkling2", "agents", "kbench_results");
-    fs.mkdirSync(outAgentDir, { recursive: true });
+    const outAgentDir = lane?.kbenchDir || "";
+    if (outAgentDir) fs.mkdirSync(outAgentDir, { recursive: true });
     let kbCount = 0;
     const kbPassers: ParsedJobVerdict[] = [];
     for (const kf of kbFiles) {
@@ -516,18 +529,20 @@ export function ingestBatchArtifacts(opts: {
           fs.mkdirSync(path.dirname(opts.experimentsJsonlPath), { recursive: true });
           fs.appendFileSync(opts.experimentsJsonlPath, JSON.stringify(evRec) + "\n", "utf-8");
           const slug = String(r.label || "cand").replace(/[^a-zA-Z0-9._-]/g, "-");
-          fs.writeFileSync(path.join(outAgentDir, `${slug}.json`), JSON.stringify({
-            loads: r.loads, pathTaken: r.pathTaken, kbench: r.kbench, amdahl: r.amdahl,
-            meta: { label: r.label, card: r.card, ladderPass: Boolean(r.ladderPass), prNumber: opts.runRec.prNumber, ts: nowIso },
-          }, null, 2) + "\n");
+          if (outAgentDir) {
+            fs.writeFileSync(path.join(outAgentDir, `${slug}.json`), JSON.stringify({
+              loads: r.loads, pathTaken: r.pathTaken, kbench: r.kbench, amdahl: r.amdahl,
+              meta: { label: r.label, card: r.card, ladderPass: Boolean(r.ladderPass), prNumber: opts.runRec.prNumber, ts: nowIso },
+            }, null, 2) + "\n");
+          }
           if (r.ladderPass) {
             kbPassers.push({
-              jobName: `kbench-${r.label}`, trialHint: String(r.label), runner: "strix",
+              jobName: `kbench-${r.label}`, trialHint: String(r.label), runner: Object.keys(opts.devices ?? {})[0],
               kind: "profile", decision: "PROFILE_OK", reason: `kbench pass speedup=${r.kbench?.measuredSpeedup}x amdahl=${r.amdahl?.amdahlGainPct}%`,
               metrics: [],
             });
-            // Auto-enqueue A5/A6/A7 Evidence-Ladder passers straight into rig3_confirm_queue.jsonl at release priority!
-            if (opts.confirmQueuePath && /a5|a6|a7|far_prefill|moe_decode|pair4spec|longdec/i.test(String(r.label || ""))) {
+            // Ladder passers the lane names (kbenchConfirm) go straight into the confirm queue at release priority.
+            if (opts.confirmQueuePath && lane?.kbenchConfirm && new RegExp(lane.kbenchConfirm, "i").test(String(r.label || ""))) {
               fs.mkdirSync(path.dirname(opts.confirmQueuePath), { recursive: true });
               fs.appendFileSync(opts.confirmQueuePath, JSON.stringify({
                 id: `confirm-kb-${slug}-${Date.now().toString(36)}`,
@@ -552,12 +567,12 @@ export function ingestBatchArtifacts(opts: {
         parsedJobs: kbCount,
         passers: kbPassers,
         verdicts: kbPassers,
-        reason: `ingested ${kbCount} kbench result(s) (${kbPassers.length} ladder-pass) -> ${outAgentDir}`,
+        reason: `ingested ${kbCount} kbench result(s) (${kbPassers.length} ladder-pass)${outAgentDir ? ` -> ${outAgentDir}` : ""}`,
       };
     }
   }
 
-  const verdicts = parseDevlabArtifactsDir(opts.artDir);
+  const verdicts = parseDevlabArtifactsDir(opts.artDir, { lanes, devices: opts.devices, laneHint: opts.runRec.workspace });
   if (verdicts.length === 0) {
     return { ok: false, parsedJobs: 0, passers: [], verdicts: [], reason: `no parseable summary.json/gates.json found in ${opts.artDir}` };
   }
@@ -643,7 +658,8 @@ export function ingestBatchArtifacts(opts: {
       continue;
     }
 
-    if (v.kind === "screen" || opts.runRec.workspace === "qwen38" || opts.runRec.workspace === "qwen4") {
+    const handoffPath = opts.runRec.workspace ? lanes[opts.runRec.workspace]?.handoff : undefined;
+    if (v.kind === "screen" || handoffPath) {
       const dedupeKey = `${opts.runRec.runId || opts.runRec.batchId}:${label}`;
       if (!existingKeys.has(dedupeKey)) {
         const expRow = {
@@ -670,11 +686,8 @@ export function ingestBatchArtifacts(opts: {
         existingKeys.add(dedupeKey);
       }
 
-      // Qwen3.8 / Qwen4 overseer handoff note (one line per finished job, never queued onto Inkling's rig3 confirm queue!)
-      if (opts.runRec.workspace === "qwen38" || opts.runRec.workspace === "qwen4") {
-        const handoffPath = opts.runRec.workspace === "qwen4"
-          ? (opts.qwen4HandoffMdPath || DEFAULT_QWEN4_HANDOFF_MD)
-          : (opts.qwen38HandoffMdPath || DEFAULT_QWEN38_HANDOFF_MD);
+      // A lane with a handoff gets one line per finished job there, never the trade or confirm queues.
+      if (handoffPath) {
         fs.mkdirSync(path.dirname(handoffPath), { recursive: true });
         const line = `- ${nowIso} | PR#${opts.runRec.prNumber} | run=${opts.runRec.runId || "?"} | job=${v.jobName} | verdict=${v.decision} (${v.reason}) | runner=${v.runner || "?"} | artifacts=${v.jobDir}`;
         const prev = fs.existsSync(handoffPath) ? fs.readFileSync(handoffPath, "utf-8") : "";

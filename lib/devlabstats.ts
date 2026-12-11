@@ -7,12 +7,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-/** Per-model absolute decode floor (tok/s): any session below floor triggers DEGRADED_RUNNER! */
-export const MODEL_DECODE_FLOOR_TPS: Record<string, Record<string, number>> = {
-  inkling2: { decode: 40.0, decode_2k: 28.0, decode_32k: 25.0 },
-  qwen38:   { decode: 25.0, decode_2k: 18.0, decode_32k: 14.0 },
-  default:  { decode: 25.0, decode_2k: 18.0, decode_32k: 14.0 },
-};
+/** Absolute decode floors (tok/s) of a lane without its own (devlab.lanes.NAME.decodeFloors): below one, DEGRADED_RUNNER. */
+export const DEFAULT_DECODE_FLOOR_TPS: Record<string, number> = { decode: 25.0, decode_2k: 18.0, decode_32k: 14.0 };
 
 export const DEFAULT_RUNNER_HEALTH_PATH = path.join(
   os.homedir(), ".cache", "loom-harness", "devlab", "runner_health.json",
@@ -40,9 +36,10 @@ export interface RunnerHealthStore {
  */
 export function checkRunnerDecodeCollapse(
   sessionsByMetric: Record<string, number[]>,
-  lane: string = "inkling2",
+  lane = "",
+  laneFloors: Record<string, number> = {},
 ): { degraded: boolean; code?: "DEGRADED_RUNNER"; reasons: string[] } {
-  const floors = MODEL_DECODE_FLOOR_TPS[lane] ?? MODEL_DECODE_FLOOR_TPS.default;
+  const floors = Object.keys(laneFloors).length ? laneFloors : DEFAULT_DECODE_FLOOR_TPS;
   const reasons: string[] = [];
   for (const mk of ["decode", "decode_2k", "decode_32k"] as const) {
     const vals = (sessionsByMetric[mk] || []).filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
@@ -53,7 +50,7 @@ export function checkRunnerDecodeCollapse(
       if (vals.length >= 2 && v < 0.5 * med) {
         reasons.push(`${mk} session collapsed to ${v.toFixed(1)} tok/s (< 50% of job median ${med.toFixed(1)} tok/s)`);
       } else if (v < floor) {
-        reasons.push(`${mk} session ${v.toFixed(1)} tok/s < absolute floor ${floor.toFixed(1)} tok/s (${lane})`);
+        reasons.push(`${mk} session ${v.toFixed(1)} tok/s < absolute floor ${floor.toFixed(1)} tok/s${lane ? ` (${lane})` : ""}`);
       }
     }
   }

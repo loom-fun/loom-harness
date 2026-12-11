@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { ingestBatchArtifacts, parseDevlabArtifactsDir } from "../lib/devlabingest.ts";
 import type { DevlabRunRecord } from "../lib/devlab.ts";
+import { loadConfig } from "../lib/config.ts";
+import { writeFleetConfig } from "./helpers.ts";
 
 test("devlab-push-candidate.py recursively copies nested program/ dirs (Qwen3.8) and catches undefined @g_ kernel symbols", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-push-nested-"));
@@ -170,96 +172,102 @@ test("screen rule: uses 1.5x observed max|A/A| bands + between-job A/A CI inflat
   assert.equal(realDrop.decision, "REJECT");
 });
 
-test("qwen38 lane isolation: routes verdicts/artifacts strictly to qwen38flash/.loom-distro + devlab-to-qwen38.md, never work/inkling2", async () => {
+test("lane isolation: a lane with its own stateDir and handoff gets its verdicts there and a line per job, never the ingesting workspace's", async () => {
   const { resolveLaneStateDir } = await import("../lib/devlabingest.ts");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-qwen-iso-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-lane-iso-"));
   try {
-    const inkDir = path.join(dir, "inkling2", ".loom-distro");
-    const qwenDir = path.join(dir, "qwen38flash", ".loom-distro");
-    const handoffMd = path.join(dir, "devlab-to-qwen38.md");
-    assert.equal(resolveLaneStateDir("qwen38", inkDir, { qwen38StateDir: qwenDir }), qwenDir);
-    assert.equal(resolveLaneStateDir("inkling2", inkDir, { qwen38StateDir: qwenDir }), inkDir);
+    writeFleetConfig(dir);
+    const { lanes, devices } = loadConfig(dir).devlab;
+    const homeDir = path.join(dir, "alpha", ".loom-distro");
+    const betaDir = path.join(dir, "beta", ".loom-distro");
+    const handoffMd = path.join(dir, "handoff-beta.md");
+    assert.equal(resolveLaneStateDir("beta", homeDir, lanes), betaDir);
+    assert.equal(resolveLaneStateDir("alpha", homeDir, lanes), homeDir);
+    assert.equal(resolveLaneStateDir("beta", homeDir), homeDir, "no lanes configured: the ingesting workspace's own");
 
-    const artDir = path.join(qwenDir, "devlab", "artifacts", "auto-qwen38-p1-1822");
-    const jdir = path.join(artDir, "devlab-sab-qwen38-base-profile");
+    const artDir = path.join(betaDir, "devlab", "artifacts", "auto-beta-p1-1822");
+    const jdir = path.join(artDir, "devlab-sab-beta-base-profile");
     fs.mkdirSync(path.join(jdir, "gates_staging"), { recursive: true });
     fs.writeFileSync(path.join(jdir, "summary.json"), JSON.stringify({
-      job: "sab-qwen38-base-profile", runner: "X2-LA03-S01-D02",
+      job: "sab-beta-base-profile", runner: "X2-LA03-S01-D02",
       results: { "func:staging": "PASS", "gates:staging:full": "PASS" },
     }));
     fs.writeFileSync(path.join(jdir, "gates_staging", "gates.json"), JSON.stringify({ verdict: "PASS", seconds: 420 }));
 
     const runRec: DevlabRunRecord = {
-      batchId: "auto-qwen38-p1-1822", workspace: "qwen38", prNumber: 1822, prBranch: "exp/loom-distro-auto-qwen38-p1-1822",
+      batchId: "auto-beta-p1-1822", workspace: "beta", prNumber: 1822, prBranch: "exp/loom-distro-auto-beta-p1-1822",
       runId: 47023190617, author: "example-user", priority: "perf", jobKind: "timing-free", status: "completed",
       jobCount: 1, createdAt: "2026-12-03T03:00:00Z",
-      trials: [{ trial: "base-profile", candidateRepo: "loom-fun/unsloth-Qwen3.8-Flash-Next-loom", candidateBranch: "93d2bc98bcb2d770c241d26bbed4f7a355b8af38" }],
+      trials: [{ trial: "base-profile", candidateRepo: "example-org/beta-model-loom", candidateBranch: "93d2bc98bcb2d770c241d26bbed4f7a355b8af38" }],
     };
     const ing = ingestBatchArtifacts({
       runRec, artDir,
-      experimentsJsonlPath: path.join(qwenDir, "experiments.jsonl"),
-      qwen38HandoffMdPath: handoffMd,
+      experimentsJsonlPath: path.join(betaDir, "experiments.jsonl"),
+      lanes, devices,
     });
     assert.equal(ing.ok, true);
-    assert.equal(fs.existsSync(path.join(inkDir, "experiments.jsonl")), false);
-    assert.match(fs.readFileSync(path.join(qwenDir, "experiments.jsonl"), "utf8"), /"lane":"qwen38"/);
-    assert.match(fs.readFileSync(handoffMd, "utf8"), /PR#1822 \| run=47023190617 \| job=sab-qwen38-base-profile \| verdict=GATES_PASS/);
+    assert.equal(ing.verdicts[0].trialHint, "base-profile");
+    assert.equal(fs.existsSync(path.join(homeDir, "experiments.jsonl")), false);
+    assert.match(fs.readFileSync(path.join(betaDir, "experiments.jsonl"), "utf8"), /"lane":"beta"/);
+    assert.match(fs.readFileSync(handoffMd, "utf8"), /PR#1822 \| run=47023190617 \| job=sab-beta-base-profile \| verdict=GATES_PASS/);
 
-    // qwen4 lane isolation + model_not_found in gates_staging.out MUST classify as INFRA_ERROR (not model GATES_FAIL)!
-    const q4Dir = path.join(dir, "qwen4-35b", ".loom-distro");
-    const q4Md = path.join(dir, "devlab-to-qwen4.md");
-    assert.equal(resolveLaneStateDir("qwen4", inkDir, { qwen4StateDir: q4Dir }), q4Dir);
-    const q4Art = path.join(q4Dir, "devlab", "artifacts", "auto-qwen4-p0-1942");
-    const q4Jdir = path.join(q4Art, "devlab-sab-qwen4-q4-dev3-gates-r2");
-    fs.mkdirSync(path.join(q4Jdir, "gates_staging"), { recursive: true });
-    fs.writeFileSync(path.join(q4Jdir, "summary.json"), JSON.stringify({
-      job: "sab-qwen4-q4-dev3-gates-r2", runner: "X2-LA03-S01-D06",
+    // gamma lane isolation + model_not_found in gates_staging.out MUST classify as INFRA_ERROR (not model GATES_FAIL)!
+    const gDir = path.join(dir, "gamma", ".loom-distro");
+    const gMd = path.join(dir, "handoff-gamma.md");
+    assert.equal(resolveLaneStateDir("gamma", homeDir, lanes), gDir);
+    const gArt = path.join(gDir, "devlab", "artifacts", "auto-gamma-p0-1942");
+    const gJdir = path.join(gArt, "devlab-sab-gamma-q4-dev3-gates-r2");
+    fs.mkdirSync(path.join(gJdir, "gates_staging"), { recursive: true });
+    fs.writeFileSync(path.join(gJdir, "summary.json"), JSON.stringify({
+      job: "sab-gamma-q4-dev3-gates-r2", runner: "X2-LA03-S01-D06",
       results: { "gates:staging:full": "GATES FAIL level=full 135s" },
     }));
-    fs.writeFileSync(path.join(q4Jdir, "gates_staging", "gates.json"), JSON.stringify({ verdict: "FAIL", seconds: 135 }));
-    fs.writeFileSync(path.join(q4Jdir, "gates_staging.out"), `LOOM ERROR {'message': "model 'example-user-unsloth-Qwen4-35B-A3B-loom' was not found", 'code': 'model_not_found', 'type': 'loom_route_error'}\n`);
-    const q4Run: DevlabRunRecord = {
-      batchId: "auto-qwen4-p0-1942", workspace: "qwen4", prNumber: 1942, prBranch: "exp/loom-distro-auto-qwen4-p0-1942",
+    fs.writeFileSync(path.join(gJdir, "gates_staging", "gates.json"), JSON.stringify({ verdict: "FAIL", seconds: 135 }));
+    fs.writeFileSync(path.join(gJdir, "gates_staging.out"), `LOOM ERROR {'message': "model 'example-user-gamma-model-loom' was not found", 'code': 'model_not_found', 'type': 'loom_route_error'}\n`);
+    const gRun: DevlabRunRecord = {
+      batchId: "auto-gamma-p0-1942", workspace: "gamma", prNumber: 1942, prBranch: "exp/loom-distro-auto-gamma-p0-1942",
       runId: 47262865427, author: "example-user", priority: "critical", jobKind: "timing-free", status: "completed",
       jobCount: 1, createdAt: "2026-12-04T03:56:00Z",
-      trials: [{ trial: "q4-dev3-gates-r2", candidateRepo: "example-user/Qwen4-35B-A3B-loom", candidateBranch: "eac1d0ba83a59e61de5c44d0a85e820083713700" }],
+      trials: [{ trial: "q4-dev3-gates-r2", candidateRepo: "example-user/gamma-model-loom", candidateBranch: "eac1d0ba83a59e61de5c44d0a85e820083713700" }],
     };
-    const q4Ing = ingestBatchArtifacts({
-      runRec: q4Run, artDir: q4Art,
-      experimentsJsonlPath: path.join(q4Dir, "experiments.jsonl"),
-      qwen4HandoffMdPath: q4Md,
+    const gIng = ingestBatchArtifacts({
+      runRec: gRun, artDir: gArt,
+      experimentsJsonlPath: path.join(gDir, "experiments.jsonl"),
+      lanes, devices,
     });
-    assert.equal(q4Ing.ok, true);
-    assert.equal(q4Ing.verdicts[0].decision, "INFRA_ERROR");
-    assert.match(fs.readFileSync(q4Md, "utf8"), /PR#1942 \| run=47262865427 \| job=sab-qwen4-q4-dev3-gates-r2 \| verdict=INFRA_ERROR/);
+    assert.equal(gIng.ok, true);
+    assert.equal(gIng.verdicts[0].decision, "INFRA_ERROR");
+    assert.match(fs.readFileSync(gMd, "utf8"), /PR#1942 \| run=47262865427 \| job=sab-gamma-q4-dev3-gates-r2 \| verdict=INFRA_ERROR/);
 
-    // Profile job with `profile:staging: "3 tables"` (PR #1963 format!) MUST parse dec/pf2k/pf8k as PROFILE_OK!
-    const profArt = path.join(q4Dir, "devlab", "artifacts", "auto-qwen4-r9700-p1-1963");
-    const profJdir = path.join(profArt, "devlab-sab-qwen4-r9700-r9700-optw5-prof");
+    // Profile job with `profile:staging: "3 tables"` (PR #1963 format!) MUST parse dec/pf2k/pf8k as PROFILE_OK; the
+    // non-default device after the lane prefix is not part of the trial.
+    const profArt = path.join(gDir, "devlab", "artifacts", "auto-gamma-dgpu-p1-1963");
+    const profJdir = path.join(profArt, "devlab-sab-gamma-dgpu-dgpu-optw5-prof");
     fs.mkdirSync(profJdir, { recursive: true });
     fs.writeFileSync(path.join(profJdir, "summary.json"), JSON.stringify({
-      job: "sab-qwen4-r9700-r9700-optw5-prof", runner: "ephemeral-devlab-sm-01-02-r9700s-3",
+      job: "sab-gamma-dgpu-dgpu-optw5-prof", runner: "ephemeral-devlab-sm-01-02-dgpus-3",
       results: { "profile:staging": "3 tables" },
     }));
     fs.writeFileSync(path.join(profJdir, "profile_staging_dec.json"), JSON.stringify({ scenario: "dec", busy_ms: 2759.7, kernels: [{ kernel: "flash_next_project_qkv", ms: 279.44 }] }));
     fs.writeFileSync(path.join(profJdir, "profile_staging_pf2k.json"), JSON.stringify({ scenario: "pf2k", busy_ms: 1420.5, kernels: [{ kernel: "g_gemm_q4", ms: 410.2 }] }));
     fs.writeFileSync(path.join(profJdir, "profile_staging_pf8k.json"), JSON.stringify({ scenario: "pf8k", busy_ms: 5610.1, kernels: [{ kernel: "g_gemm_q4", ms: 1605.0 }] }));
     const profRun: DevlabRunRecord = {
-      batchId: "auto-qwen4-r9700-p1-1963", workspace: "qwen4", prNumber: 1963, prBranch: "exp/loom-distro-auto-qwen4-r9700-p1-1963",
+      batchId: "auto-gamma-dgpu-p1-1963", workspace: "gamma", prNumber: 1963, prBranch: "exp/loom-distro-auto-gamma-dgpu-p1-1963",
       runId: 47274745736, author: "example-user", priority: "perf", jobKind: "timing-free", status: "completed",
       jobCount: 1, createdAt: "2026-12-04T05:40:00Z",
-      trials: [{ trial: "r9700-optw5-prof", candidateRepo: "example-user/inkling2-loom-candidates", candidateBranch: "2fa6fb2fd92a520fcb99691ffd6522fa48bd37e5" }],
+      trials: [{ trial: "dgpu-optw5-prof", candidateRepo: "example-user/alpha-loom-candidates", candidateBranch: "2fa6fb2fd92a520fcb99691ffd6522fa48bd37e5" }],
     };
     const profIng = ingestBatchArtifacts({
       runRec: profRun, artDir: profArt,
-      experimentsJsonlPath: path.join(q4Dir, "experiments.jsonl"),
-      qwen4HandoffMdPath: q4Md,
+      experimentsJsonlPath: path.join(gDir, "experiments.jsonl"),
+      lanes, devices,
     });
     assert.equal(profIng.ok, true);
     assert.equal(profIng.verdicts[0].decision, "PROFILE_OK");
+    assert.equal(profIng.verdicts[0].trialHint, "dgpu-optw5-prof");
     assert.equal(Object.keys(profIng.verdicts[0].profileScenarios || {}).length, 3);
     assert.match(profIng.verdicts[0].reason, /ok=3\/3.*dec:2759\.7ms.*pf2k:1420\.5ms.*pf8k:5610\.1ms/);
-    assert.match(fs.readFileSync(q4Md, "utf8"), /PR#1963 \| run=47274745736 \| job=sab-qwen4-r9700-r9700-optw5-prof \| verdict=PROFILE_OK/);
+    assert.match(fs.readFileSync(gMd, "utf8"), /PR#1963 \| run=47274745736 \| job=sab-gamma-dgpu-dgpu-optw5-prof \| verdict=PROFILE_OK/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -86,22 +86,25 @@ test("computeAaCalibrationTable computes p95 |delta|, outlier rate, runner sprea
   assert.equal(shouldInjectStandingAa(20), true);
 });
 
-test("checkRunnerDecodeCollapse catches Qwen #1861 3-5x collapse (7.8-17.5 tok/s) as DEGRADED_RUNNER and quarantines runner for timed jobs overnight", () => {
-  // Qwen #1861 real collapse pattern on D01/D03: 7.8-17.5 tok/s vs 43.7 tok/s median!
-  const bad = checkRunnerDecodeCollapse({ decode: [43.5, 43.8, 17.5, 43.7, 7.8, 43.6] }, "qwen38");
+test("checkRunnerDecodeCollapse catches PR #1861's 3-5x collapse (7.8-17.5 tok/s) as DEGRADED_RUNNER and quarantines runner for timed jobs overnight", () => {
+  // PR #1861's real collapse pattern on D01/D03: 7.8-17.5 tok/s vs 43.7 tok/s median!
+  const bad = checkRunnerDecodeCollapse({ decode: [43.5, 43.8, 17.5, 43.7, 7.8, 43.6] }, "beta");
   assert.equal(bad.degraded, true);
   assert.equal(bad.code, "DEGRADED_RUNNER");
   assert.ok(bad.reasons.some((r) => r.includes("collapsed to 17.5") || r.includes("collapsed to 7.8")));
 
   // Clean runner (D06) passes cleanly
-  const clean = checkRunnerDecodeCollapse({ decode: [43.5, 43.8, 43.4, 43.7, 43.6, 43.9] }, "qwen38");
+  const clean = checkRunnerDecodeCollapse({ decode: [43.5, 43.8, 43.4, 43.7, 43.6, 43.9] }, "beta");
+  // A lane's own floors replace the defaults: 30 tok/s is fine by the default 25 but below a lane floor of 40.
+  assert.equal(checkRunnerDecodeCollapse({ decode: [30, 30.2] }, "beta").degraded, false);
+  assert.match(checkRunnerDecodeCollapse({ decode: [30, 30.2] }, "alpha", { decode: 40 }).reasons[0], /< absolute floor 40\.0 tok\/s \(alpha\)/);
   assert.equal(clean.degraded, false);
 
   // Per-runner health score & 8h timed-job quarantine
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-rhealth-"));
   const hp = path.join(tmp, "runner_health.json");
   const t0 = Date.parse("2026-12-03T09:00:00Z");
-  const eBad = recordRunnerOutcome("X2-LA03-S04-D03", false, { reason: "Qwen #1861 7.8 tok/s collapse", nowMs: t0, healthPath: hp });
+  const eBad = recordRunnerOutcome("X2-LA03-S04-D03", false, { reason: "PR #1861 7.8 tok/s collapse", nowMs: t0, healthPath: hp });
   const eGood = recordRunnerOutcome("X2-LA03-S04-D06", true, { nowMs: t0, healthPath: hp });
   assert.equal(eBad.score, 0);
   assert.equal(eGood.score, 1);
