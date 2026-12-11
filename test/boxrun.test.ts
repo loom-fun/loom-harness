@@ -167,3 +167,17 @@ test("devices: a run takes only its device's lock (both or none: every device); 
   assert.match(bad.stderr, /box dualrig has no device egpu: its devices are igpu, r9700 \(or both\)/);
   assert.equal(acquires().length, 3, "never queued");
 });
+
+test("queue fairness: a lane with boxRun.maxQueuedPerLane runs queued for the box is refused at once (exit 7)", async () => {
+  const { tryAcquire } = await import("../lib/gpulock.ts");
+  const { ws, remote } = world(false, { top: { boxRun: { maxQueuedPerLane: 2 } } });
+  fs.writeFileSync(path.join(remote, "ok.sh"), "true\n");
+  const sd = path.join(ws, ".loom-distro");
+  const w = (who: string) => ({ who, purpose: "sweep", priority: "quality" as const, timing: true });
+  assert.ok(tryAcquire(sd, "dualrig", w("ds-perf")).ok, "the box is busy");
+  assert.ok(!tryAcquire(sd, "dualrig", w("kernels/bench")).ok);
+  assert.ok(!tryAcquire(sd, "dualrig", w("kernels/bench")).ok);
+  const r = run(ws, { cmd: `bash ${remote}/ok.sh` });
+  assert.equal(r.status, 7, r.stdout + r.stderr);
+  assert.match(r.stdout, /kernels\/bench already has 2 job\(s\) queued for dualrig[\s\S]*t1: refused: this lane already has/);
+});

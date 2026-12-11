@@ -105,6 +105,7 @@ export function describeExit(rc: number): string {
   if (rc === 97) return "refused: the box is short of memory, disk or too hot";
   if (rc === 3 || rc === 4) return "refused by the preflight (missing or broken script)";
   if (rc === 5) return "refused: its dry run failed";
+  if (rc === 7) return "refused: this lane already has boxRun.maxQueuedPerLane runs queued for the box";
   if (rc === 124 || rc === 137) return "timed out";
   return `failed (exit ${rc})`;
 }

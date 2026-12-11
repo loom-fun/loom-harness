@@ -736,6 +736,12 @@ export interface LoomConfig {
   /** maxWaitMin: a waiter waiting longer goes ahead of higher priorities (lib/gpulock.ts; 0: off). */
   gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[] };
   /**
+   * job_start box: on a safeRun box (scripts/box-run.mjs). maxQueuedPerLane (2; 0 off): a lane's queued runs per box
+   * device, more are refused at once (exit 7) instead of flooding the queue. shortS (180): a run with timeoutS at or
+   * under it goes ahead of longer ones of its priority until they age (gpuLocks.maxWaitMin).
+   */
+  boxRun: { maxQueuedPerLane: number; shortS: number };
+  /**
    * Laptop <-> box traffic (home network data cap, user 2026-11-26; scripts/box-exec.mjs). delta: a new package or trial
    * tree is sent as an rsync delta against packages already on that box (and the last tree shipped there, kept as
    * trees/.basis): unchanged files are copied box-side and changed ones sent as differences, not whole (a package is
@@ -1073,6 +1079,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
+    boxRun: { maxQueuedPerLane: 2, shortS: 180, ...(raw.boxRun ?? {}) },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },

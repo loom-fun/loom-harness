@@ -366,6 +366,12 @@ never overtakes it. box-run takes `BOX:DEV` for `device: DEV`, every device for 
 the box does not declare before queueing. gpu-locks.log rows carry `devices`; `loom-pi gpu status` shows a line per
 device. Why: dualrig logged 264 h of lock wait against 72 h of hold behind one coarse lock while jobs already named
 their device (neon C3).
+**Box queue fairness** (`boxRun.maxQueuedPerLane`, default 2, 0 off; `boxRun.shortS`, default 180). A lane (the
+request's `who`, workspace/track) may have at most maxQueuedPerLane runs waiting per box device; one more is refused at
+once (box-run exit 7, "queue it again when one of them has started") rather than queued. A run whose `timeoutS` is at
+most shortS goes ahead of longer runs of its own priority (never across priorities); a longer one that has waited past
+`gpuLocks.maxWaitMin` still goes ahead of it, so sweeps are never starved. Why: on dualrig one lane queued 10+ long
+sweeps and two lanes' runs were killed after 72-95 min still in the queue (neon C3).
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then

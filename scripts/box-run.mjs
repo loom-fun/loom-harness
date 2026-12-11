@@ -15,7 +15,7 @@ if (!ws || !boxName || !reqFile) {
 }
 const { loadConfig, lockDevices } = await import("../lib/config.ts");
 const { findBox } = await import("../lib/box.ts");
-const { acquire } = await import("../lib/gpulock.ts");
+const { acquire, QueueFullError } = await import("../lib/gpulock.ts");
 const { emitEvent } = await import("../lib/events.ts");
 const br = await import("../lib/boxrun.ts");
 
@@ -70,12 +70,21 @@ if (req.dryRun) {
 }
 
 // 2. The box's queue: the harness GPU lock for this box (or its device), by priority (loom-pi gpu status BOX shows it).
-const lock = await acquire(
-  cfg.stateDir,
-  lockName,
-  { who: req.who, purpose: req.cmd.slice(0, 120), priority: req.priority, timing: true },
-  { maxWaitMin: cfg.gpuLocks.maxWaitMin, pollMs: test ? 50 : 5000, onWait: (why, pos) => say(`queued for ${lockName}: position ${pos} (${why})`) },
-);
+// A short run (boxRun.shortS) goes ahead of longer ones of its priority; a lane's queued runs are capped per device.
+const short = !!req.timeoutS && req.timeoutS <= cfg.boxRun.shortS;
+let lock;
+try {
+  lock = await acquire(
+    cfg.stateDir,
+    lockName,
+    { who: req.who, purpose: req.cmd.slice(0, 120), priority: req.priority, timing: true, ...(short ? { short } : {}) },
+    { maxWaitMin: cfg.gpuLocks.maxWaitMin, maxQueuedPerLane: cfg.boxRun.maxQueuedPerLane, pollMs: test ? 50 : 5000, onWait: (why, pos) => say(`queued for ${lockName}: position ${pos} (${why})`) },
+  );
+} catch (e) {
+  if (!(e instanceof QueueFullError)) throw e;
+  say(e.message);
+  finish(7, "; queue it again when one of them has started");
+}
 let rc = 1;
 try {
   // 3. A detached run, then wait for it; a dropped connection does not lose it.
