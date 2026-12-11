@@ -451,6 +451,16 @@ They are GPU lock names like any other, so lanes queue for them instead of claim
 job, whose end wakes them holding the lock), then holds a detached lock (lib/gpulock.ts detachHolder) for N minutes
 (default 240) or until `loom-pi gpu release NAME ID`; `loom-pi gpu status NAME` shows holder and queue. `lock
 --hold-min N` does the same without waiting. The lanes' system prompt says so.
+**The "cli" transport** (lib/transport-cli.ts, `cli.machines`; docs/submit.md). A loom_submit step for a machine the
+harness has no ssh box entry for (a leased Windows machine, say) runs through an external CLI that the config describes as
+argv templates: `start` (the step's command on stdin, a detached job named after the step's tag), `wait` (exits with
+the job's code, or `waitTimeoutRc` while it runs; `exitPattern` tells the job's exit from the CLI's own failure), `fetch`,
+`kill`, and `log` (the job's full log, fetched so every LOOM_PAIR line survives a long run). The step first queues on the
+machine's GPU lock (`gpuLocks.lockOnly`, at most `cli.lockTimeoutMin`, then exit 7 busy), holds it for the whole job and
+releases it after. A wait that fails on ssh is retried (the job runs on) three times before exit 255; a job still
+running at the step's `timeoutS` is killed (exit 124); a job that vanished is 255; missing configuration is 3. Why: lanes
+claimed these machines with hand-rolled lock directories and BUSY retries, and contention or ssh drops caused about
+20-25% of one project's failed jobs. A worked configuration is in templates/recipes/qwen4/.
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then
