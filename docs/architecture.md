@@ -396,6 +396,13 @@ starts (lib/platform.ts localEnv); box commands keep the box's own env lines. `l
 pi process, so its manual builds and profiles use its trials' SDK. With `trial.sdkPreflight` (default on) a local trial
 is refused, with an infra event, when loom-compile on that PATH or $LOOM_VENV/bin/loom-serve belongs to an install with
 a different hrx-loom than the configured venv (lib/sdkcheck.ts).
+Agents in herdr (docs/terminal-mux.md): lib/mux.ts is the one place that types into, reads and drives panes (tmux `%N`
+or herdr pane id, `w5:pA` included, or agent name); `ping` reports an agent mid-turn as busy, not as an error. `loom-pi
+pane new` (lib/herdrlaunch.ts) starts pi on the workspace's `piModel` and `thinking` (refused with no model), in the
+caller's herdr workspace, Claude with its folder pre-trusted and its own session id, and records every agent in
+`~/.cache/loom-harness/agents.json` (lib/agents.ts). `pane list|close|rename|move|keys|answer|relaunch|restore` work
+from that registry and herdr's `agent.list`, reconciled on every read; relaunch and restore never start a live agent
+twice and name an unnamed one again instead. Overseers' cheat sheet: claude/skills/loom-overseer/SKILL.md.
 
 ## What the worker sees
 

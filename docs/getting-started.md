@@ -20,15 +20,20 @@ A **workspace** is a directory with a `loom-distro.json` (start from `config/loo
 writes one). One herdr **workspace** per project holds that project's agents, one tab each:
 
 ```sh
-loom-pi pane new NAME DIR --herdr-workspace PROJECT -- --model provider/main-model --thinking xhigh
+loom-pi pane new NAME DIR --herdr-workspace PROJECT
 ```
 
 - `NAME` is the agent's name: lowercase letters, digits, `-` and `_` (herdr's rule). Everything else addresses it by
   this name: `loom-pi pane ...`, mail and posts.
-- `DIR` is the workspace. `--herdr-workspace` is the herdr workspace (created when missing; default: DIR's parent
-  folder name). Everything after `--` goes to pi; add `--continue` to pick up that workspace's last conversation.
-- It opens a tab `NAME`, starts loom-pi there, trusts the folder for pi, sets the agent's mail role to `NAME`, and
-  names it in herdr once it is up. The agent then waits for its first message:
+- `DIR` is the workspace. `--herdr-workspace` is the herdr workspace (created when missing). Without it the agent goes
+  into the herdr workspace you run the command from (`$HERDR_WORKSPACE_ID`), and outside herdr into one named after
+  DIR's parent folder.
+- pi runs on `piModel` (a `provider/id`) and `thinking` from DIR's `loom-distro.json`. Everything after `--` goes to
+  pi and wins (`-- --model provider/main-model --thinking xhigh`); with no model in either, `pane new` refuses
+  instead of starting pi on its global default. Add `--continue` to pick up that workspace's last conversation.
+- It opens a tab `NAME`, starts loom-pi there, trusts the folder for pi, sets the agent's mail role to `NAME`, names
+  it in herdr once it is up, and records it in `~/.cache/loom-harness/agents.json` (name, project, folder, model) for
+  `pane list`, `relaunch` and `restore`. The agent then waits for its first message:
 
 ```sh
 loom-pi pane ping NAME "Read KICKOFF.md, then start the work queue."
@@ -41,6 +46,11 @@ loom-pi pane new qwen4-overseer ~/Projects/loom --herdr-workspace qwen4 --kind c
 ```
 
 With `--kind claude`, herdr starts Claude Code in the new tab and names it; the arguments after `--` go to claude.
+The folder is trusted for Claude first (`~/.claude.json`), so its folder-trust dialog does not stop the start, and
+the session gets its own id (`--session-id`), so `loom-pi pane relaunch NAME --resume` finds it again.
+
+Overseers: copy the cheat sheet into Claude Code once, `cp -r claude/skills/loom-overseer ~/.claude/skills/` (or into
+`~/Projects/loom/.claude/skills/` for sessions started there).
 
 The current fleet (2026-12-06), for example:
 
@@ -77,6 +87,7 @@ draft and they do not wake an agent for nothing.
 ## 4. See what they are doing without opening them
 
 ```sh
+loom-pi pane list [PROJECT]          # every agent: name, project, pane, state, folder; "gone" = recorded, not live
 loom-pi pane state kernels           # idle / working / blocked, and any draft in its input
 loom-pi pane read kernels --lines 40 # its screen
 loom-pi pane wait kernels            # block until it is idle, done or blocked
@@ -104,7 +115,13 @@ loom-pi tell --rule "TEXT"  # a standing rule it keeps for the rest of the run
 loom-pi queue add "TITLE" --detail "..."   # work items, done in order; loom-pi queue lists them
 ```
 
-Or from anywhere, by name: `loom-pi pane ping NAME "TEXT"` (types it in; refuses over a draft or a dialog).
+Or from anywhere, by name: `loom-pi pane ping NAME "TEXT"` (types it in; refuses over a draft or a dialog; an agent
+mid-turn has no input box, so ping says it is busy and types nothing: use `tell`, which reaches it on wake). One
+overseer reaches another the same way: `loom-pi pane ping qwen4-overseer "TEXT"`.
+
+A dialog in an agent's pane (pi's "Remember this?", a Claude permission prompt): `loom-pi pane answer NAME yes|no|esc`.
+Keys: `loom-pi pane keys NAME ctrl+c` (herdr's names; tmux's `C-c`, `Escape`, `Enter` are translated). Tidy up with
+`loom-pi pane rename NAME NEW`, `move NAME WORKSPACE` (keeps the name) and `close NAME` (also forgets it).
 
 When an agent needs you it says so: a `question` or `stalled` event (`loom-pi status`, `loom-pi digest`), or a
 `loom_block` it raised (an approval with its recommendation). Answer with `loom-pi tell` in its workspace; the
@@ -145,6 +162,8 @@ loom-pi pause --reason "TEXT"   # in the workspace: it checkpoints and writes a 
 loom-pi resume                  # checks what changed while paused, then continues
 ```
 
-To restart an agent: quit it in its pane (`ctrl+c` twice), then `loom-pi pane new NAME DIR ... -- ... --continue`
-in a new tab, or plain `loom-pi DIR -- --continue` in the same pane. `loom-pi reload` loads new harness code into
+To restart an agent: quit it in its pane (`ctrl+c` twice), then `loom-pi pane relaunch NAME --resume` (same folder,
+model, name and mail role, its last session), or plain `loom-pi DIR -- --continue` in the same pane. After an OOM or a
+herdr restart, `loom-pi pane restore` brings back every recorded agent of the project you are in (`--all`: every
+project), resumed; an agent that is still live is left alone, and one herdr brought back unnamed is named again. `loom-pi reload` loads new harness code into
 running agents at a safe moment.

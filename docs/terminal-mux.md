@@ -13,7 +13,7 @@ covers everything below.
 | Sessions that survive a closed terminal | server | server (`herdr server` headless) | |
 | ...and a restart | lost | layout restored; pi and Claude resume their session | |
 | Layout | sessions, windows, panes | workspaces, tabs, panes | |
-| Pane address | `%N`, fixed for the pane's life | `w1:p2`, changes when a pane moves workspace; agent names (`agent.list`) | name agents, address them by name |
+| Pane address | `%N`, fixed for the pane's life | `w1:p2` (past nine in letters: `w5:pA`), changes when a pane moves workspace; agent names (`agent.list`), lost when the agent exits | name agents, address them by name; a registry to name them again (below) |
 | Type into a pane | `send-keys` | `pane.send_text`, `pane.send_keys` | |
 | Never type over a human draft | no | no (herdr #4001, won't fix) | `paneDraft` check before typing (`lib/mux.ts`) |
 | Read a screen | `capture-pane` | `pane.read` (visible, recent) | |
@@ -23,6 +23,7 @@ covers everything below.
 | A session's own pane | `$TMUX_PANE` | `$HERDR_PANE_ID` | `myRole` reads both (`lib/mail.ts`) |
 | Lab boxes | a pane running `ssh` | the same, or `herdr --remote ssh://` (installs herdr on the box) | keep `ssh` in a pane |
 | Attention | window bell | toasts and system notifications on blocked and done | |
+| Key names | `C-x`, `M-x`, `Enter`, `Escape` | `ctrl+x`, `alt+x`, `enter`, `esc` | `loom-pi pane keys` takes either |
 | Keys, mouse, zoom, copy mode, indexed windows | `.tmux.conf` | `[keys]` (prefix, bindings, 1-9 jumps), mouse-native, `prefix+z`, `prefix+[` | port the prefix and split keys |
 | Clipboard on GNOME Terminal (no OSC 52) | `copy-command wl-copy` | `wl-copy`/`xclip` locally, OSC 52 only over SSH | |
 
@@ -53,6 +54,35 @@ message landed, idle when the run ended; blocked while a confirm dialog waited a
 released when pi quit. One gap: pi's project-trust prompt comes before pi loads extensions, so herdr still says idle
 there; `loom-pi pane state` reports it blocked from the screen.
 
+## Overseers (Claude Code sessions supervising lanes)
+
+Overseer transcripts from 12-06 to 12-10 showed 35 `herdr --help` lookups, guessed commands (`herdr list`,
+`loom-pi pane list`), tmux key names, a 12-call hunt for another overseer, 3-5 lanes started on the wrong model, two
+failed Claude launches and names lost after an OOM and after moves (`~/.cache/improve-round3/opus.md` 1.1). So
+`loom-pi pane` covers what they need, all by agent name or pane id:
+
+- `list [PROJECT]`: every herdr agent (name, project, pane, state, folder) and recorded agents that are gone.
+- `ping`: an agent mid-turn has no input box; that is reported as busy (exit 0, "use `loom-pi tell`, its inbox
+  reaches it on wake"), not as an error. A draft or a blocking dialog is still refused.
+- `close`, `rename` (the agent and its tab), `move TARGET WORKSPACE` (a new tab there, or a new workspace; the name
+  is set again when the move dropped it), `keys` (tmux spellings translated), `answer yes|no|esc` (pi and Claude select
+  dialogs: the cursor goes to the first yes-like or no-like option, then enter; nothing is sent without a dialog).
+- `new`: pi on the workspace's `piModel` and `thinking` unless given, refused with no model; the caller's herdr
+  workspace (`$HERDR_WORKSPACE_ID`) unless `--herdr-workspace`; `--kind claude` pre-trusts the folder in
+  `~/.claude.json` (`projects[dir].hasTrustDialogAccepted`, skipped when it or a folder above is trusted) and starts
+  Claude on its own `--session-id`.
+- The registry, `~/.cache/loom-harness/agents.json` (`$LOOM_AGENTS_FILE`; lib/agents.ts): `new` records name, kind,
+  project, folder, arguments, mail env and session id. Every read is reconciled with `agent.list` (pane, project and
+  session taken from herdr), and `relaunch NAME [--resume]` / `restore [PROJECT] [--all]` never start a live agent
+  twice: live by name is left; an unnamed agent of the same kind in the same folder (herdr restored the process, not
+  the name) is named again, told apart by tab label when several share a folder, else left for a human. `close`
+  forgets the agent, so restore does not bring back what was closed on purpose. `--resume` continues pi's latest
+  session in its folder and Claude's recorded session id.
+
+Claude Code reads the cheat sheet `claude/skills/loom-overseer/SKILL.md`; install it with
+`cp -r claude/skills/loom-overseer ~/.claude/skills/`. It is not under `skills/`: that directory is pi's, loaded into
+every lane.
+
 ## Order of work
 
 1. `lib/mux.ts` ping over both (done), used by autorelease, release-lane (no direct `tmux send-keys` left) and mail
@@ -69,3 +99,4 @@ there; `loom-pi pane state` reports it blocked from the screen.
    `pane wait` and `tell`. Then the herdr server set up to outlive a logout, the tmux key bindings ported, and the
    overseer itself moved last.
 6. Delete extensions/herdr.ts once a herdr release reads pi's OSC 7501 state itself.
+7. Overseer verbs and the agent registry (above; 2026-12-10).
