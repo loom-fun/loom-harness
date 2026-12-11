@@ -51,6 +51,11 @@ usage:
                               workspace LABEL (default: DIR's parent folder name; created when missing)
   loom-pi pane wait TARGET [--until idle|working|blocked|done]... [--timeout MIN]
                               wait for a herdr agent's state (default: idle, done or blocked) instead of polling
+  loom-pi watchdog [--once] [--restart] [--every S] | install
+                              from outside herdr (a systemd --user timer): herdr's server down, registered agents
+                              (~/.cache/loom-harness/agents.json) missing, lanes whose pi exited in their pane; an
+                              incident event and a ping to <project>-overseer per new problem; --restart starts dead
+                              lanes again with --continue; install prints the systemd commands (runs nothing)
   loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]
                               the work queue the agent follows, in order (no arguments: list it)
   loom-pi events [--wait] [--from N] [--type T]... [--timeout MIN] [--json]
@@ -1153,6 +1158,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     ok &&= r.ok;
   }
   process.exit(ok ? 0 : 1);
+} else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === "watchdog") {
+  // loom-pi watchdog ...: the fleet watchdog (scripts/watchdog.mjs), its arguments passed as they are.
+  const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(path.dirname(fileURLToPath(import.meta.url)), "watchdog.mjs"), ...process.argv.slice(3)], { stdio: "inherit" });
+  process.exit(r.status ?? 1);
 } else if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === "mail") {
   // loom-pi mail ...: mail between agents (scripts/mail.mjs), its arguments passed as they are.
   const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(path.dirname(fileURLToPath(import.meta.url)), "mail.mjs"), ...process.argv.slice(3)], { stdio: "inherit" });

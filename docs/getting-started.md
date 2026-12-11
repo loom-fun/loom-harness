@@ -148,3 +148,9 @@ loom-pi resume                  # checks what changed while paused, then continu
 To restart an agent: quit it in its pane (`ctrl+c` twice), then `loom-pi pane new NAME DIR ... -- ... --continue`
 in a new tab, or plain `loom-pi DIR -- --continue` in the same pane. `loom-pi reload` loads new harness code into
 running agents at a safe moment.
+
+A watchdog from outside herdr notices when herdr's server dies or an agent is gone (2026-12-08: an OOM kill took herdr
+and three projects down unnoticed). `loom-pi watchdog --once` looks now; `loom-pi watchdog install` prints the systemd
+--user commands for a timer every 2 minutes and for herdr's server in its own OOM-protected unit (it installs nothing).
+Each new problem is an incident event in the lane's workspace and a ping to `<project>-overseer`; with `--restart` a
+dead lane starts again with `--continue`. It reads the agent registry (`~/.cache/loom-harness/agents.json`).

@@ -1,0 +1,11 @@
+# Every 2 minutes, from 2 minutes after login.
+[Unit]
+Description=loom-harness fleet watchdog every 2 minutes
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
