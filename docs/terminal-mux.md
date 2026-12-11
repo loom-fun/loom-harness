@@ -80,7 +80,10 @@ failed Claude launches and names lost after an OOM and after moves (`~/.cache/im
 - `new`: pi on the workspace's `piModel` and `thinking` unless given, refused with no model; the caller's herdr
   workspace (`$HERDR_WORKSPACE_ID`) unless `--herdr-workspace`; `--kind claude` pre-trusts the folder in
   `~/.claude.json` (`projects[dir].hasTrustDialogAccepted`, skipped when it or a folder above is trusted) and starts
-  Claude on its own `--session-id`.
+  Claude on its own `--session-id`, with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in its tab's environment (`--compact-window
+  N|200k|0`, else the folder's `claudeAgent.autoCompactWindow`, else 200000; 0 leaves it unset) and, with `--state
+  FILE`..., `LOOM_OVERSEER_STATE` for its SessionStart hook (docs/supervision.md, "Overseer state"). Both are recorded
+  and given again on relaunch and restore; a Claude agent recorded without the window gets the default then.
 - The registry, `~/.cache/loom-harness/agents.json` (`$LOOM_AGENTS_FILE`; lib/agents.ts): `new` records name, kind,
   project, folder, arguments, mail env and session id. Every read is reconciled with `agent.list` (pane, project and
   session taken from herdr), and `relaunch NAME [--resume]` / `restore [PROJECT] [--all]` never start a live agent

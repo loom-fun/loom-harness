@@ -517,6 +517,15 @@ startup, resume, clear, compact, fork; a hook's stdout enters the context) print
 (colon-separated), else the folder's OVERSEER.md and OVERSEER_STATE.md. `loom-pi overseer install-hooks DIR [--state
 FILE]...` prints the fragment for DIR/.claude/settings.json and, when that file exists, the merged result (an earlier
 harness hook replaced, everything else kept); it writes nothing. Snippet: templates/overseer/claude-hooks.json.
+`loom-pi pane new --kind claude` puts `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (lib/herdrlaunch.ts claudeEnv; `--compact-window`,
+else `claudeAgent.autoCompactWindow` of the folder's loom-distro.json when it has one, else 200000; 0 unset) and with
+`--state FILE`... `LOOM_OVERSEER_STATE` into the agent's tab environment and its registry entry; relaunch/restore give
+them again and add the default window to a Claude entry recorded without one. Claude Code 2.1.308 (read from its
+binary): the variable is a token count (digits, or a k/M suffix), 100k to 1M (below: treated as 100k; above: warned
+and ignored); it takes precedence over the `autoCompactWindow` setting and `/autocompact`; the window used is
+min(model context window, value), and compaction fires at that window less a summary buffer
+(`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` lowers it further). It needs no other variable; `DISABLE_AUTO_COMPACT` or
+`DISABLE_COMPACT` would turn auto-compaction off.
 
 ## What the worker sees
 

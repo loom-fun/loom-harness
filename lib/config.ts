@@ -787,6 +787,21 @@ export interface LoomConfig {
    */
   gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[]; lockOnly?: string[] };
   /**
+   * A Claude Code agent started here by `loom-pi pane new --kind claude` (an overseer): autoCompactWindow (200000; 0: not
+   * set) goes into its environment as CLAUDE_CODE_AUTO_COMPACT_WINDOW, Claude Code's auto-compact window in tokens
+   * (100k to 1M; it takes precedence over the autoCompactWindow setting). Overseers compacted only at ~970k and re-read a
+   * median 467k context per request (2026-12-06..10); a 200k window was estimated at about half their cost.
+   */
+  claudeAgent: { autoCompactWindow: number };
+  /**
+   * Keeping machine leases alive (`loom-pi lease keep`, lib/leases.ts; nothing configured: it does nothing). list: a
+   * command printing the leases held, `MACHINE EXPIRES` per line (ISO time, UTC when it has no zone) or a JSON array of
+   * {machine, expires}; listPattern: a regex with named groups machine and expires to read another format; extend: a
+   * command with {machine} and {hours}; marginMin: extend when less is left; extendHours; machines: machines to keep
+   * besides gpuLocks.lockOnly and those with a held GPU lock. It never takes or gives back a lease.
+   */
+  leases: { list?: string; listPattern?: string; extend?: string; marginMin: number; extendHours: number; machines: string[] };
+  /**
    * job_start box: on a safeRun box (scripts/box-run.mjs). maxQueuedPerLane (2; 0 off): a lane's queued runs per box
    * device, more are refused at once (exit 7) instead of flooding the queue. shortS (180): a run with timeoutS at or
    * under it goes ahead of longer ones of its priority until they age (gpuLocks.maxWaitMin). deepPreflight (on): before
@@ -1179,6 +1194,8 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
+    claudeAgent: { autoCompactWindow: 200_000, ...(raw.claudeAgent ?? {}) },
+    leases: { marginMin: 45, extendHours: 2, machines: [], ...(raw.leases ?? {}) },
     boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) }, fill: { enabled: false, idleMin: 2, items: [], ...(raw.boxRun?.fill ?? {}) } },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },

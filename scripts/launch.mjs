@@ -55,12 +55,15 @@ usage:
                               agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
                               Enter unless a draft is there or the agent is blocked; an agent mid-turn is busy, not an
                               error (loom-pi tell reaches it on wake) (docs/terminal-mux.md)
-  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS]
+  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude [--compact-window N] [--state FILE]...] [-- ARGS]
                               start loom-pi DIR (or with --kind claude, Claude Code in DIR, e.g. the project's
                               overseer; ARGS go to claude) as a herdr agent named NAME, in a tab NAME of the caller's
                               herdr workspace (else LABEL; outside herdr, DIR's parent folder name); pi gets piModel
                               and thinking from DIR's loom-distro.json unless ARGS give them, and is refused with no
-                              model; the folder is trusted first; the agent is recorded for list/relaunch/restore
+                              model; the folder is trusted first; the agent is recorded for list/relaunch/restore;
+                              Claude gets CLAUDE_CODE_AUTO_COMPACT_WINDOW (--compact-window, else DIR's
+                              claudeAgent.autoCompactWindow, else 200000; 0: unset) and with --state
+                              LOOM_OVERSEER_STATE for its SessionStart hook (loom-pi overseer install-hooks)
   loom-pi pane wait TARGET [--until idle|working|blocked|done]... [--timeout MIN]
                               wait for a herdr agent's state (default: idle, done or blocked) instead of polling
   loom-pi pane list [PROJECT] [--json]
@@ -436,7 +439,7 @@ function options(rest, valued, bare) {
   return out;
 }
 
-const PANE_USAGE = "usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN] | list [PROJECT] [--json] | close TARGET | rename TARGET NAME | move TARGET WORKSPACE | keys TARGET KEY... | answer TARGET yes|no|esc | relaunch NAME [--resume] | restore [PROJECT] [--all] (TARGET: agent name or pane id)";
+const PANE_USAGE = "usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude [--compact-window N] [--state FILE]...] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN] | list [PROJECT] [--json] | close TARGET | rename TARGET NAME | move TARGET WORKSPACE | keys TARGET KEY... | answer TARGET yes|no|esc | relaunch NAME [--resume] | restore [PROJECT] [--all] (TARGET: agent name or pane id)";
 
 /** Trust a folder for the agent about to start there: its trust prompt would block the start (pi) or fail it (Claude). */
 async function trustFor(kind, dir) {
@@ -451,14 +454,14 @@ async function trustFor(kind, dir) {
 }
 
 /** Start a recorded agent in herdr, name it, and record where it went. Returns whether it got its name. */
-async function launchAgent({ name, dir, kind, label, workspaceId, args, sessionId }) {
+async function launchAgent({ name, dir, kind, label, workspaceId, args, sessionId, env = {} }) {
   const hl = await import("../lib/herdrlaunch.ts");
   const agents = await import("../lib/agents.ts");
   await trustFor(kind, dir);
-  const r = hl.startInHerdr({ name, dir, label, workspaceId, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: args, kind });
+  const r = hl.startInHerdr({ name, dir, label, workspaceId, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: args, kind, env });
   const recorded = kind === "claude" ? args.filter((a, i) => !(a === "--session-id" || args[i - 1] === "--session-id")) : args;
-  agents.recordAgent(agents.registryFile(), { name, kind, project: r.label, dir, args: recorded, env: { LOOM_MAIL_ROLE: name, LOOM_MAIL_PROJECT: r.label }, ...(sessionId ? { sessionId } : {}), pane: r.pane, seenAt: new Date().toISOString() });
-  console.log(`${name}: started in herdr workspace ${r.label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}${kind === "loom-pi" ? `, ${args.join(" ")}` : ""}`);
+  agents.recordAgent(agents.registryFile(), { name, kind, project: r.label, dir, args: recorded, env: { ...env, LOOM_MAIL_ROLE: name, LOOM_MAIL_PROJECT: r.label }, ...(sessionId ? { sessionId } : {}), pane: r.pane, seenAt: new Date().toISOString() });
+  console.log(`${name}: started in herdr workspace ${r.label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}${kind === "loom-pi" ? `, ${args.join(" ")}` : ""}${Object.keys(env).length ? `, ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(" ")}` : ""}`);
   if (r.named || (await hl.nameAgent({ pane: r.pane, name }))) {
     console.log(`${name}: named; reach it with loom-pi pane state|ping|wait ${name}${kind === "loom-pi" ? `, mail role ${name}` : ""}`);
     return true;
@@ -485,13 +488,21 @@ async function bringBack(mux, agents, e, view, resume) {
   }
   const hl = await import("../lib/herdrlaunch.ts");
   const { args, sessionId } = hl.agentArgs({ kind: e.kind, args: agents.relaunchArgs(e, resume), dir: e.dir });
-  return launchAgent({ name: e.name, dir: e.dir, kind: e.kind, label: e.project, args, sessionId: sessionId ?? (resume ? e.sessionId : undefined) });
+  // Its own environment again (a Claude agent's compact window and state files); the mail variables are set anew.
+  // A Claude agent recorded before it had a compact window gets its folder's (or the default) now.
+  let env = Object.fromEntries(Object.entries(e.env ?? {}).filter(([k]) => !k.startsWith("LOOM_MAIL_")));
+  if (e.kind === "claude" && !("CLAUDE_CODE_AUTO_COMPACT_WINDOW" in env)) {
+    const { loadConfig } = await import("../lib/config.ts");
+    const configured = fs.existsSync(path.join(e.dir, "loom-distro.json")) ? loadConfig(e.dir).claudeAgent.autoCompactWindow : undefined;
+    env = { ...hl.claudeEnv({ configured, dir: e.dir }), ...env };
+  }
+  return launchAgent({ name: e.name, dir: e.dir, kind: e.kind, label: e.project, args, sessionId: sessionId ?? (resume ? e.sessionId : undefined), env });
 }
 
 async function doPane(opts, cwd) {
   const mux = await import("../lib/mux.ts");
   const agents = await import("../lib/agents.ts");
-  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind"], ["--json", "--resume", "--all"]);
+  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind", "--compact-window", "--state"], ["--json", "--resume", "--all"]);
   const [sub, target, ...text] = o._;
   const noTarget = ["list", "restore"];
   if (!["state", "read", "ping", "new", "wait", "list", "close", "rename", "move", "keys", "answer", "relaunch", "restore"].includes(sub) || (!target && !noTarget.includes(sub))) throw new Error(PANE_USAGE);
@@ -504,11 +515,15 @@ async function doPane(opts, cwd) {
     const dir = findWorkspace(path.resolve(cwd, text[0] ?? "."));
     const kind = o["--kind"]?.[0] ?? "loom-pi";
     if (!["loom-pi", "claude"].includes(kind)) throw new Error("--kind is loom-pi (default) or claude");
+    if (kind !== "claude" && (o["--compact-window"] || o["--state"])) throw new Error("--compact-window and --state are for --kind claude");
     const cfg = kind === "loom-pi" ? loadConfig(dir) : undefined;
     const { args, sessionId } = hl.agentArgs({ kind, args: opts.piArgs, piModel: cfg?.piModel, thinking: cfg?.thinking, dir });
+    // A Claude agent's folder need not be a loom workspace (overseers share ~/Projects/loom): its config only when there.
+    const configured = kind === "claude" && fs.existsSync(path.join(dir, "loom-distro.json")) ? loadConfig(dir).claudeAgent.autoCompactWindow : undefined;
+    const env = kind === "claude" ? hl.claudeEnv({ flag: o["--compact-window"]?.[0], configured, state: o["--state"], dir }) : {};
     const label = o["--herdr-workspace"]?.[0];
     const workspaceId = label ? undefined : process.env.HERDR_WORKSPACE_ID;
-    if (!(await launchAgent({ name: target, dir, kind, label: label ?? path.basename(path.dirname(dir)), workspaceId, args, sessionId }))) process.exitCode = 1;
+    if (!(await launchAgent({ name: target, dir, kind, label: label ?? path.basename(path.dirname(dir)), workspaceId, args, sessionId, env }))) process.exitCode = 1;
     return;
   }
   if (sub === "list") {
