@@ -79,7 +79,7 @@ export interface Recipe {
 const TIMEOUTS: Record<StepName, number> = { stage: 600, check: 1800, build: 1800, screen: 900, bench: 3600, gate: 3600, profile: 1800, shootout: 3600, release: 3600 };
 
 /** The placeholders a recipe template may use (besides the box's vars and {harness}). */
-export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step", "variants", "scenario", "dir", "log", "files"] as const;
+export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "repo", "box", "device", "step", "variants", "scenario", "dir", "log", "files"] as const;
 
 type RecipeCfg = Pick<LoomConfig, "submit" | "boxes" | "stateDir"> & { cli?: { machines?: Record<string, { vars?: Record<string, string> }> } };
 
@@ -169,7 +169,7 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
     box,
     ...(device ? { device } : {}),
     // On this machine the default stage exports the commit's tree (git archive), so a bench alone makes a recipe.
-    ...(raw.stage ? { stage: String(raw.stage) } : local ? { stage: "mkdir -p {candDir} && git -C {workspace} archive {commit} | tar -x -C {candDir}" } : {}),
+    ...(raw.stage ? { stage: String(raw.stage) } : local ? { stage: "mkdir -p {candDir} && git -C {repo} archive {commit} | tar -x -C {candDir}" } : {}),
     candDir: String(raw.candDir ?? (local ? `${cfg.stateDir}/submit-cands/{commit}` : "~/loom-submit/{lane}/{commit}")),
     ...(raw.check ? { check: String(raw.check) } : {}),
     ...(raw.build ? { build: String(raw.build) } : {}),

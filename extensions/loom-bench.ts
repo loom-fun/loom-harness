@@ -206,7 +206,7 @@ export default function (piBase: ExtensionAPI) {
       if (!hasRecipes(cfg)) return text("loom_submit needs a recipe in loom-distro.json (submit.recipes; docs/submit.md). Nothing was queued.", { status: "refused" });
       const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
       const sub = await submitRecipe(
-        { cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) },
+        { cfg, ledger, git: new Git(defaultRunner, cfg.submit.repo, cfg.source), run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) },
         { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe: p.recipe ?? "default", env: p.env, ...(p.pairs ? { pairs: Math.max(3, Math.round(p.pairs)) } : {}), ...(p.primary?.length ? { primary: p.primary } : {}), ...(p.notes ? { notes: p.notes } : {}) },
         p.commit,
       );
@@ -239,7 +239,7 @@ export default function (piBase: ExtensionAPI) {
       if (!names.length) return text("loom_shootout needs a shootout recipe in loom-distro.json (submit.recipes, kind \"shootout\"; docs/submit.md). Nothing was queued.", { status: "refused" });
       const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
       const recipe = p.recipe ?? names[0];
-      const sub = await submitShootout({ cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) }, { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe }, p.variants ?? []);
+      const sub = await submitShootout({ cfg, ledger, git: new Git(defaultRunner, cfg.submit.repo, cfg.source), run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) }, { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe }, p.variants ?? []);
       getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe, shootout: (p.variants ?? []).length });
       return text(sub.text, { status: sub.kind, trial: sub.trial });
     },

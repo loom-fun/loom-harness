@@ -20,6 +20,6 @@ const cfg = loadConfig(ws);
 await loadTransports();
 const progress = path.join(cfg.stateDir, "submit", "releases", "run.log");
 fs.mkdirSync(path.dirname(progress), { recursive: true });
-const r = await runRelease({ cfg, git: new Git(defaultRunner, cfg.workspace, cfg.source), run: defaultRunner, log: (s) => fs.appendFileSync(progress, s) }, { ...(recipe ? { recipe } : {}), ...(commit ? { commit } : {}) });
+const r = await runRelease({ cfg, git: new Git(defaultRunner, cfg.submit.repo, cfg.source), run: defaultRunner, log: (s) => fs.appendFileSync(progress, s) }, { ...(recipe ? { recipe } : {}), ...(commit ? { commit } : {}) });
 console.log(r.text);
 process.exit(r.status === "released" || r.status === "awaiting-approval" ? 0 : 1);

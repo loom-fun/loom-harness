@@ -130,8 +130,8 @@ export async function runRecipeProfile(d: SessionDeps & { run: Runner }, input: 
   if (!champCommit) return { ok: false, text: "Not profiled: no champion and no HEAD commit.", dir: "" };
   let commit = champCommit;
   if (input.commit && input.commit !== "champion") {
-    const c = await d.run("git", ["rev-parse", "--verify", "-q", `${input.commit}^{commit}`], { cwd: cfg.workspace });
-    if (c.code !== 0) return { ok: false, text: `Not profiled: ${input.commit} is not a commit in ${cfg.workspace}.`, dir: "" };
+    const c = await d.run("git", ["rev-parse", "--verify", "-q", `${input.commit}^{commit}`], { cwd: cfg.submit.repo });
+    if (c.code !== 0) return { ok: false, text: `Not profiled: ${input.commit} is not a commit in ${cfg.submit.repo}.`, dir: "" };
     commit = c.stdout.trim();
   }
   const label = commit === champCommit ? `champion ${champState?.label ?? commit.slice(0, 10)}` : commit.slice(0, 10);

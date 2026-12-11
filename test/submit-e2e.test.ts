@@ -326,3 +326,32 @@ test("the loom_submit tool: hidden without recipes; with one it queues back to b
   assert.match(cli("list").stdout, /^default: local on local, looks 3, primary tok_s, gates none, uncalibrated/);
   assert.match(cli("status").stdout, /nothing in flight\n.* t1 edit v2: kept on local, 3 pairs/);
 });
+
+test("submit.repo: a workspace that is not a repo submits commits of the code repo next to it; a keep moves that repo's champion", async () => {
+  await loadTransports();
+  const root = tmp("sub-split-");
+  const ws = path.join(root, "lane");
+  const repo = path.join(root, "code");
+  fs.mkdirSync(ws);
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  sh(repo, "git init -q && echo v1 > src/k.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm base");
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ".", source: ["src"], boxes: [{ name: "box-a", host: "u@box-a" }], submit: { repo: "../code", recipes: { default: { ...BOX_RECIPE, stage: "git -C {repo} rev-parse --verify {commit}" } } } }));
+  const cfg = loadConfig(ws);
+  assert.equal(cfg.submit.repo, repo);
+  const git = new Git(defaultRunner, cfg.submit.repo, cfg.source);
+  const ledger = new Ledger(cfg.ledgerPath);
+  fs.writeFileSync(path.join(repo, "src", "k.txt"), "v2\n");
+  sh(repo, "git add -A && git -c user.name=t -c user.email=t@t commit -qm cand");
+  const head = sh(repo, "git rev-parse HEAD");
+  const box = fakeBox((c) => (c.step === "bench" ? { rc: 0, tail: pairs(c.pairs, c.offset, 3) } : c.step === "gate" ? passGate(c) : { rc: 0, tail: "ok" }));
+  const sub = await submitRecipe({ cfg, ledger, git, run: defaultRunner, startRunner: () => {} }, { lever: "tile 128", hypothesis: "fewer passes", family: "tiling", recipe: "default" }, head);
+  assert.equal(sub.kind, "queued", sub.text);
+  assert.equal(sh(repo, "git rev-parse refs/loom-distro/trials/t1"), head, "the trial ref is in the code repo");
+  const item = takeNext(cfg.stateDir, process.pid, (it) => !!it.input.recipe)!;
+  const r = await processItem({ cfg, ledger, git, transport: (n) => (n === "boxjob" ? box.t : getTransport(n)), sleep: async () => {} }, item);
+  assert.equal(r.status, "kept", r.summary);
+  assert.ok(fs.existsSync(path.join(ws, ".loom-distro", "state.json")), "state stays in the workspace");
+  assert.match(sh(repo, "git log -1 --format=%s"), /^champion t1: tile 128/);
+  const missing = await submitRecipe({ cfg, ledger, git, run: defaultRunner, startRunner: () => {} }, { lever: "x", hypothesis: "y", family: "z", recipe: "default" }, "0000000");
+  assert.match(missing.text, new RegExp(`is not a commit in ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+});

@@ -183,8 +183,8 @@ export async function submitRecipe(d: SubmitRecipeDeps, input: TryInput & { reci
   const salt = JSON.stringify([...Object.entries(input.env ?? {}).sort(), ["(recipe)", input.recipe]]);
   let hash: string;
   if (commit) {
-    const tree = await d.run("git", ["rev-parse", "--verify", "-q", `${commit}^{tree}`], { cwd: d.cfg.workspace });
-    if (tree.code !== 0) return { kind: "refused", text: `Not submitted: ${commit} is not a commit in ${d.cfg.workspace}.` };
+    const tree = await d.run("git", ["rev-parse", "--verify", "-q", `${commit}^{tree}`], { cwd: d.git.cwd });
+    if (tree.code !== 0) return { kind: "refused", text: `Not submitted: ${commit} is not a commit in ${d.git.cwd}.` };
     hash = (await import("node:crypto")).createHash("sha256").update(`${tree.stdout.trim()}\0${salt}`).digest("hex");
   } else {
     const noEnvChange = Object.keys(input.envDiff?.set ?? {}).length === 0 && (input.envDiff?.removed ?? []).length === 0;
@@ -199,7 +199,7 @@ export async function submitRecipe(d: SubmitRecipeDeps, input: TryInput & { reci
       s.trialSeq = (s.trialSeq ?? 0) + 1;
     });
     const trial = `t${st.trialSeq}`;
-    const full = (await d.run("git", ["rev-parse", "--verify", "-q", `${commit}^{commit}`], { cwd: d.cfg.workspace })).stdout.trim();
+    const full = (await d.run("git", ["rev-parse", "--verify", "-q", `${commit}^{commit}`], { cwd: d.git.cwd })).stdout.trim();
     await d.git.setRef(`refs/loom-distro/trials/${trial}`, full);
     const head = await d.git.parent(full);
     frozen = { trial, hash, commit: full, ...(head ? { head } : {}), env: input.env ?? {}, ...(input.envDiff ? { envDiff: input.envDiff } : {}), submittedAt: new Date((d.now ?? Date.now)()).toISOString(), ...(st.champion ? { base: { label: st.champion.label, commit: st.champion.commit } } : {}) };
@@ -245,8 +245,8 @@ export async function submitShootout(d: SubmitRecipeDeps, input: TryInput & { re
     let commit: string | undefined;
     if (v.commit === "champion") commit = st.champion?.commit ?? (await d.git.head());
     else if (v.commit) {
-      const c = await d.run("git", ["rev-parse", "--verify", "-q", `${v.commit}^{commit}`], { cwd: d.cfg.workspace });
-      if (c.code !== 0) return { kind: "refused", text: `Not submitted: variant ${names[i]}: ${v.commit} is not a commit in ${d.cfg.workspace}.` };
+      const c = await d.run("git", ["rev-parse", "--verify", "-q", `${v.commit}^{commit}`], { cwd: d.git.cwd });
+      if (c.code !== 0) return { kind: "refused", text: `Not submitted: variant ${names[i]}: ${v.commit} is not a commit in ${d.git.cwd}.` };
       commit = c.stdout.trim();
     }
     const env = Object.fromEntries(Object.entries(v.env ?? {}).filter(([, x]) => x !== null)) as Record<string, string>;

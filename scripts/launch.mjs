@@ -1312,7 +1312,7 @@ export async function main(argv) {
       const { Ledger } = await import("../lib/ledger.ts");
       const { loadTransports } = await import("../lib/transport.ts");
       await loadTransports();
-      const r = await S.calibrateRecipe({ cfg, ledger: new Ledger(cfg.ledgerPath), git: new Git(defaultRunner, cfg.workspace, cfg.source), log: (s) => process.stdout.write(s) }, recipe ?? "default", o["--pairs"] ? Number(o["--pairs"][0]) : undefined);
+      const r = await S.calibrateRecipe({ cfg, ledger: new Ledger(cfg.ledgerPath), git: new Git(defaultRunner, cfg.submit.repo, cfg.source), log: (s) => process.stdout.write(s) }, recipe ?? "default", o["--pairs"] ? Number(o["--pairs"][0]) : undefined);
       if (!r.ok) {
         console.error(`calibration failed: ${r.why}`);
         process.exitCode = 1;
@@ -1327,7 +1327,7 @@ export async function main(argv) {
       const { loadTransports } = await import("../lib/transport.ts");
       const { runRelease } = await import("../lib/releaserecipe.ts");
       await loadTransports();
-      const r = await runRelease({ cfg, git: new Git(defaultRunner, cfg.workspace, cfg.source), run: defaultRunner, log: (s) => process.stderr.write(s) }, { ...(recipe ? { recipe } : {}), ...(o["--commit"] ? { commit: o["--commit"][0] } : {}) });
+      const r = await runRelease({ cfg, git: new Git(defaultRunner, cfg.submit.repo, cfg.source), run: defaultRunner, log: (s) => process.stderr.write(s) }, { ...(recipe ? { recipe } : {}), ...(o["--commit"] ? { commit: o["--commit"][0] } : {}) });
       console.log(r.text);
       process.exitCode = r.status === "released" || r.status === "awaiting-approval" ? 0 : 1;
       return;

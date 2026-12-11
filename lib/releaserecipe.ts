@@ -74,8 +74,8 @@ export async function runRelease(d: SessionDeps & { run: Runner }, o: { recipe?:
   const champ = readState(cfg.stateDir).champion;
   let commit = champ?.commit ?? (await git.head());
   if (o.commit && o.commit !== "champion") {
-    const c = await d.run("git", ["rev-parse", "--verify", "-q", `${o.commit}^{commit}`], { cwd: cfg.workspace });
-    if (c.code !== 0) return { ...empty, status: "unmeasured", text: `Not run: ${o.commit} is not a commit in ${cfg.workspace}.` };
+    const c = await d.run("git", ["rev-parse", "--verify", "-q", `${o.commit}^{commit}`], { cwd: cfg.submit.repo });
+    if (c.code !== 0) return { ...empty, status: "unmeasured", text: `Not run: ${o.commit} is not a commit in ${cfg.submit.repo}.` };
     commit = c.stdout.trim();
   }
   if (!commit) return { ...empty, status: "unmeasured", text: "Not run: no champion and no HEAD commit." };

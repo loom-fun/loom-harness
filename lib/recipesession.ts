@@ -65,8 +65,8 @@ export function recipeSession(d: SessionDeps, r: Recipe, o: { trial: string; dir
   const lane = workspaceTag(cfg.workspace);
   const boxVars = machineVars(cfg, r);
   const measuredOn = calibrationKey(r);
-  const dirOf = (commit: string) => fillStep(r.candDir, { commit, lane, trial: o.trial, workspace: cfg.workspace, box: r.box }, boxVars);
-  const common = { trial: o.trial, lane, workspace: cfg.workspace, box: r.box, device: r.device ?? "", champion: o.champion.commit, championDir: dirOf(o.champion.commit), champEnv: envWords(o.champion.env) };
+  const dirOf = (commit: string) => fillStep(r.candDir, { commit, lane, trial: o.trial, workspace: cfg.workspace, repo: cfg.submit.repo, box: r.box }, boxVars);
+  const common = { trial: o.trial, lane, workspace: cfg.workspace, repo: cfg.submit.repo, box: r.box, device: r.device ?? "", champion: o.champion.commit, championDir: dirOf(o.champion.commit), champEnv: envWords(o.champion.env) };
   const armVars = (arm: Arm) => ({ ...common, commit: arm.commit, candDir: arm.champion ? common.championDir : dirOf(arm.commit), candEnv: envWords(arm.champion ? o.champion.env : arm.env) });
   const steps: StageRecord[] = o.steps ?? [];
   /** Seconds each step waited for its machine's lock (reported in the verdict when it delayed the run). */

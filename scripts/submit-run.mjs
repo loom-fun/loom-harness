@@ -22,7 +22,7 @@ const { processItem } = await import("../lib/submitrun.ts");
 const cfg = loadConfig(ws);
 await loadTransports();
 for (const t of recoverStale(cfg.stateDir)) console.log(`recovered ${t} left by a previous runner`);
-const deps = { cfg, ledger: new Ledger(cfg.ledgerPath), git: new Git(defaultRunner, cfg.workspace, cfg.source), log: (s) => process.stdout.write(s) };
+const deps = { cfg, ledger: new Ledger(cfg.ledgerPath), git: new Git(defaultRunner, cfg.submit.repo, cfg.source), log: (s) => process.stdout.write(s) };
 for (;;) {
   if (holdsWork(cfg.stateDir)) break;
   const item = takeNext(cfg.stateDir, process.pid, (it) => !!it.input.recipe);

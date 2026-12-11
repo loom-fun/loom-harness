@@ -1009,6 +1009,11 @@ export interface LoomConfig {
     foldMail: boolean;
     /** The longest non-urgent mail waits while a recipe item is in flight (minutes; default 240). */
     mailHoldMaxMin: number;
+    /**
+     * The git repo candidates are committed in, when it is not the workspace (a lane whose workspace holds only its
+     * config and notes, its code in a clone elsewhere); relative to the config's directory. Default: the workspace.
+     */
+    repo: string;
   };
   /** The release's Hugging Face commit message (lib/hfmessage.ts): "off", "sonnet" (claude), or a pi `provider/id` model, or "on" (piModel) rewrites past changes' mechanisms into plain sentences. */
   hfMessage: { rewrite: "off" | "on" | "sonnet" | (string & {}) };
@@ -1334,7 +1339,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     closedDoors: { enabled: false, share: [], conditions: false, notes: true, ...(raw.closedDoors ?? {}) },
     leverRules: { roofHeadroomPct: 15, streak: 4, familyRejects: 3, familyWindowH: 24, aucWindowH: 48, ...(raw.leverRules ?? {}) },
     recipes: { enabled: true, ...(raw.recipes ?? {}) },
-    submit: { foldMail: true, mailHoldMaxMin: 240, ...(raw.submit ?? {}), recipes: { ...(raw.submit?.recipes ?? {}) } },
+    submit: { foldMail: true, mailHoldMaxMin: 240, ...(raw.submit ?? {}), recipes: { ...(raw.submit?.recipes ?? {}) }, repo: raw.submit?.repo ? ex(raw.submit.repo, ".") : workspace },
     hfMessage: { rewrite: "off", ...(raw.hfMessage ?? {}) },
     autoRelease: { enabled: false, holdWhileTesting: false, minHours: 3, minGainPct: 1, target: "dev", ...(raw.autoRelease ?? {}), devtest: { inbox: "devtest/inbox", ...(raw.autoRelease?.devtest ?? {}) } },
     orchestrator: {

@@ -22,7 +22,7 @@ await loadTransports();
 const progress = path.join(cfg.stateDir, "submit", "profiles", "run.log");
 fs.mkdirSync(path.dirname(progress), { recursive: true });
 const r = await runRecipeProfile(
-  { cfg, git: new Git(defaultRunner, cfg.workspace, cfg.source), run: defaultRunner, log: (s) => fs.appendFileSync(progress, s) },
+  { cfg, git: new Git(defaultRunner, cfg.submit.repo, cfg.source), run: defaultRunner, log: (s) => fs.appendFileSync(progress, s) },
   { scenario, ...(recipe && recipe !== "-" ? { recipe } : {}), ...(commit ? { commit } : {}) },
 );
 console.log(r.text);
