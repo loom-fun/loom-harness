@@ -488,6 +488,31 @@ They are GPU lock names like any other, so lanes queue for them instead of claim
 job, whose end wakes them holding the lock), then holds a detached lock (lib/gpulock.ts detachHolder) for N minutes
 (default 240) or until `loom-pi gpu release NAME ID`; `loom-pi gpu status NAME` shows holder and queue. `lock
 --hold-min N` does the same without waiting. The lanes' system prompt says so.
+**GPU refusals** (`gpuLocks.refuse`, default none). A rule `{gpu, match, allow?, deny?, why}` makes one GPU refuse
+some work before it queues: a request whose who, purpose and command match `match` is refused on `gpu` when it also
+matches `deny` or does not match `allow` (case-insensitive regexes), with `GPU_REFUSED: GPU: why`. resolveConfig
+registers each workspace's rules by state directory, so the lock code needs no config. Use: a model too large for the
+local GPU's host memory, allowed there only for microbenchmarks and sliced weights. This was hardcoded for one model.
+**DevLab lanes** (`devlab.lanes`, `devlab.devices`; lib/devlabqueue.ts, lib/devlabcampaign.ts, lib/devlabingest.ts).
+Several workspaces share one DevLab queue (`~/.cache/loom-harness/devlab/pending_queue.jsonl`) and window; each is a
+lane, named in `devlab.lanes` (every field optional, neutral by default): `role` for the refill planner ("primary": its
+P0 ahead of shared lanes' P0 and a fair share against the shared lanes; "shared": a reserved floor of the window, held
+back while it dominates; "priority": all its jobs first), `classes` it may submit, `evidenceLadder` (abba needs the
+4-rung ladder), `closedDoors` [{pattern, reason}] refused at submit, `maxPending`/`maxKbenchPending` P1/P2 caps,
+`modelCard` and `pinModelCard` (pin it to the card's @sha), `tagDevice`, `labelRank` (label substrings ranking a shared
+or priority lane's jobs), `decodeFloors` (tok/s per decode metric for the degraded-runner check; else 25/18/14),
+`stateDir` (where its DevLab verdicts land; "": the ingesting workspace), `handoff` (a line per finished job instead of
+the trade and confirm queues), `kbenchDir` and `kbenchConfirm` (where kbench ladder manifests go, which passers are
+queued for confirmation). `devlab.devices` names DevLab's runner devices, the first the default: `aliases` accepted on
+submit and the `runnerLabels` a job asks for. No lanes: devlab-submit.mjs refuses every submission, naming the key.
+The diversion policy file (`~/.cache/loom-harness/lane/diversion_policy.json`, lib/lanediversion.ts) holds lanes back
+by role: `priorityFull`, `primaryPaused`, `primaryP0Only`, `primaryOnlyLabels` (a wrap-up regex), `sharedPaused`,
+`sharedFullShare`; `mode` and `reason` are labels. Why: the lane names, devices, paths and policy were one lab's,
+written into the code.
+**Release lanes** (`releaseLanes`; lib/releaselane.ts, scripts/release-lane.mjs). Each lane: `workspace`, `llamaRef`,
+`gateSteps`, `alert.file` (appended to; none: the supervisor's pane), `maxSessionMin`, `cardSessionsRequired`.
+`release-lane.mjs enqueue --lane NAME` (none: the first lane) refuses when no lanes are configured; the status table
+lists them. The scripts read the config of the current directory or `--ws DIR`.
 **The "cli" transport** (lib/transport-cli.ts, `cli.machines`; docs/submit.md). A loom_submit step for a machine the
 harness has no ssh box entry for (a leased Windows machine, say) runs through an external CLI that the config describes as
 argv templates: `start` (the step's command on stdin, a detached job named after the step's tag), `wait` (exits with
