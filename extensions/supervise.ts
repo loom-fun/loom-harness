@@ -22,7 +22,7 @@ import { type LoomEvent, emitEvent, eventCursor, formatEvent, readEvents } from 
 import { withFeature } from "../lib/features.ts";
 import { formatMessage, post, standingRules, take, wakeDue } from "../lib/inbox.ts";
 import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
-import { readBlock, writeBlock } from "../lib/block.ts";
+import { endBlock, formatBlock, readBlock, recordBlock, writeBlock } from "../lib/block.ts";
 import { execFile } from "node:child_process";
 import { highValue, leadLocked, rankCandidates } from "../lib/creativity.ts";
 import { checkGuardInputs } from "../lib/doctor.ts";
@@ -45,6 +45,9 @@ import { traceEmit } from "../lib/shared.ts";
 import { type TrialExpectations, type TrialRun, trialExpectations, trialStalls } from "../lib/supervise.ts";
 import { KEEP_FED, TRANSIENT_ORIENT, TRANSIENT_RESUME, TRANSIENT_RETRY, backingOffUntil, backoffMs, readTransient, transientWindowMs, requestHarnessSummary, writeTransient, type Running, decideEnd, overdue, reloadDue, reloadPending, takeReload, takeResume } from "../lib/supervise.ts";
 import { activeItem, finishItem, formatQueue, itemText, items, nextOpen, queueVersion, startItem } from "../lib/workqueue.ts";
+import { type StuckCall, detectLoop, stuckCall } from "../lib/stuck.ts";
+import { doneLine, nextGoal, takeBacklog } from "../lib/neverpark.ts";
+import { formatArtifact, landed, parseArtifact, places } from "../lib/lanewait.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 const PROGRESS_TOOLS = new Set(["edit", "write", "clone_block", "replace_range", "loom_try", "loom_note", "loom_revert", "loom_finish"]);
@@ -58,7 +61,15 @@ interface Memo {
   rankChampion?: string;
   /** Candidates already sent to the ranker (one it would not forecast is not sent again until a full ranking). */
   rankTried?: string[];
+  /** Never park (lib/neverpark.ts): hot spots and re-measures already pulled. */
+  parkPulled?: string[];
+  /** The queue version at which the lane said its "Done when" was met: no pulls until the queue changes. */
+  doneVersion?: number;
 }
+
+const NEVER_PARK = "never-park";
+/** The lane's names a backlog line may address (`@name`): its workspace and its mail role. */
+const laneNames = (cfg: LoomConfig) => [path.basename(cfg.workspace), process.env.LOOM_MAIL_ROLE].filter((x): x is string => !!x);
 
 /** Why the worker should profile first: no loom_profile since the last keep, or none in the last 3 trials. */
 export function profileHint(st: ReturnType<typeof readState>): string | undefined {
@@ -86,12 +97,15 @@ export default function (piBase: ExtensionAPI) {
   /** A loom_ask_user question the user has not answered: no auto-continue until they reply (typed input or an inbox message). */
   let questionOpen = false;
   let lastHaltCheck = 0;
+  let lastArtifactCheck = 0;
   let haltCheckInFlight = false;
   let progress = 0;
   let lastMark: string | undefined;
   let idleContinues = 0;
   /** The progress mark at the last keep-fed nudge: no second nudge until something moves. */
   let fedMark: string | undefined;
+  /** The progress mark at the last never-park goal: a goal that changed nothing is not followed by another. */
+  let pullMark: string | undefined;
   /** Why the agent is idle: finished (wake it for new queue items), or waiting on the user or stuck (leave it). */
   let idleBecause: "finished" | "waiting" | undefined;
   /** Lead ids seen so far: a new card that takes the top of the ranking is announced once. */
@@ -99,6 +113,12 @@ export default function (piBase: ExtensionAPI) {
   /** A blocking dialog in the pane (an extension's confirm or select): nobody away can answer it. */
   let dialog: { kind: string; title?: string; since: number; reported?: boolean } | undefined;
   const tools = new Map<string, Running>();
+  /** The stuck detector (lib/stuck.ts): recent finished calls, the args of those in flight, the loop steered. */
+  let history: StuckCall[] = [];
+  const callArgs = new Map<string, unknown>();
+  let loop: { key: string; count: number; stalled?: boolean } | undefined;
+  /** When the agent's last run ended (or the session started idle); none while it runs. */
+  let idleAt: number | undefined;
   const reported = new Set<string>();
   const jobs = new Map<string, { kind: "scout" | "overseer" | "ranker"; file?: string; ids?: string[] }>();
 
@@ -256,7 +276,10 @@ export default function (piBase: ExtensionAPI) {
       if (d.ctx?.isIdle?.() !== false && !d.ctx?.hasPendingMessages?.()) await settled(d.event, d.ctx);
     }
     if (!cfg) return;
-    heartbeat(cfg.stateDir);
+    // What the session is doing, for the digest's stall flags (lib/digest.ts): idle since, the longest tool call.
+    const inTool = [...tools.values()].filter((t) => !t.what.startsWith("loom_try") && !t.what.startsWith("job_status")).sort((a, b) => a.startedMs - b.startedMs)[0];
+    const pane = process.env.HERDR_PANE_ID ?? process.env.TMUX_PANE;
+    heartbeat(cfg.stateDir, Date.now(), { ...(ctxRef?.isIdle?.() && idleAt !== undefined ? { idleSince: idleAt } : {}), ...(inTool ? { tool: { what: inTool.what, since: inTool.startedMs } } : {}), ...(pane ? { pane } : {}) });
     // The autonomous release (lib/autorelease.ts): every 30 s, only in the worker's own session process, never while
     // paused. The worker is not asked; its steps report through events.
     // The config as it is on disk now: a blessed change (autoRelease off, holdWhileTesting) applies without a reload.
@@ -306,11 +329,28 @@ export default function (piBase: ExtensionAPI) {
           haltCheckInFlight = false;
           // Exit 1: no HALT. A failed connection (255) or a timeout says nothing.
           if (err?.code !== 1 || !readBlock(c.stateDir)) return;
-          writeBlock(c.stateDir, undefined);
+          endBlock(c.stateDir, true);
           traceEmit("supervise", { phase: "halt-cleared", box: blocked.box });
           send("loom-continue", `The HALT on ${blocked.box} is cleared. You were waiting for it to: ${blocked.text.slice(0, 600)}`, "followUp");
         });
       }
+    }
+    // A block on a lane with an expected artifact (lib/lanewait.ts): look every 30 s; when it lands, wake the agent.
+    if (blocked?.on === "lane" && blocked.artifact && Date.now() - lastArtifactCheck >= 30_000) {
+      lastArtifactCheck = Date.now();
+      const where = landed(parseArtifact(blocked.artifact), Date.parse(blocked.since), places(cfg, blocked.from));
+      if (where) {
+        endBlock(cfg.stateDir, true);
+        traceEmit("supervise", { phase: "artifact-landed", artifact: blocked.artifact, where });
+        send("loom-continue", `What you were waiting for from ${blocked.from ?? "the other lane"} landed: ${where}. You were waiting for it to: ${blocked.text.slice(0, 600)}`, "followUp");
+        return;
+      }
+    }
+    // A block that has gone on too long is a real stall: raised once (routine blocks are only a quiet blocked event).
+    const staleMin = cfg.supervise.blockStaleMin;
+    if (blocked && blocked.on !== "approval" && staleMin > 0 && !blocked.staleReported && Date.now() - Date.parse(blocked.since) >= staleMin * 60_000) {
+      writeBlock(cfg.stateDir, { ...blocked, staleReported: true });
+      emitEvent(cfg, "stalled", `${formatBlock(blocked)} (over ${staleMin} min)`);
     }
     // "wake" messages ride on the agent's next wake-up while it waits on a trial or job (lib/inbox.ts wakeDue).
     const busy = ctxRef?.isIdle?.() === false || !!ctxRef?.hasPendingMessages?.();
@@ -432,6 +472,9 @@ export default function (piBase: ExtensionAPI) {
     lastMark = undefined;
     idleContinues = 0;
     tools.clear();
+    history = [];
+    callArgs.clear();
+    loop = undefined;
     // A reload the harness asked for: say so, and send what would have continued the agent.
     const resume = takeResume(cfg.stateDir);
     if (resume !== undefined) {
@@ -445,6 +488,7 @@ export default function (piBase: ExtensionAPI) {
         if (bad.length) emitEvent(cfg, "inputs", bad.map((c) => `${c.name}: ${c.detail}`).join("; ").slice(0, 600));
       })
       .catch(() => undefined);
+    idleAt = Date.now();
     clearInterval(timer);
     timer = setInterval(() => void tick().catch((e) => traceEmit("supervise", { error: String(e?.message ?? e).slice(0, 300) })), 3000);
     timer.unref();
@@ -477,10 +521,11 @@ export default function (piBase: ExtensionAPI) {
 
   pi.on("agent_start", () => {
     // Whatever woke the agent (an answer, mail, a job's end, a cleared halt) ends a block (loom_block).
-    if (cfg && readBlock(cfg.stateDir)) writeBlock(cfg.stateDir, undefined);
+    if (cfg) endBlock(cfg.stateDir);
     askedUser = false;
     idleBecause = undefined;
     idleSinceMs = undefined;
+    idleAt = undefined;
   });
 
   // Standing rules belong to every run, in a restarted session too: in the system prompt, same text every run, so the
@@ -510,12 +555,36 @@ export default function (piBase: ExtensionAPI) {
   pi.on("tool_execution_start", (e: any) => {
     const arg = e.args?.command ?? e.args?.lever ?? e.args?.path ?? "";
     tools.set(e.toolCallId, { key: e.toolCallId, what: `${e.toolName}${arg ? ` ${String(arg).slice(0, 120)}` : ""}`, startedMs: Date.now() });
+    callArgs.set(e.toolCallId, e.args);
   });
 
   pi.on("tool_execution_end", (e: any) => {
     tools.delete(e.toolCallId);
     if (PROGRESS_TOOLS.has(e.toolName)) progress++;
+    const args = callArgs.get(e.toolCallId);
+    callArgs.delete(e.toolCallId);
+    if (cfg?.supervise.stuck.enabled) checkStuck(stuckCall(e.toolName, args, { isError: !!e.isError, result: e.result, progress: PROGRESS_TOOLS.has(e.toolName), ts: Date.now() }));
   });
+
+  // A loop (lib/stuck.ts): one steer naming it; if it goes on after that, stalled (once). A call that breaks it resets.
+  const checkStuck = (c: StuckCall) => {
+    history = [...history.slice(-29), c];
+    const l = detectLoop(history, c.ts, cfg.supervise.stuck);
+    if (!l) {
+      loop = undefined;
+      return;
+    }
+    if (loop?.key !== l.key) {
+      loop = { key: l.key, count: l.count };
+      traceEmit("supervise", { phase: "stuck", kind: l.kind, count: l.count });
+      send("loom-stuck", l.text, "steer");
+      return;
+    }
+    if (l.count > loop.count && !loop.stalled) {
+      loop.stalled = true;
+      emitEvent(cfg, "stalled", `${l.text.split(".")[0]}; it went on after the harness named the loop`);
+    }
+  };
 
   // agent_end is not the end: pi may still retry, compact and retry, or run queued follow-ups. Remember how the run
   // ended, and decide once it has settled.
@@ -537,6 +606,7 @@ export default function (piBase: ExtensionAPI) {
     clearBackoff();
     ctxRef = ctx ?? ctxRef;
     idleSinceMs = Date.now();
+    idleAt ??= Date.now();
     // Pausing: the checkpoint turn has ended; compact (the cache is warm, the summary comes from the ledger) and hold.
     const pause = holdsWork(cfg.stateDir);
     if (pause?.phase === "checkpointing") {
@@ -574,7 +644,7 @@ export default function (piBase: ExtensionAPI) {
     }
     const m = mark();
     if (!holdsWork(cfg.stateDir)) ensureRunners(cfg, store, queued(cfg.stateDir).map((i) => i.input));
-    const d = decideEnd({
+    let d = decideEnd({
       askedUser,
       // A block (loom_block) holds the nudges like an open question.
       questionOpen: questionOpen || !!readBlock(cfg.stateDir),
@@ -607,6 +677,7 @@ export default function (piBase: ExtensionAPI) {
       inFlightTrials: inFlight(cfg.stateDir).map((i) => i.frozen.trial),
       fedMark,
     });
+    d = neverPark(d, queue, lastText, m);
     traceEmit("supervise", { phase: "settled", decision: d.kind, why: (d as any).why ?? (d as any).type ?? (d as any).item });
     // A requested reload happens at the end of a run, before anything would start the agent again, when it is due.
     // A dirty harness checkout keeps the request pending (and the run going) instead of a reload that would be refused.
@@ -655,6 +726,11 @@ export default function (piBase: ExtensionAPI) {
       return;
     }
     if (d.kind === "event" && d.type === "stalled" && last?.stopReason === "error") stepUp(true);
+    if (d.kind === "continue" && d.item === NEVER_PARK) {
+      pullMark = m;
+      afterBackoff("never-park", () => send("loom-continue", d.message, "followUp"));
+      return;
+    }
     if (d.kind === "continue" && d.item === KEEP_FED) {
       fedMark = m;
       afterBackoff("keep-fed", () => send("loom-continue", d.message, "followUp"));
@@ -668,7 +744,7 @@ export default function (piBase: ExtensionAPI) {
     }
     lastMark = undefined;
     idleContinues = 0;
-    const finished = (d.kind === "event" && (d.type === "idle" || d.type === "queue-empty")) || (d.kind === "none" && d.why === "queue-empty already raised");
+    const finished = (d.kind === "event" && (d.type === "idle" || d.type === "queue-empty")) || (d.kind === "none" && (d.why === "queue-empty already raised" || d.why.startsWith("done when met")));
     idleBecause = finished ? "finished" : "waiting";
     if (d.kind === "event") {
       if (d.type === "queue-empty") setMemo({ emptyVersion: queueVersion(cfg.stateDir) });
@@ -676,6 +752,31 @@ export default function (piBase: ExtensionAPI) {
     }
   };
   pi.on("agent_settled", settled);
+
+  /**
+   * Never park (lib/neverpark.ts): an end that would leave the lane idle with nothing queued, running or awaited takes
+   * the next goal (backlog, hot spot, re-measure) instead; only with none is idle raised. A lane whose "Done when"
+   * (supervise.doneWhen) is met says DONE: and raises queue-empty with its summary instead of looping.
+   */
+  const neverPark = (d: ReturnType<typeof decideEnd>, queue: ReturnType<typeof items>, lastText: string, m: string): ReturnType<typeof decideEnd> => {
+    const parked = (d.kind === "event" && (d.type === "idle" || d.type === "queue-empty")) || (d.kind === "none" && d.why === "queue-empty already raised");
+    if (!parked || activeItem(queue) || nextOpen(queue)) return d;
+    const version = queueVersion(cfg.stateDir);
+    const done = cfg.supervise.doneWhen ? doneLine(lastText) : undefined;
+    if (done !== undefined) {
+      if (memo().doneVersion === version) return { kind: "none", why: "done when met (already raised)" };
+      setMemo({ doneVersion: version, emptyVersion: version });
+      return { kind: "event", type: "queue-empty", text: `done when met (${cfg.supervise.doneWhen}): ${done}` };
+    }
+    if (!cfg.supervise.neverPark.enabled || memo().doneVersion === version) return d;
+    if (pullMark === m) return d.kind === "event" ? { ...d, text: `the harness's last goal changed nothing; ${d.text}` } : d;
+    const pulled = memo().parkPulled ?? [];
+    const g = nextGoal(cfg, ledger, { names: laneNames(cfg), pulled });
+    if (!g) return d;
+    if (g.source !== "backlog") setMemo({ parkPulled: [...pulled, g.key].slice(-200) });
+    traceEmit("supervise", { phase: "never-park", source: g.source, key: g.key });
+    return { kind: "continue", message: g.message, item: NEVER_PARK };
+  };
 
   pi.registerCommand("loom-fresh-session", {
     description: "Start a new session oriented from the harness state (the last rung of the transient-error ladder)",
@@ -740,26 +841,45 @@ export default function (piBase: ExtensionAPI) {
     name: "loom_block",
     label: "Blocked",
     description:
-      "Say you cannot go on and what you wait for, instead of writing it in a note and idling: on approval (a decision from the user or overseer: it is raised like loom_ask_user), halt (a HALT on a box: you are woken when it is cleared), lane (another lane or main must deliver something: its next message wakes you), or other. The supervisor stops nudging you; anything that wakes you ends the block. Do independent work if there is any, then end your turn.",
+      "Say you cannot go on and what you wait for, instead of writing it in a note and idling: on approval (a decision from the user or overseer: it is raised like loom_ask_user), halt (a HALT on a box: you are woken when it is cleared), lane (another lane or main must deliver something: its next message wakes you, and so does the artifact you name landing), or other. The supervisor stops nudging you; anything that wakes you ends the block. Do independent work if there is any, then end your turn.",
     parameters: Type.Object({
       on: StringEnum(["approval", "halt", "lane", "other"] as const),
       text: Type.String({ description: "What you wait for and what you will do once it arrives; for approval, the options and your recommendation" }),
       box: Type.Optional(Type.String({ description: "on halt: the box whose HALT you wait on" })),
       from: Type.Optional(Type.String({ description: "on lane: the lane or main you wait on" })),
+      artifact: Type.Optional(Type.String({ description: "on lane: what you wait for, so you are woken when it lands: job:NAME (a job of that lane), commit:SHA, or file:PATH-OR-GLOB (a result file, relative to that lane's workspace or absolute)" })),
     }),
     async execute(_id, p: any, _s, _u, ctx: any) {
       const c = cfg ?? loadConfig(ctx?.cwd ?? process.cwd());
       if (p.on === "halt" && !c.boxes.find((b) => b.name === p.box && b.safeRun)) return text(`on halt needs box: one of ${c.boxes.filter((b) => b.safeRun).map((b) => b.name).join(", ") || "(no box with a safeRun runner)"}`);
-      writeBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from, since: new Date().toISOString() });
+      // Once per block: a re-block after a wake-up with nothing done in between is the same block (lib/block.ts).
+      const artifact = p.on === "lane" && p.artifact ? formatArtifact(parseArtifact(String(p.artifact))) : undefined;
+      const { fresh } = recordBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from, artifact }, cfg ? mark() : "");
       if (p.on === "approval") {
         askedUser = true;
         questionOpen = true;
-        emitEvent(c, "question", String(p.text));
-      } else emitEvent(c, "stalled", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
-      const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message` : "when the answer arrives";
-      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. Do independent work if there is any, then end your turn.`);
+        if (fresh) emitEvent(c, "question", String(p.text));
+      } else if (fresh) emitEvent(c, "blocked", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
+      const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message${artifact ? ` or ${artifact} lands` : ""}` : "when the answer arrives";
+      const meanwhile = p.on === "approval" ? "" : whileYouWait(c, fresh);
+      // A backlog item the harness queued is not the agent's progress: the next re-block is still this block.
+      const now = readBlock(c.stateDir);
+      if (cfg && now && now.mark !== mark()) writeBlock(c.stateDir, { ...now, mark: mark() });
+      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. ${meanwhile}Do independent work if there is any, then end your turn.`);
     },
   });
+
+  /**
+   * Never park while blocked (lib/neverpark.ts): an open queue item, else (once per block) the next backlog item taken
+   * into the queue, as a suggestion for the wait.
+   */
+  const whileYouWait = (c: LoomConfig, fresh: boolean): string => {
+    const open = nextOpen(items(c.stateDir));
+    if (open) return `While you wait: ${open.id} ${open.title} is open in your queue (loom_queue start ${open.id}), if it does not depend on what you wait for. `;
+    if (!fresh || !c.supervise.neverPark.enabled || !c.supervise.neverPark.backlog) return "";
+    const it = takeBacklog(c, laneNames(c));
+    return it ? `While you wait: the next backlog item is now in your queue as ${it.id}: ${it.title} (loom_queue start ${it.id}), if it does not depend on what you wait for. ` : "";
+  };
 
   pi.registerTool({
     name: "loom_ask_user",

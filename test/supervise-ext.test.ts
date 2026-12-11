@@ -131,6 +131,58 @@ test("loom_block on approval: raised like a question, no nudges while blocked, a
   assert.ok(!fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")), "the wake-up ends the block");
 });
 
+test("loom_block on lane: one quiet blocked event per block, not a stalled alarm per call; a re-block with no progress is the same block", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-12-10T10:00:00Z") });
+  try {
+    const h = harness({ supervise: { blockStaleMin: 30 } });
+    await h.fire("session_start");
+    const block = (text: string) => h.tools.loom_block.execute("b", { on: "lane", from: "native", text }, undefined, undefined, h.ctx);
+    await block("waits on native's gate for B1");
+    await block("still waiting on native's gate");
+    assert.deepEqual(h.events(), ["blocked"], "one event for the block, none per call, never stalled");
+    // A wake-up (mail from another lane) ends the block; re-blocking with nothing done in between continues it.
+    await h.fire("agent_start");
+    assert.ok(!fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")));
+    mock.timers.setTime(Date.parse("2026-12-10T10:10:00Z"));
+    await block("native has not posted yet");
+    assert.deepEqual(h.events(), ["blocked"]);
+    const b = JSON.parse(fs.readFileSync(path.join(h.cfg.stateDir, "blocked.json"), "utf-8"));
+    assert.equal(b.since, "2026-12-10T10:00:00.000Z", "the block keeps its first time");
+    assert.equal(b.text, "waits on native's gate for B1");
+    assert.equal(b.calls, 3);
+    // Past blockStaleMin it is a real stall: raised once.
+    mock.timers.setTime(Date.parse("2026-12-10T10:31:00Z"));
+    await tick();
+    await tick();
+    assert.deepEqual(h.events(), ["blocked", "stalled"]);
+    assert.match(readEvents(h.cfg.stateDir).at(-1)!.text, /blocked on lane \(native\) since 12-10 10:00: waits on native's gate for B1 \(over 30 min\)/);
+    // Progress after a wake-up makes the next block a new one.
+    await h.fire("agent_start");
+    await h.fire("tool_execution_start", { toolCallId: "e1", toolName: "edit", args: { path: "a.py" } });
+    await h.fire("tool_execution_end", { toolCallId: "e1", toolName: "edit" });
+    await block("waits on native's next gate");
+    assert.deepEqual(h.events(), ["blocked", "stalled", "blocked"]);
+    // Another lane is another block.
+    await block("waits on kernels too");
+    await h.tools.loom_block.execute("c", { on: "lane", from: "kernels", text: "waits on kernels" }, undefined, undefined, h.ctx);
+    assert.deepEqual(h.events(), ["blocked", "stalled", "blocked", "blocked"]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("loom_block on approval: the same question again raises nothing new; a different one is asked", async () => {
+  const h = harness();
+  await h.fire("session_start");
+  const ask = (text: string) => h.tools.loom_block.execute("a", { on: "approval", text }, undefined, undefined, h.ctx);
+  await ask("Merge #63? Recommend yes.");
+  await h.fire("agent_start");
+  await ask("Merge #63? Recommend yes.");
+  assert.deepEqual(h.events(), ["question"]);
+  await ask("Push dev 12? Recommend yes.");
+  assert.deepEqual(h.events(), ["question", "question"]);
+});
+
 test("loom_block on halt: the box's HALT is watched, and its clearing wakes the agent", async () => {
   const remote = tmp("halt-");
   fs.writeFileSync(path.join(remote, "ssh"), `for last; do :; done\nexec bash -c "$last"\n`);
@@ -410,6 +462,57 @@ test("watchdog: a tool call far past its time raises long-tool once", async () =
   } finally {
     mock.timers.reset();
   }
+});
+
+test("heartbeat: says since when the agent is idle and which tool call runs longest, for the digest's stall flags", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
+  try {
+    const h = quietHarness();
+    await h.fire("session_start");
+    const beat = () => JSON.parse(fs.readFileSync(path.join(h.cfg.stateDir, "session.json"), "utf-8"));
+    await tick();
+    assert.equal(beat().idleSince, 1_000_000, "a session that starts idle is idle since its start");
+    await h.fire("agent_start");
+    h.ctx.idle = false;
+    await h.fire("tool_execution_start", { toolCallId: "w", toolName: "job_status", args: {} });
+    await h.fire("tool_execution_start", { toolCallId: "b", toolName: "bash", args: { command: "python bench.py" } });
+    await tick();
+    assert.equal(beat().idleSince, undefined);
+    assert.deepEqual(beat().tool, { what: "bash python bench.py", since: 1_000_000 + 3000 }, "a job_status wait is a wait by design");
+    await h.fire("tool_execution_end", { toolCallId: "b", toolName: "bash" });
+    await h.fire("tool_execution_end", { toolCallId: "w", toolName: "job_status" });
+    mock.timers.setTime(2_000_000);
+    h.ctx.idle = true;
+    await h.end("Nothing left.");
+    await tick();
+    assert.equal(beat().idleSince, 2_000_000);
+    assert.equal(beat().tool, undefined);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("stuck detector: a repeated failing call gets one steer naming the loop, then stalled if it goes on; off by config", async () => {
+  const run = async (h: ReturnType<typeof harness>, n: number) => {
+    for (let i = 0; i < n; i++) {
+      await h.fire("tool_execution_start", { toolCallId: `c${i}`, toolName: "bash", args: { command: "make -C build" } });
+      await h.fire("tool_execution_end", { toolCallId: `c${i}`, toolName: "bash", isError: true, result: { content: [{ type: "text", text: `cc: error: missing.h (pid ${i})` }] } });
+    }
+  };
+  const h = quietHarness();
+  await h.fire("session_start");
+  await run(h, 3);
+  assert.deepEqual(h.sent.map((m) => [m.type, m.as]), [["loom-stuck", "steer"]]);
+  assert.match(h.sent[0].content, /failed 3 times in a row with the same error/);
+  assert.deepEqual(h.events(), []);
+  await run(h, 2);
+  assert.equal(h.sent.length, 1, "one steer per loop");
+  assert.deepEqual(h.events(), ["stalled"], "it went on: stalled, once");
+  assert.match(readEvents(h.cfg.stateDir)[0].text, /went on after the harness named the loop/);
+  const off = harness({ supervise: { keepFed: false, stuck: { enabled: false } } });
+  await off.fire("session_start");
+  await run(off, 5);
+  assert.equal(off.sent.length, 0);
 });
 
 test("reactions: a plateau starts the scouts once per interval, and their result is an event", async () => {

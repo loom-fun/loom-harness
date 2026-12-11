@@ -90,6 +90,22 @@ jittered 5-10 min first (lib/supervise.ts backoffMs; `retryAtMs` in transient.js
 that is timing out (qwen35 went retry, retry, compact, new session, retry in 4.5 min on 2026-11-26), and the harness's
 other nudges (continue, keep-fed, the compaction and reload resumes) wait until then too; a run that ends cancels it.
 
+Blocks (`loom_block`, lib/block.ts): one quiet `blocked` event per block, not per call; a re-block after a wake-up with
+no progress is the same block (its first time and text kept); a block older than `supervise.blockStaleMin` (30 min)
+raises one `stalled` (docs/supervision.md).
+`loom-pi digest` (lib/digest.ts) includes a main's track jobs and threshold-bucketed stall flags (OVERDUE job,
+STALE-BLOCK, idle / IDLE-NO-WORK, STUCK-TOOL; `supervise.digest`) read from the job stores, blocked.json and the
+session heartbeat (lib/pause.ts Beat: idleSince, the longest tool call, the pane), and DIALOG from the lane's pane
+(lib/mux.ts paneStatus, injected through digest.ts paneStates); `--wait` wakes on any of them.
+The stuck detector (lib/stuck.ts, `supervise.stuck`, on): repeated failing calls, repeated looks and block cycles get
+one steer naming the loop, then one `stalled` if it goes on.
+Never park (lib/neverpark.ts, `supervise.neverPark`, on; `supervise.doneWhen`): an end with nothing queued, running
+or awaited takes the next goal (BACKLOG.md item into the queue, the profile's top hot spot, optionally a champion
+re-measure) before raising idle; a "DONE:" line under a doneWhen raises queue-empty instead (docs/supervision.md).
+Lane waits (lib/lanewait.ts): `loom_block on:"lane"` takes an `artifact` (job, commit, file or glob); its landing in
+the awaited lane (or here, or a track) wakes the waiter; the block's acknowledgement suggests an open queue item or the
+next backlog item for the wait.
+
 **Event-driven orchestrator** (lib/orchestrator.ts, `orchestrator.enabled`, default off; `loom-pi orchestrate`). Instead
 of a long-lived session woken by timers and messages, a job wakes on the events that need judgement (question, stalled,
 stopped, kept, fix, queue-empty, ready-for-release, champion-failed, decision) and on an audit timer, at most

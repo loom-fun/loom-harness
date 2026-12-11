@@ -30,8 +30,9 @@ usage:
                               list leads and their status; add cards from a JSON array or JSONL file (prose
                               ideas with credits; code is refused); print CREDITS.md
   loom-pi digest [--changed | --wait MIN [--every S]] [--memo FILE] [WORKSPACE...]
-                              one line per workspace (session, champion, item, trials, jobs, inbox) and the events
-                              since the last --changed digest; --changed prints only what moved, else "no changes"
+                              one line per workspace (session, champion, item, trials, jobs with its tracks', inbox,
+                              block, and stall flags once a threshold is crossed: OVERDUE job, STALE-BLOCK, idle /
+                              IDLE-NO-WORK, STUCK-TOOL, DIALOG in its pane) and the events since the last --changed digest; --changed prints only what moved, else "no changes"
                               (for an overseer's scheduled check: one call instead of reading panes); --wait blocks,
                               looking every S seconds (60), until something moved or a post to "overseer" arrived in
                               the project's mail ($LOOM_MAIL_PROJECT), or MIN minutes passed: an overseer runs it in
@@ -931,26 +932,26 @@ export async function main(argv) {
     const dg = await import("../lib/digest.ts");
     const o = options(opts.rest, ["--memo", "--wait", "--every"], ["--changed"]);
     const memoFile = o["--memo"]?.[0] ?? path.join(os.homedir(), ".cache", "loom-harness", "digest.json");
-    const look = (changed) => {
+    const look = async (changed) => {
       const memo = dg.readMemo(memoFile);
-      const ds = (o._.length ? o._ : [cwd]).map((d) => {
-        const c = loadConfig(findWorkspace(path.resolve(cwd, d)));
-        return dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex);
-      });
+      const cfgs = (o._.length ? o._ : [cwd]).map((d) => loadConfig(findWorkspace(path.resolve(cwd, d))));
+      // A dialog in a lane's pane (lib/mux.ts paneStatus), where its session said which pane it is in.
+      const panes = await dg.paneStates(cfgs, async (p) => (await import("../lib/mux.ts")).paneStatus(p));
+      const ds = cfgs.map((c) => dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex, Date.now(), { ...dg.digestOptions(c), pane: panes[c.workspace] }));
       const r = dg.formatDigest(ds, memo, changed);
       // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.
       if (changed) dg.writeMemo(memoFile, r.memo);
       return { text: r.text, moved: r.text.split("\n").length > 1 || !r.text.startsWith("no changes") };
     };
-    if (!o["--wait"]) return void console.log(look(!!o["--changed"]).text);
+    if (!o["--wait"]) return void console.log((await look(!!o["--changed"])).text);
     const { mailRoot } = await import("../lib/mail.ts");
     const postsFile = path.join(mailRoot(), "posts.jsonl");
     const memo = dg.readMemo(memoFile);
     let postIndex = memo[`posts:${postsFile}`]?.eventIndex ?? dg.newPosts(postsFile, "overseer", 0).index;
     const r = await dg.waitForChange(
-      () => {
+      async () => {
         const p = dg.newPosts(postsFile, "overseer", postIndex);
-        const d = look(true);
+        const d = await look(true);
         if (p.index !== postIndex) {
           postIndex = p.index;
           dg.writeMemo(memoFile, { ...dg.readMemo(memoFile), [`posts:${postsFile}`]: { line: "", eventIndex: postIndex } });

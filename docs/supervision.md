@@ -33,6 +33,24 @@ reads, two cron watchers polling every 10 minutes.
   the lane; on lane the other lane's next message wakes it. No nudges while blocked; any wake-up ends the block;
   `loom-pi digest` shows it. In the qwen38dual lanes 95 idle stretches (78 h) ended only when someone typed into the
   pane.
+- A block is raised once, as a quiet `blocked` event (approval: a `question`), not on every call. A re-block after a
+  wake-up with no progress in between (no edit, trial, note or queue change) is the same block: it keeps its first
+  time and text (blocked-last.json holds the block a wake-up ended). One lane re-blocked 529 times in 89 h, each call a
+  `stalled` event (2,400 of 2,543 since 11-30), so `stalled` meant nothing. `stalled` is now for real stalls, and for a
+  block older than `supervise.blockStaleMin` (30 min), raised once per block.
+- A lane waiting on another names what it waits for: `loom_block on:"lane" from:"native" artifact:"job:gate-63"`
+  (or `commit:SHA`, `file:PATH-OR-GLOB`; lib/lanewait.ts). Every 30 s the supervisor looks in the awaited lane's
+  workspace (a track, a configured sibling, a role's inbox workspace, or a lane directory beside this one), then its
+  own and its tracks': a job of that name that ended after the block began, a commit either repository has, a file or
+  glob match written after the block began. When it lands the block ends and the lane is woken with where it landed.
+  Mail from the awaited lane still wakes it as before. The acknowledgement of any block but an approval suggests
+  work for the wait: an open queue item, else the next backlog item (never park, below), taken into the queue once
+  per block. Blocked on another lane was 42.6 lane-hours (q6-hc 17 h on qwen4-q6).
+- Loops (lib/stuck.ts, after OpenHands' stuck_detector, `supervise.stuck`, on by default): the same call failing with
+  the same error 3 times in a row (numbers in the error masked), the same look (read, status, log tail; not a
+  job_status wait) 4 times in a row with nothing else done, or 3 loom_block calls within 10 min with nothing done in
+  between. The agent gets one steer naming the loop and asking it to change approach; if the loop goes on, one
+  `stalled`. A call that breaks the loop resets it.
 - Lanes and mains talk with `loom_post` (lib/mail.ts post): a request, a result, a blocker or a fact, at most 1,500
   characters (detail goes in a file it names), to some roles or all. It arrives as mail; non-urgent mail rides on the
   addressee's next wake-up, like `--wake`. Every post is logged in the mail root's posts.jsonl:
@@ -52,6 +70,21 @@ reads, two cron watchers polling every 10 minutes.
   quarter of its cache reads in the week of 2026-11-29, about 3.5 requests each at a ~540k context, mostly to learn
   that nothing had changed (docs/cost-analysis-2026-12.md). For lanes that run without the harness it has nothing to
   read; they still need `loom-pi pane state`.
+- The digest also flags stalls, which a line without clock readings could not show (a job 38 min on a test, a tool
+  call stuck 20 min, a lane 2 h blocked: humans caught these before the overseers did, 2026-12-07..10). A main's
+  line includes its tracks' running jobs (`track/job`). Flags, each naming the threshold it crossed and never the
+  elapsed time, so the line moves only when one is crossed (thresholds in `supervise.digest`, minutes, 0: off):
+  `OVERDUE job NAME (>30m)` past max(2x the median of its earlier runs, `jobOverdueMin` 30); `STALE-BLOCK (>30m)`
+  for a loom_block older than `supervise.blockStaleMin`; `idle, nothing running` once the agent has been idle
+  `idleWakeMin` (2) with no job, trial, block or pause, then `IDLE-NO-WORK (>15m)` at `idleMin`; `STUCK-TOOL CALL
+  (>15m)` for one tool call past `toolMin` (not job_status, a wait by design). Each steps up at 4x and 16x (30m, 2h,
+  8h). The session's heartbeat (session.json) carries what they need: idle since when, the longest tool call, its
+  pane.
+- `digest --wait` therefore also wakes when a lane goes from working to idle with nothing running ("idle, nothing
+  running", after `idleWakeMin`), and on a dialog in a lane's pane: where the live session's heartbeat names its pane
+  (HERDR_PANE_ID or TMUX_PANE), the digest reads it with lib/mux.ts `paneStatus` and flags `DIALOG (the pane waits
+  on a decision)` when it is blocked. A pane that cannot be read is skipped; lanes without a heartbeat are not read.
+  This replaces the hand-written watch scripts overseers re-armed 167 times.
 - Delivery never interrupts a tool call: `--now` arrives at the next turn boundary (pi's steer); the default waits for
   the run to end; `--after` waits until the current queue item is finished; `--wake` rides on the agent's next wake-up
   while it waits on a trial or job (at once if it is running or waiting on nothing, and after
@@ -59,6 +92,31 @@ reads, two cron watchers polling every 10 minutes.
   re-sends its whole context uncached, about $1 at Neon's ~350k, and one broadcast to every lane cost that per lane.
   Non-urgent mail (`loom-pi mail send` without `--urgent`) to an agent's inbox goes as `--wake`. Text typed into a pane
   (`loom-pi pane ping`, tmux) always wakes the agent.
+
+## Never park (lib/neverpark.ts, `supervise.neverPark`)
+
+A run that ends with no queue item, no job (its own or a track's), no trial and no block used to raise `idle` and
+wait for someone: out-of-work idle was 58 of the 101 herdr-era idle hours, 483 of 1,393 nothing-pending final messages
+were "standing by", and the overseer's next assignment was the largest cause of waking an idle lane (209). Now the
+harness pulls the next goal itself, in order:
+
+1. the project backlog (`backlog`, on): the workspace queue as before, then `backlogFile` (`BACKLOG.md` in the
+   workspace; `"../BACKLOG.md"` for one shared by a project's lanes), written ahead of time by the user or an
+   overseer. Open list lines (`- item`, `- [ ] item`; not `- [x]`), `@lane` first to name the lane that takes it. The
+   item is claimed (a file per item in `.loom-backlog/` beside the backlog, created atomically, so two lanes never
+   take the same one) and added to the lane's queue, where auto-continue and its "stopped twice without progress"
+   guard apply as to any item;
+2. the top hot spot of the latest profile (`hotspot`, on; lib/opportunity.ts, a kernel family or host overhead), once
+   per champion and hot spot: a message, not a queue item;
+3. a held-out re-measure of the champion (`remeasure`, off: it spends GPU time nobody asked for, on boxes where GPU
+   time is the bottleneck), once per champion;
+4. only then `idle`, for the overseer.
+
+A goal that changed nothing (the progress mark did not move) is not followed by another: the next end raises `idle`
+("the harness's last goal changed nothing"). `supervise.doneWhen` is a lane's finish line ("Done when", from the
+Anthropic and Codex long-running agent guides): every goal message carries it, and a run whose last words have a
+line `DONE: summary` raises `queue-empty` with the summary, once, and gets no more goals until the queue changes.
+lib/autofeed.ts (`trial.autoFeed`) is the runner-side counterpart: trial candidates for an idle GPU.
 
 ## Tested end to end (2026-11-23)
 

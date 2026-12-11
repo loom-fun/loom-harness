@@ -87,9 +87,32 @@ export const pausedText = (r: PauseRecord) => `the user paused the run${r.reason
 
 const beat = (stateDir: string) => path.join(stateDir, "session.json");
 
-export function heartbeat(stateDir: string, now = Date.now()): void {
+/**
+ * What the session is doing, for watchers that do not run inside it (lib/digest.ts): idle since when, the longest
+ * tool call in flight, and its terminal pane.
+ */
+export interface Beat {
+  pid: number;
+  ts: number;
+  /** The agent is idle (its run ended) since this time. */
+  idleSince?: number;
+  /** The longest-running tool call in flight (not a wait by design: job_status, loom_try). */
+  tool?: { what: string; since: number };
+  /** HERDR_PANE_ID or TMUX_PANE of the session. */
+  pane?: string;
+}
+
+export function heartbeat(stateDir: string, now = Date.now(), extra: Omit<Beat, "pid" | "ts"> = {}): void {
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(beat(stateDir), JSON.stringify({ pid: process.pid, ts: now }));
+  fs.writeFileSync(beat(stateDir), JSON.stringify({ pid: process.pid, ts: now, ...extra }));
+}
+
+export function readBeat(stateDir: string): Beat | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(beat(stateDir), "utf-8"));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
