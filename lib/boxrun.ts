@@ -80,12 +80,16 @@ export function scriptsOf(cmd: string): string[] {
  * missing (exit 3) or does not parse (exit 4). No GPU, no lock.
  */
 export function preflightScript(sr: NonNullable<BoxConfig["safeRun"]>, scripts: string[]): string {
-  const checks = scripts.map((f) => {
+  return [`if [ -e ${sr.locks}/HALT ]; then echo "preflight: the box is halted:"; head -c 600 ${sr.locks}/HALT; exit 98; fi`, ...scriptChecks(scripts), `echo "preflight: ok"`].join("; ");
+}
+
+/** The script checks alone (a box without its own runner has no HALT file): missing exits 3, does not parse 4. */
+export function scriptChecks(scripts: string[]): string[] {
+  return scripts.map((f) => {
     const q = sq(f);
     const parse = f.endsWith(".py") ? `python3 -m py_compile ${q}` : `bash -n ${q}`;
     return `{ test -f ${q} || { echo "preflight: missing ${f.replace(/["$`\\]/g, "")}"; exit 3; }; ${parse} || { echo "preflight: ${f.replace(/["$`\\]/g, "")} does not parse"; exit 4; }; }`;
   });
-  return [`if [ -e ${sr.locks}/HALT ]; then echo "preflight: the box is halted:"; head -c 600 ${sr.locks}/HALT; exit 98; fi`, ...checks, `echo "preflight: ok"`].join("; ");
 }
 
 /**
