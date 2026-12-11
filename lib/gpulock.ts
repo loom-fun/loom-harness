@@ -12,6 +12,13 @@
  * holder is exclusive; non-timing work shares the GPU with other non-timing work only when `share` is on (default off).
  * Every acquire, release and clear is a line in <stateDir>/gpu-locks.log with how long it waited and held, which also
  * feeds GPU-time accounting.
+ *
+ * Devices (boxes[].devices, e.g. dualrig's igpu and r9700): a request may name the devices it uses (`devices`, or a lock
+ * name GPU:DEV such as dualrig:igpu); absent, it takes the whole GPU. All of a box's requests share one queue, and a
+ * request goes when no holder and no waiter ahead of it uses one of its devices: work on igpu and r9700 runs side by
+ * side, a whole-box request (both, a trial runner, a box job) waits for both and is never overtaken by later
+ * single-device work. Taking all devices in one step under the mutex is deadlock-free (no hold-and-wait); dualrig logged
+ * 264 h of lock wait against 72 h of hold behind one coarse lock (neon C3).
  */
 
 import { randomBytes } from "node:crypto";
@@ -41,9 +48,15 @@ export interface GpuRequest {
   detached?: boolean;
   /** Hard expiration ISO timestamp for a detached lock (e.g. batch stopAt + grace). */
   expiresAt?: string;
+  /** The box's devices it uses (boxes[].devices); absent: the whole GPU. */
+  devices?: string[];
+  /** A short job (boxRun.shortS): ahead of longer ones of its priority, until they age (maxWaitMin). */
+  short?: boolean;
 }
 
-export interface GpuHolder extends Required<Omit<GpuRequest, "etaMin" | "ws" | "weight" | "detached" | "expiresAt">> {
+export interface GpuHolder extends Required<Omit<GpuRequest, "etaMin" | "ws" | "weight" | "detached" | "expiresAt" | "devices" | "short">> {
+  devices?: string[];
+  short?: boolean;
   ws?: string;
   weight?: number;
   detached?: boolean;
@@ -54,8 +67,23 @@ export interface GpuHolder extends Required<Omit<GpuRequest, "etaMin" | "ws" | "
   etaMin?: number;
 }
 
+/** A lock name, GPU or GPU:DEV[+DEV]: the GPU (its queue) and the devices it names (none: the whole GPU). */
+export function parseLockName(name: string): { gpu: string; devices?: string[] } {
+  const i = name.indexOf(":");
+  if (i < 0) return { gpu: name };
+  const devices = [...new Set(name.slice(i + 1).split("+").filter(Boolean))].sort();
+  return { gpu: name.slice(0, i), ...(devices.length ? { devices } : {}) };
+}
+
+/** Two requests' devices overlap (absent: the whole GPU, which overlaps everything). */
+export const overlaps = (a?: string[], b?: string[]) => !a?.length || !b?.length || a.some((d) => b.includes(d));
+const devTag = (h: { devices?: string[] }) => (h.devices?.length ? `@${h.devices.join("+")} ` : "");
+
+/** The per-lane cap on queued requests (boxRun.maxQueuedPerLane): refused at once, not queued. */
+export class QueueFullError extends Error {}
+
 // Under the lock root shared by the workspaces on this machine (lib/lockroot.ts; default: this state directory).
-const dir = (stateDir: string, gpu: string) => path.join(lockRootFor(stateDir), "gpu", gpu);
+const dir = (stateDir: string, gpu: string) => path.join(lockRootFor(stateDir), "gpu", parseLockName(gpu).gpu);
 const sub = (stateDir: string, gpu: string, kind: "holders" | "waiters") => path.join(dir(stateDir, gpu), kind);
 
 function alive(pid: number): boolean {
@@ -94,7 +122,7 @@ const rank = (p: Priority) => PRIORITIES.indexOf(p);
 // Same priority: the longer weighted wait first (gpuShare; equal weights: first come, first served).
 const order = (a: GpuHolder, b: GpuHolder, now = Date.now()) => {
   const w = (h: GpuHolder) => (now - Date.parse(h.since)) * (h.weight ?? 1);
-  return rank(a.priority) - rank(b.priority) || w(b) - w(a) || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id);
+  return rank(a.priority) - rank(b.priority) || Number(!!b.short) - Number(!!a.short) || w(b) - w(a) || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id);
 };
 /** How long a waiter may wait before it goes ahead of higher priorities (gpuLocks.maxWaitMin). */
 export const DEFAULT_MAX_WAIT_MIN = 20;
@@ -216,13 +244,16 @@ function boxHoldHolder(stateDir: string, gpu: string): GpuHolder | undefined {
   }
 }
 
-export function gpuStatus(stateDir: string, gpu: string, maxWaitMin = DEFAULT_MAX_WAIT_MIN, now = Date.now()): { holders: GpuHolder[]; waiters: GpuHolder[] } {
+/** A GPU's holders and queue; for a name GPU:DEV, only those that use DEV (or the whole GPU). */
+export function gpuStatus(stateDir: string, name: string, maxWaitMin = DEFAULT_MAX_WAIT_MIN, now = Date.now()): { holders: GpuHolder[]; waiters: GpuHolder[] } {
+  const { gpu, devices } = parseLockName(name);
+  const mineDev = (h: GpuHolder) => overlaps(h.devices, devices);
   const live = (h: GpuHolder) => (h.detached ? (!h.expiresAt || now <= Date.parse(h.expiresAt)) : (!mine(h) || alive(h.pid)));
   const hold = boxHoldHolder(stateDir, gpu);
   // Each lane has its own box (2026-12-03), so there is no cross-lane alternation — pure strict priority (release > trial > quality > replay > other).
   return {
-    holders: [...(hold ? [hold] : []), ...readAll(sub(stateDir, gpu, "holders")).filter(live)].sort(order),
-    waiters: readAll(sub(stateDir, gpu, "waiters")).filter(live).sort(waiterOrder(now, maxWaitMin)),
+    holders: [...(hold ? [hold] : []), ...readAll(sub(stateDir, gpu, "holders")).filter(live)].filter(mineDev).sort(order),
+    waiters: readAll(sub(stateDir, gpu, "waiters")).filter(live).filter(mineDev).sort(waiterOrder(now, maxWaitMin)),
   };
 }
 
@@ -264,7 +295,10 @@ export function assertLocalGpuAllowed(gpu: string, who: string, purpose: string,
   }
 }
 
-export function tryAcquire(stateDir: string, gpu: string, req: GpuRequest, opts: { id?: string; share?: boolean; maxWaitMin?: number } = {}): TryResult {
+export function tryAcquire(stateDir: string, name: string, req: GpuRequest, opts: { id?: string; share?: boolean; maxWaitMin?: number; maxQueuedPerLane?: number } = {}): TryResult {
+  const parsed = parseLockName(name);
+  const gpu = parsed.gpu;
+  const devices = req.devices?.length ? [...new Set(req.devices)].sort() : parsed.devices;
   assertLocalGpuAllowed(gpu, req.who, req.purpose);
   return withMutex(stateDir, gpu, () => {
     clearDead(stateDir, gpu);
@@ -274,27 +308,37 @@ export function tryAcquire(stateDir: string, gpu: string, req: GpuRequest, opts:
     try {
       me = JSON.parse(fs.readFileSync(wfile, "utf-8"));
     } catch {
-      me = { id, who: req.who, purpose: req.purpose, priority: req.priority, timing: req.timing, pid: req.pid ?? process.pid, host: os.hostname(), since: new Date().toISOString(), ...(req.etaMin !== undefined ? { etaMin: req.etaMin } : {}), ...(req.ws ? { ws: req.ws } : {}), ...(req.weight && req.weight !== 1 ? { weight: req.weight } : {}), ...(req.detached ? { detached: true } : {}), ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}) };
+      me = { id, who: req.who, purpose: req.purpose, priority: req.priority, timing: req.timing, pid: req.pid ?? process.pid, host: os.hostname(), since: new Date().toISOString(), ...(req.etaMin !== undefined ? { etaMin: req.etaMin } : {}), ...(req.ws ? { ws: req.ws } : {}), ...(req.weight && req.weight !== 1 ? { weight: req.weight } : {}), ...(req.detached ? { detached: true } : {}), ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}), ...(devices ? { devices } : {}), ...(req.short ? { short: true } : {}) };
+      // boxRun.maxQueuedPerLane: one lane cannot fill a box's queue (qwen38dual native queued 10+ long sweeps).
+      const cap = opts.maxQueuedPerLane ?? 0;
+      if (cap > 0) {
+        const mineQueued = gpuStatus(stateDir, gpu).waiters.filter((w) => w.who === me.who && overlaps(w.devices, devices));
+        if (mineQueued.length >= cap) throw new QueueFullError(`${me.who} already has ${mineQueued.length} job(s) queued for ${name} (boxRun.maxQueuedPerLane ${cap}): ${mineQueued.map((w) => w.purpose.slice(0, 40)).join("; ")}`);
+      }
       fs.writeFileSync(wfile, JSON.stringify(me));
     }
-    const { holders, waiters } = gpuStatus(stateDir, gpu, opts.maxWaitMin ?? DEFAULT_MAX_WAIT_MIN);
+    const { holders: allHolders, waiters } = gpuStatus(stateDir, gpu, opts.maxWaitMin ?? DEFAULT_MAX_WAIT_MIN);
     const position = waiters.findIndex((w) => w.id === id);
-    if (position > 0) return { ok: false, id, why: `queued behind ${waiters[0].who} (${waiters[0].priority}: ${waiters[0].purpose})${aged(waiters[0], Date.now(), opts.maxWaitMin ?? DEFAULT_MAX_WAIT_MIN) ? `, waiting since ${waiters[0].since.slice(11, 16)} UTC: it goes first` : ""}`, position };
+    // Ahead of it: earlier waiters that use one of its devices (all of them on a GPU without devices).
+    const ahead = waiters.slice(0, Math.max(0, position)).filter((w) => overlaps(w.devices, me.devices));
+    if (ahead.length) return { ok: false, id, why: `queued behind ${devTag(ahead[0])}${ahead[0].who} (${ahead[0].priority}: ${ahead[0].purpose})${aged(ahead[0], Date.now(), opts.maxWaitMin ?? DEFAULT_MAX_WAIT_MIN) ? `, waiting since ${ahead[0].since.slice(11, 16)} UTC: it goes first` : ""}`, position };
+    const holders = allHolders.filter((h) => overlaps(h.devices, me.devices));
     const compatible = !holders.length || (!!opts.share && !me.timing && holders.every((h) => !h.timing));
     if (!compatible) {
       const h = holders[0];
-      return { ok: false, id, why: `held by ${h.who} (${h.priority}${h.timing ? ", timing" : ""}: ${h.purpose}) since ${h.since.slice(11, 16)} UTC${h.etaMin !== undefined ? `, ETA ${h.etaMin} min` : ""}`, position: 0 };
+      return { ok: false, id, why: `held by ${devTag(h)}${h.who} (${h.priority}${h.timing ? ", timing" : ""}: ${h.purpose}) since ${h.since.slice(11, 16)} UTC${h.etaMin !== undefined ? `, ETA ${h.etaMin} min` : ""}`, position: 0 };
     }
     fs.rmSync(wfile, { force: true });
     const held = { ...me, since: new Date().toISOString() };
     fs.writeFileSync(path.join(sub(stateDir, gpu, "holders"), `${id}.json`), JSON.stringify(held));
-    log(stateDir, { gpu, event: "acquire", id, who: me.who, purpose: me.purpose, priority: me.priority, timing: me.timing, waitedS: Math.round((Date.now() - Date.parse(me.since)) / 1000) });
+    log(stateDir, { gpu, event: "acquire", id, who: me.who, purpose: me.purpose, priority: me.priority, timing: me.timing, ...(me.devices ? { devices: me.devices } : {}), waitedS: Math.round((Date.now() - Date.parse(me.since)) / 1000) });
     return { ok: true, id };
   });
 }
 
 /** Give up the lock, or the place in the queue. */
-export function release(stateDir: string, gpu: string, id: string): boolean {
+export function release(stateDir: string, name: string, id: string): boolean {
+  const gpu = parseLockName(name).gpu;
   return withMutex(stateDir, gpu, () => {
     const hfile = path.join(sub(stateDir, gpu, "holders"), `${id}.json`);
     let held: GpuHolder | undefined;
@@ -307,7 +351,7 @@ export function release(stateDir: string, gpu: string, id: string): boolean {
     const wfile = path.join(sub(stateDir, gpu, "waiters"), `${id}.json`);
     const waiting = fs.existsSync(wfile);
     fs.rmSync(wfile, { force: true });
-    if (held) log(stateDir, { gpu, event: "release", id, who: held.who, purpose: held.purpose, priority: held.priority, timing: held.timing, heldS: Math.round((Date.now() - Date.parse(held.since)) / 1000) });
+    if (held) log(stateDir, { gpu, event: "release", id, who: held.who, purpose: held.purpose, priority: held.priority, timing: held.timing, ...(held.devices ? { devices: held.devices } : {}), heldS: Math.round((Date.now() - Date.parse(held.since)) / 1000) });
     return !!held || waiting;
   });
 }
@@ -318,7 +362,8 @@ export function release(stateDir: string, gpu: string, id: string): boolean {
  * exists: a command run under a held lock that asks for the same GPU (the finish's gates-full wraps itself in
  * loom-pi gpu run) takes it as its own instead of waiting behind its parent forever (local GPU deadlock 01:45-02:30).
  */
-export function inheritedLock(stateDir: string, gpu: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function inheritedLock(stateDir: string, name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const gpu = parseLockName(name).gpu;
   for (const part of (env.LOOM_GPU_LOCK_HELD ?? "").split(",")) {
     const [g, id] = part.split("=");
     if (g === gpu && id && fs.existsSync(path.join(sub(stateDir, gpu, "holders"), `${id}.json`))) return id;
@@ -326,14 +371,15 @@ export function inheritedLock(stateDir: string, gpu: string, env: NodeJS.Process
   return undefined;
 }
 
-export const setHeld = (gpu: string, id: string | undefined) => {
+export const setHeld = (name: string, id: string | undefined) => {
+  const gpu = parseLockName(name).gpu;
   const rest = (process.env.LOOM_GPU_LOCK_HELD ?? "").split(",").filter((x) => x && !x.startsWith(`${gpu}=`));
   const next = id ? [...rest, `${gpu}=${id}`] : rest;
   if (next.length) process.env.LOOM_GPU_LOCK_HELD = next.join(",");
   else delete process.env.LOOM_GPU_LOCK_HELD;
 };
 
-export async function acquire(stateDir: string, gpu: string, req: GpuRequest, opts: { share?: boolean; maxWaitMin?: number; sleep?: (ms: number) => Promise<void>; pollMs?: number; timeoutMs?: number; onWait?: (why: string, position: number) => void } = {}): Promise<{ id: string; release: () => boolean }> {
+export async function acquire(stateDir: string, gpu: string, req: GpuRequest, opts: { share?: boolean; maxWaitMin?: number; maxQueuedPerLane?: number; sleep?: (ms: number) => Promise<void>; pollMs?: number; timeoutMs?: number; onWait?: (why: string, position: number) => void } = {}): Promise<{ id: string; release: () => boolean }> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const inherited = inheritedLock(stateDir, gpu);
   if (inherited) return { id: inherited, release: () => false };
@@ -341,7 +387,7 @@ export async function acquire(stateDir: string, gpu: string, req: GpuRequest, op
   let id: string | undefined;
   let lastWhy = "";
   for (;;) {
-    const r = tryAcquire(stateDir, gpu, req, { id, share: opts.share, maxWaitMin: opts.maxWaitMin });
+    const r = tryAcquire(stateDir, gpu, req, { id, share: opts.share, maxWaitMin: opts.maxWaitMin, ...(id ? {} : { maxQueuedPerLane: opts.maxQueuedPerLane }) });
     id = r.id;
     if (r.ok) {
       // Children of this process inherit the lock (LOOM_GPU_LOCK_HELD) instead of queueing behind it.
@@ -364,13 +410,19 @@ export async function acquire(stateDir: string, gpu: string, req: GpuRequest, op
   }
 }
 
-/** Status lines: each GPU's holders and queue. */
-export function formatGpuLocks(stateDir: string, gpus: string[], now = Date.now()): string[] {
+/**
+ * Status lines: each GPU's holders and queue. A GPU with devices (devicesOf, from boxes[].devices) gets a line per
+ * device: what holds or waits for it, whole-box requests on every device's line.
+ */
+export function formatGpuLocks(stateDir: string, gpus: string[], now = Date.now(), devicesOf: (gpu: string) => string[] | undefined = () => undefined): string[] {
   const age = (iso: string) => `${Math.max(0, Math.round((now - Date.parse(iso)) / 60_000))} min`;
-  const fmt = (h: GpuHolder) => `${h.ws ? `[${h.ws}] ` : ""}${h.who} (${h.priority}${h.timing ? ", timing" : ""}: ${h.purpose.slice(0, 60)}; ${age(h.since)}${h.etaMin !== undefined ? `, ETA ${h.etaMin} min` : ""})`;
-  return gpus.map((g) => {
-    const s = gpuStatus(stateDir, g);
-    return `  ${g}: ${s.holders.length ? `held by ${s.holders.map(fmt).join(" + ")}` : "free"}${s.waiters.length ? `; queue: ${s.waiters.map(fmt).join(", ")}` : ""}`;
+  const fmt = (h: GpuHolder) => `${devTag(h)}${h.ws ? `[${h.ws}] ` : ""}${h.who} (${h.priority}${h.timing ? ", timing" : ""}${h.short ? ", short" : ""}: ${h.purpose.slice(0, 60)}; ${age(h.since)}${h.etaMin !== undefined ? `, ETA ${h.etaMin} min` : ""})`;
+  const line = (indent: string, label: string, s: { holders: GpuHolder[]; waiters: GpuHolder[] }) => `${indent}${label}: ${s.holders.length ? `held by ${s.holders.map(fmt).join(" + ")}` : "free"}${s.waiters.length ? `; queue: ${s.waiters.map(fmt).join(", ")}` : ""}`;
+  return gpus.flatMap((g) => {
+    const devs = parseLockName(g).devices ? undefined : devicesOf(g);
+    if (!devs?.length) return [line("  ", g, gpuStatus(stateDir, g, DEFAULT_MAX_WAIT_MIN, now))];
+    const all = gpuStatus(stateDir, g, DEFAULT_MAX_WAIT_MIN, now);
+    return [`  ${g}: ${all.holders.length ? `${all.holders.length} holder(s)` : "free"}${all.waiters.length ? `, ${all.waiters.length} queued` : ""}`, ...devs.map((d) => line("    ", `${g}:${d}`, gpuStatus(stateDir, `${g}:${d}`, DEFAULT_MAX_WAIT_MIN, now)))];
   });
 }
 

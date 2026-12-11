@@ -16,7 +16,7 @@ import { tmp } from "./helpers.ts";
 const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 
 /** A workspace with box "dualrig" whose ssh and runner are local stand-ins; the box's files live under `remote`. */
-function world(denyOnFault = false) {
+function world(denyOnFault = false, extra: { box?: Record<string, unknown>; top?: Record<string, unknown> } = {}) {
   const ws = tmp("brw-");
   const remote = tmp("brbox-");
   const bin = path.join(remote, "bin");
@@ -36,7 +36,7 @@ function world(denyOnFault = false) {
   fs.writeFileSync(
     path.join(ws, "loom-distro.json"),
     // Through bash: the test machine's /tmp is mounted noexec.
-    JSON.stringify({ workspace: ".", jobs: { box: true }, boxes: [{ name: "dualrig", host: "amd@box", sshBin: "bash", sshArgs: [path.join(bin, "ssh")], safeRun: { bg: `bash ${path.join(bin, "bg")}`, wait: `bash ${path.join(bin, "wait")}`, locks, denyOnFault, dryRunEnv: "DRY_RUN=1" } }] }),
+    JSON.stringify({ workspace: ".", jobs: { box: true }, ...extra.top, boxes: [{ name: "dualrig", host: "amd@box", sshBin: "bash", sshArgs: [path.join(bin, "ssh")], safeRun: { bg: `bash ${path.join(bin, "bg")}`, wait: `bash ${path.join(bin, "wait")}`, locks, denyOnFault, dryRunEnv: "DRY_RUN=1" }, ...extra.box }] }),
   );
   return { ws, remote, locks };
 }
@@ -152,4 +152,18 @@ test("results: the run's result files close its output as a table, the legs side
   const r = run(ws, { cmd: `bash ${remote}/gate.sh`, results: [`${out}/*.json`], keys: "median" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /== results\n\[1\] .*A1\.json\n\[2\] .*B1\.json\nkey \| \[1\] \| \[2\] \| Δ% last vs \[1\]\nsummary\.dec_tps\.median \| 100 \| 103 \| 3\.00%/);
+});
+
+test("devices: a run takes only its device's lock (both or none: every device); an unknown device is refused before the queue", () => {
+  const { ws, remote } = world(false, { box: { devices: ["r9700", "igpu"] } });
+  fs.writeFileSync(path.join(remote, "ok.sh"), "true\n");
+  const acquires = () => fs.readFileSync(path.join(ws, ".loom-distro", "gpu-locks.log"), "utf-8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.event === "acquire");
+  assert.equal(run(ws, { cmd: `bash ${remote}/ok.sh`, device: "igpu" }).status, 0);
+  assert.equal(run(ws, { cmd: `bash ${remote}/ok.sh`, device: "both" }).status, 0);
+  assert.equal(run(ws, { cmd: `bash ${remote}/ok.sh` }).status, 0);
+  assert.deepEqual(acquires().map((l) => [l.gpu, l.devices.join("+")]), [["dualrig", "igpu"], ["dualrig", "igpu+r9700"], ["dualrig", "igpu+r9700"]]);
+  const bad = run(ws, { cmd: `bash ${remote}/ok.sh`, device: "egpu" });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /box dualrig has no device egpu: its devices are igpu, r9700 \(or both\)/);
+  assert.equal(acquires().length, 3, "never queued");
 });

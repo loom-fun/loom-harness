@@ -884,15 +884,17 @@ export async function main(argv) {
     throw new Error("usage: loom-pi devlab status");
   }
   if (opts.cmd === "gpu") {
-    const { assertGpuEnabled, loadConfig, gpuNames } = await import("../lib/config.ts");
+    const { assertGpuEnabled, loadConfig, gpuNames, boxDevices } = await import("../lib/config.ts");
     const G = await import("../lib/gpulock.ts");
     const cfg = loadConfig(findWorkspace(cwd));
     const names = gpuNames(cfg);
     const [sub, gpu, ...rest] = opts.rest;
+    // GPU:DEV (dualrig:igpu) names one device of a box with boxes[].devices; its GPU is the part before the colon.
+    const base = gpu ? G.parseLockName(gpu).gpu : gpu;
     const usage = `usage: loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority ${G.PRIORITIES.join("|")}] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait SECONDS] | unlock GPU ID | run GPU [lock options] -- CMD... | halt-clear BOX --reason TEXT`;
     if (sub === "status") {
-      assertGpuEnabled(cfg, gpu);
-      return void console.log(G.formatGpuLocks(cfg.stateDir, gpu ? [gpu] : names).join("\n"));
+      assertGpuEnabled(cfg, base);
+      return void console.log(G.formatGpuLocks(cfg.stateDir, gpu ? [gpu] : names, Date.now(), (g) => boxDevices(cfg, g)).join("\n"));
     }
     if (sub === "halt-clear") {
       // A person's call (lib/boxrun.ts): show the halt, check the box's health, then move HALT aside with who and why.
@@ -919,8 +921,8 @@ export async function main(argv) {
       return;
     }
     if (!["lock", "unlock", "run"].includes(sub)) throw new Error(usage);
-    if (sub !== "unlock") assertGpuEnabled(cfg, gpu);
-    if (!names.includes(gpu)) throw new Error(`${gpu ? `unknown GPU ${gpu}` : "no GPU named"}: use one of ${names.join(", ")}\n${usage}`);
+    if (sub !== "unlock") assertGpuEnabled(cfg, base);
+    if (!names.includes(base)) throw new Error(`${gpu ? `unknown GPU ${gpu}` : "no GPU named"}: use one of ${names.join(", ")}\n${usage}`);
     if (sub === "unlock") {
       if (!rest[0]) throw new Error(usage);
       return void console.log(G.release(cfg.stateDir, gpu, rest[0]) ? `released ${rest[0]} on ${gpu}` : `${rest[0]} holds nothing on ${gpu}`);

@@ -13,7 +13,7 @@ if (!ws || !boxName || !reqFile) {
   console.error("usage: box-run.mjs WORKSPACE BOX REQUEST.json");
   process.exit(2);
 }
-const { loadConfig } = await import("../lib/config.ts");
+const { loadConfig, lockDevices } = await import("../lib/config.ts");
 const { findBox } = await import("../lib/box.ts");
 const { acquire } = await import("../lib/gpulock.ts");
 const { emitEvent } = await import("../lib/events.ts");
@@ -29,6 +29,15 @@ if (!sr) {
 const req = JSON.parse(fs.readFileSync(reqFile, "utf-8"));
 const test = !!process.env.LOOM_DISTRO_TEST;
 const say = (m) => console.log(`[box-run ${new Date().toISOString().slice(11, 19)}] ${m}`);
+// The device lock(s) it takes (boxes[].devices): only the device it runs on; both or none: all of them.
+let devices;
+try {
+  devices = lockDevices(cfg, boxName, req.device);
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
+const lockName = devices ? `${boxName}:${devices.join("+")}` : boxName;
 
 /** One ssh call; retried while the connection itself fails (exit 255), up to `tries`. */
 function ssh(remote, { tries = 1, quiet = false } = {}) {
@@ -60,12 +69,12 @@ if (req.dryRun) {
   if (dry.code !== 0) finish(dry.code === 255 ? 255 : 5);
 }
 
-// 2. The box's queue: the harness GPU lock for this box, by priority (loom-pi gpu status BOX shows it).
+// 2. The box's queue: the harness GPU lock for this box (or its device), by priority (loom-pi gpu status BOX shows it).
 const lock = await acquire(
   cfg.stateDir,
-  boxName,
+  lockName,
   { who: req.who, purpose: req.cmd.slice(0, 120), priority: req.priority, timing: true },
-  { maxWaitMin: cfg.gpuLocks.maxWaitMin, pollMs: test ? 50 : 5000, onWait: (why, pos) => say(`queued for ${boxName}: position ${pos} (${why})`) },
+  { maxWaitMin: cfg.gpuLocks.maxWaitMin, pollMs: test ? 50 : 5000, onWait: (why, pos) => say(`queued for ${lockName}: position ${pos} (${why})`) },
 );
 let rc = 1;
 try {

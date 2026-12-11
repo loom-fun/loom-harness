@@ -198,6 +198,12 @@ export interface BoxConfig {
    * command with it first, without the queue and with the GPUs hidden from ROCm, and stops there if it fails.
    */
   safeRun?: { bg: string; wait: string; locks: string; denyOnFault?: boolean; dryRunEnv?: string };
+  /**
+   * The box's GPUs as its runner names them (safe-run -d), e.g. ["igpu", "r9700"]: then each has its own lock (GPU:DEV
+   * in lib/gpulock.ts) and box-run takes only the device(s) a job asks for ("both", "all" or none: every one). Absent:
+   * one lock for the whole box, as before.
+   */
+  devices?: string[];
   enabled: boolean;
 }
 
@@ -1200,6 +1206,26 @@ export function gpuNames(cfg: Pick<LoomConfig, "gpuLocks" | "boxes">): string[] 
   const disabled = new Set(cfg.boxes.filter((b) => !b.enabled).map((b) => b.name));
   const raw = cfg.gpuLocks.gpus?.length ? cfg.gpuLocks.gpus : ["local", ...cfg.boxes.map((b) => b.name)];
   return raw.filter((name) => !disabled.has(name));
+}
+
+/** A box's declared devices (boxes[].devices), sorted, or undefined (one lock for the whole box). */
+export function boxDevices(cfg: Pick<LoomConfig, "boxes">, gpu: string): string[] | undefined {
+  const d = cfg.boxes.find((b) => b.name === gpu)?.devices;
+  return d?.length ? [...new Set(d)].sort() : undefined;
+}
+
+/**
+ * The devices a job's runner device (-d) takes on a box: [dev] when the box declares it; every device for "both",
+ * "all" or none; undefined on a box without devices (the whole box). An unknown name is an error before any queue.
+ */
+export function lockDevices(cfg: Pick<LoomConfig, "boxes">, gpu: string, device?: string): string[] | undefined {
+  const devs = boxDevices(cfg, gpu);
+  if (!devs) return undefined;
+  if (!device || device === "both" || device === "all") return devs;
+  const want = [...new Set(device.split(/[+,]/).filter(Boolean))].sort();
+  const bad = want.filter((d) => !devs.includes(d));
+  if (bad.length) throw new Error(`box ${gpu} has no device ${bad.join(", ")}: its devices are ${devs.join(", ")} (or both)`);
+  return want;
 }
 
 export function fillTemplate(template: string, vars: Record<string, string>, platform = process.platform): string {

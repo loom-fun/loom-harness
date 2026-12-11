@@ -356,6 +356,16 @@ other agents use `loom-pi gpu lock|unlock|status|run GPU -- CMD`; `loom-pi statu
 `gpuLocks.enabled` the harness's own GPU users take it too: each trial runner (priority trial, timing) for the champion
 check and each trial, released between trials; `job_start gpu` (through `loom-pi gpu run local`); box jobs. A box hold
 (hold.json) counts as a quality holder of that box for every lock user.
+**Device locks** (`boxes[].devices`, e.g. dualrig `["igpu", "r9700"]`; absent: one lock for the whole box, as
+before). A request may name the devices it uses (`GpuRequest.devices`, or the lock name `BOX:DEV`, e.g. `dualrig:igpu`;
+`loom-pi gpu lock dualrig:r9700 ...` works too). All of a box's requests stay in one queue (.loom-distro/gpu/BOX/), and a
+request goes when no holder and no waiter ahead of it uses one of its devices: igpu and r9700 work run side by side, a
+whole-box request (a job with `device: both` or none, the trial runner, box jobs, loom_try's calibration, auto-main)
+takes every device at once under the mutex, so there is no hold-and-wait and no deadlock, and later single-device work
+never overtakes it. box-run takes `BOX:DEV` for `device: DEV`, every device for `both`/`all`/none, and refuses a device
+the box does not declare before queueing. gpu-locks.log rows carry `devices`; `loom-pi gpu status` shows a line per
+device. Why: dualrig logged 264 h of lock wait against 72 h of hold behind one coarse lock while jobs already named
+their device (neon C3).
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then
