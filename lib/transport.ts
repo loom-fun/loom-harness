@@ -1,16 +1,18 @@
 /**
  * How a recipe step reaches a machine (docs/submit.md). loom_submit runs every step of a recipe as one StepRequest
  * through the transport its box uses:
- *   - "safeRun": a box with a safeRun entry (dualrig), box-run's per-device lock, preflight, detached run, HALT;
- *   - "boxjob": a box without safeRun (rig3), box-job's hold of the box and box-exec over ssh;
- *   - "lab": a Windows lab machine reached through lab-tool's labtool (win-rig-0x), queued on a lock-only GPU lock.
+ *   - "safeRun": a box with a safeRun entry, box-run's per-device lock, preflight, detached run, HALT;
+ *   - "boxjob": a box without safeRun, box-job's hold of the box and box-exec over ssh;
+ *   - "local": this machine, no ssh, under the local GPU lock;
+ *   - "cli": a machine driven by an external command-line tool (ship, job, wait, fetch from config), queued on a
+ *     lock-only GPU lock.
  * A transport never decides what a result means; lib/submitclass.ts classifies the StepResult.
  */
 
-export type TransportName = "safeRun" | "boxjob" | "lab";
+export type TransportName = "safeRun" | "boxjob" | "local" | "cli";
 
 export interface StepRequest {
-  /** The box (boxes[].name, or a gpuLocks.lockOnly machine for "lab"). */
+  /** The box (boxes[].name, a gpuLocks.lockOnly machine for "cli", or "local"). */
   box: string;
   /** The device on the box (boxes[].devices), when the step uses one GPU of several. */
   device?: string;

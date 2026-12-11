@@ -27,10 +27,10 @@ loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? 
 ```jsonc
 "recipes": {
   "default": {
-    "transport": "boxjob",                 // safeRun | boxjob | lab; default safeRun when the box has safeRun, else boxjob
-    "box": "rig3", "device": null,        // device: one GPU of boxes[].devices
+    "transport": "boxjob",                 // local | safeRun | boxjob | cli; default: local without a box, safeRun when the box has safeRun, else boxjob
+    "box": "mybox", "device": null,        // a boxes[].name (none: this machine); device: one GPU of boxes[].devices
     "stage":   "...",                      // laptop: put {commit} on the box at {candDir} (champion likewise, cached by commit)
-    "candDir": "~/loom/submit/{lane}/{commit}",
+    "candDir": "~/submit/{lane}/{commit}",
     "check":   "...",                      // optional, laptop: CPU tests of the candidate; failure = compile class
     "build":   "...",                      // optional, box: build {candDir}; failure = compile class
     "screen":  { "cmd": "...", "pairs": 1 },          // optional, reject-only (lib/screen.ts)

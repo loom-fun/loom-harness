@@ -524,7 +524,7 @@ Following weaver's tiers:
 
 | Tier | Where | What | Status |
 |---|---|---|---|
-| 0 | here, no GPU | unit and integration tests with fake `loom-serve`, fixture compile reports, a fake `pi`, a fake `labtool`. Deterministic. | build now |
+| 0 | here, no GPU | unit and integration tests with fake `loom-serve`, fixture compile reports, a fake `pi`, a fake lab-machine CLI. Deterministic. | build now |
 | 1 | here, no GPU | offline replay of the Inkling session: how many output characters the same real edits cost when encoded with `clone_block`; how many of the 11 failed gate-like runs the cheapest-first pipeline would have stopped early (from logged stage data where it exists) | build now, `bench/` |
 | 2 | a dedicated test machine (leasing is a separate, optional package) | smoke: the tools against a real `loom-serve` on a small model (Qwen3.5-0.8B, about 25 min per weaver's numbers) | after the user's optimization run is over |
 | 3 | lab machines, never this one | task evals: the same optimization task with and without loom-distro, 3 trials each, graded by outcome (gates PASS, audit PASS), output tokens, edit failure rate, wall clock | after tier 2 |
