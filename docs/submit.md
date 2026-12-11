@@ -163,8 +163,9 @@ measuredOn), a lever row (kept, rejected, inconclusive; open for a compile or ru
 closed door on a reject, and on a keep the champion commit (`git.adopt`), state.json's champion (commit, env, metrics,
 measuredOn `box[:device]`) and a line in the cross-project recipe memory when it is on. Events: kept, result, infra.
 Each submission's directory `STATE/submit/tN/` holds its step logs, the profile log after a keep and a one-line
-`verdict.json` (status, class, why, measuredOn, uncalibrated, pairs, retries, per-metric deltas with CIs, gates) for
-overseers. A candidate frozen on an older champion is rebased onto the current one first (loom_try's
+`verdict.json` for overseers: `verdict` (kept, rejected, inconclusive, failed, unmeasured or halted) and a one-line
+`summary` (what the overseer watcher reads), then status, class, why, measuredOn, uncalibrated, pairs, retries,
+per-metric deltas with CIs and gates. A candidate frozen on an older champion is rebased onto the current one first (loom_try's
 rebaseOntoChampion), or fails with what to take from the champion.
 
 Left out of v1 on purpose (loom_try has them): the stack of small exact changes, promotion batches, warm A/B, the kernel

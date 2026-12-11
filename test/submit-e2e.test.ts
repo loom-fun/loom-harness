@@ -113,7 +113,8 @@ test("keep: staged, built (champion once), benched to a decision, gated, kept as
   assert.equal(sh(w.ws, "git log -1 --format=%s"), champ.commit && sh(w.ws, `git log -1 --format=%s ${champ.commit}`));
   assert.match(sh(w.ws, "git log -1 --format=%s"), /^champion t1: tile 128 \(loom_submit default on box-a: m_tps \+2/);
   assert.deepEqual(levers(w).map((l) => [l.lever, l.outcome]), [["tile 128", "kept"]]);
-  assert.deepEqual([r.verdict.status, r.verdict.measuredOn, r.verdict.uncalibrated, r.verdict.gates[0].pass, r.verdict.pairs], ["kept", "box-a", true, true, 3]);
+  assert.deepEqual([r.verdict.verdict, r.verdict.status, r.verdict.measuredOn, r.verdict.uncalibrated, r.verdict.gates[0].pass, r.verdict.pairs], ["kept", "kept", "box-a", true, true, 3]);
+  assert.match(r.verdict.summary, /^t1 tile 128: KEPT vs HEAD \w+ on box-a/, "one line for the overseer watcher");
   assert.equal(takeResults(w.cfg.stateDir)[0].report.status, "kept", "delivered like a loom_try result");
   assert.equal(readEvents(w.cfg.stateDir).at(-1)!.type, "kept");
   // A second candidate on the new champion: the champion (t1) is prepared once, from its own commit.
@@ -206,6 +207,7 @@ test("HALT: a step that halts the box is never retried; the lane is told a perso
   const r = await submitAndRun(w, box);
   assert.equal(r.status, "unmeasured");
   assert.equal(r.verdict.class, "halt");
+  assert.equal(r.verdict.verdict, "halted");
   assert.match(r.summary, /NOT MEASURED: bench halted the box\. An incident went to the overseer; a person clears the halt/);
   assert.equal(box.calls.filter((c) => c.step === "bench").length, 1);
   assert.deepEqual(r.sleeps, []);

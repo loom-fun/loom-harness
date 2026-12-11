@@ -85,9 +85,15 @@ export function submitSummary(item: QueueItem, o: SubmitOutcome): string {
   return lines.join("\n");
 }
 
-/** The one-line verdict file overseers read. */
+/**
+ * The one-line verdict file overseers read (the overseer watcher reads `verdict` and `summary` from verdict.json files
+ * under STATE/submit/; supervise.digest.verdictDirs).
+ */
 export function verdictRecord(item: QueueItem, o: SubmitOutcome, ts: string) {
+  const summary = submitSummary(item, o).split("\n")[0].slice(0, 300);
   return {
+    verdict: o.cls === "halt" ? "halted" : o.status,
+    summary,
     ts,
     trial: item.frozen.trial,
     lever: item.input.lever,
