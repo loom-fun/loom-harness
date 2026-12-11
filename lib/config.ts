@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { registerLockRoot } from "./lockroot.ts";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_EXACT_KERNELS } from "./lint.ts";
+import { type LaneCfg, laneCfg } from "./laneisolation.ts";
 
 /**
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
@@ -883,6 +884,12 @@ export interface LoomConfig {
    * absolute here). job_start, job_status, job_stop, loom_note and loom_implement take `track` to act there.
    */
   tracks: Record<string, string>;
+  /**
+   * What a harness lane (loom-pi DIR) loads of the user's global pi packages (lib/laneisolation.ts). Default
+   * "deny-interactive" with deny ["pi-cached-compaction", "pi-distro:extensions/memory.ts"]: the memory capture's
+   * "Remember this?" dialog froze lanes 23 times and the cached compaction replaces the harness's handoff.
+   */
+  lane: LaneCfg;
   compaction: {
     enabled: boolean;
     softTokens: number;
@@ -1046,6 +1053,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     },
     companions: { ...(raw.companions ?? {}) },
     implement: { enabled: true, ...(raw.implement ?? {}) },
+    lane: laneCfg(raw.lane),
     tracks: Object.fromEntries(Object.entries((raw.tracks ?? {}) as Record<string, string>).map(([k, v]) => [k, path.resolve(workspace, String(v))])),
     resume: { reanchorAfterH: 6, reanchorRuns: 3, ...(raw.resume ?? {}) },
     queue: { refuseRecipes: false, ...(raw.queue ?? {}) },

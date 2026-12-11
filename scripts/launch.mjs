@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { laneArgs, laneCfg, laneSettings } from "../lib/laneisolation.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -226,15 +227,17 @@ export function plan(opts, env, cwd, { exists = fs.existsSync, home = os.homedir
   if (!pi) throw new Error("pi was not found on PATH (set LOOM_PI_BIN, or install pi)");
   let appendAgentsLoom = !opts.noAgentsAddendum;
   const cfgPath = path.join(workspace, "loom-distro.json");
-  if (appendAgentsLoom && exists(cfgPath)) {
+  let rawCfg = {};
+  if (exists(cfgPath)) {
     try {
-      const rawCfg = JSON.parse(read(cfgPath));
-      if (rawCfg?.prompt?.appendAgentsLoom === false) appendAgentsLoom = false;
+      rawCfg = JSON.parse(read(cfgPath)) ?? {};
     } catch {
-      // keep default true
+      // defaults
     }
   }
-  const args = ["-e", ROOT, ...(appendAgentsLoom ? ["--append-system-prompt", path.join(ROOT, "config", "AGENTS.loom.md")] : [])];
+  if (rawCfg?.prompt?.appendAgentsLoom === false) appendAgentsLoom = false;
+  // lane.globalExtensions "none": -ne, then only the harness and the allowed paths (lib/laneisolation.ts).
+  const args = [...laneArgs(laneCfg(rawCfg.lane), workspace, home), "-e", ROOT, ...(appendAgentsLoom ? ["--append-system-prompt", path.join(ROOT, "config", "AGENTS.loom.md")] : [])];
   const skills = path.join(ROOT, "skills");
   if (exists(skills)) args.push("--skill", skills);
   const runEnv = { LOOM_DISTRO_ROOT: ROOT };
@@ -631,6 +634,31 @@ async function writePiSettings(ws, agentDir = process.env.PI_CODING_AGENT_DIR ??
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
   console.log(`wrote ${file} (pi-cached-compaction off in this project; mail extension)`);
+}
+
+/**
+ * Before a lane starts: the user's interactive global extensions off in this workspace (lane.globalExtensions,
+ * lib/laneisolation.ts), as autoload:false entries merged into .pi/settings.json. Only entries an earlier launch wrote
+ * (recorded in <stateDir>/lane-pi-settings.json) are replaced; the rest of the file stays as it is.
+ */
+export function ensureLaneIsolation(ws, agentDir, lane, { stateDir = path.join(ws, ".loom-distro"), home = os.homedir(), log = (m) => console.error(m) } = {}) {
+  const read = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf-8")) : undefined);
+  const file = path.join(ws, ".pi", "settings.json");
+  const ownedFile = path.join(stateDir, "lane-pi-settings.json");
+  let r;
+  try {
+    r = laneSettings(read(path.join(agentDir, "settings.json")), read(file), lane, { agentDir, projectPiDir: path.dirname(file), owned: read(ownedFile)?.owned ?? [], home });
+  } catch (e) {
+    return void log(`loom-pi: could not apply lane.globalExtensions: ${e.message}`);
+  }
+  if (r.changed) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(r.settings, null, 2)}\n`);
+    log(`loom-pi: ${file}: ${r.owned.length ? `global extensions off for this lane: ${r.owned.join(", ")}` : "lane entries removed"} (lane.globalExtensions ${lane.globalExtensions})`);
+  }
+  fs.mkdirSync(path.dirname(ownedFile), { recursive: true });
+  fs.writeFileSync(ownedFile, `${JSON.stringify({ owned: r.owned }, null, 2)}\n`);
+  return r;
 }
 
 async function doInit(opts, cwd) {
@@ -1102,7 +1130,10 @@ export async function main(argv) {
   applyState(await loadLib(), p.cwd, p.state);
   recordLaunch(await loadLib(), p.cwd, argv, opts);
   if (p.env.TMPDIR) fs.mkdirSync(p.env.TMPDIR, { recursive: true });
-  await ensureCompactionOwner(p.cwd, p.env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent"));
+  const agentDir = p.env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
+  await ensureCompactionOwner(p.cwd, agentDir);
+  const laneLoaded = (await loadLib()).loadConfig(p.cwd);
+  ensureLaneIsolation(p.cwd, agentDir, laneLoaded.lane, { stateDir: laneLoaded.stateDir });
   const child = spawn(p.cmd, p.args, { cwd: p.cwd, env: { ...process.env, ...p.env }, stdio: "inherit" });
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 }
