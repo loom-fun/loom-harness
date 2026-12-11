@@ -1,17 +1,19 @@
 /**
- * Shared multi-workspace DevLab submission queue (`pending_queue.jsonl`) supporting `inkling2`
- * (P0..P3) and `qwen38` (capped strictly at P1/P2, below Inkling P0) under the single shared
- * window cap and single shared rate-limit-safe poller.
+ * Shared multi-workspace DevLab submission queue (`pending_queue.jsonl`): the lanes of devlab.lanes (their classes, caps,
+ * closed doors and model cards) under the single shared window cap and the single shared rate-limit-safe poller.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { type DevlabConfig, type DevlabLaneCfg, defaultDevlabDevice, devlabLaneRole } from "./config.ts";
 import { assertImmutableShaPin } from "./devlab.ts";
 import { DEVLAB_CLASS_RANK, type DevlabJobClass } from "./devlabcampaign.ts";
 import { validateCandidateEvidenceLadder, type CandidateEvidenceLadder } from "./evidenceladder.ts";
 
-export type DevlabLane = "inkling2" | "qwen38" | "qwen4";
-export type DevlabDevice = "strix" | "r9700";
+/** A lane name of devlab.lanes. */
+export type DevlabLane = string;
+/** A device name of devlab.devices. */
+export type DevlabDevice = string;
 
 export interface DevlabQueueEntry {
   id: string;
@@ -23,7 +25,7 @@ export interface DevlabQueueEntry {
   suite?: "prefix_reuse" | "self_consistency" | "strict_numeric" | "all";
   /** For `kind === "kbench"`, target kernel name and matched shapes for isolated microbench. */
   kbench?: { kernelName: string; shapes: string[] };
-  /** Mandatory 4-step evidence ladder for Inkling end-to-end A/B submissions. */
+  /** The 4-step evidence ladder (required for abba on lanes with evidenceLadder). */
   evidence?: CandidateEvidenceLadder;
   amdahlGainPct?: number;
   card: string;         // immutable 40-char SHA: owner/repo@<40-hex>
@@ -44,39 +46,28 @@ export const DEFAULT_SHARED_QUEUE_PATH = path.join(
   os.homedir(), ".cache", "loom-harness", "devlab", "pending_queue.jsonl",
 );
 
-export const MAX_INKLING_PENDING_QUEUE = 30;
-export const MAX_INKLING_KBENCH_PENDING_QUEUE = 60;
-
-const CLOSED_DOOR_PATTERNS: Array<{ re: RegExp; reason: string }> = [
-  { re: /b3[-_]?mega|pfcap8192|pf8192|prefill[_-]?capacity[_-]?8192/i, reason: "closed family (prefill_capacity=8192 hits TARGET/059 xrows_arg [98304]>[1,81920] & 64G fixed-pool OOM)" },
-  { re: /forktrim/i, reason: "closed family (b2-prefix-forktrim REJECT on rig3)" },
-  { re: /^s(?:08|09|10|11|12|13)[_-]/i, reason: "superseded standalone S08-S13 variant already absorbed in A2R5" },
-];
-
-/** Returns a human-readable rejection reason if an Inkling candidate belongs to a closed-door family, else undefined. */
-export function closedDoorFamilyReason(label: string): string | undefined {
+/** Why `label` belongs to one of the lane's closed families, else undefined. */
+export function closedDoorReason(label: string, lane: Pick<DevlabLaneCfg, "closedDoors"> | undefined): string | undefined {
   const s = String(label || "").trim();
-  for (const p of CLOSED_DOOR_PATTERNS) {
-    if (p.re.test(s)) return p.reason;
+  for (const d of lane?.closedDoors ?? []) {
+    if (new RegExp(d.pattern, "i").test(s)) return d.reason;
   }
   return undefined;
 }
 
-export const LANE_DEFAULT_MODEL_CARD: Record<DevlabLane, string> = {
-  inkling2: "loom-fun/unsloth-Inkling-2-Mini-loom",
-  qwen38: "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
-  // No default: the candidate card's own repo (pinned below).
-  qwen4: "",
-};
-
-export function normalizeDevlabDevice(raw?: string): DevlabDevice {
-  const s = String(raw || "strix").trim().toLowerCase();
-  if (s === "strix" || s === "strix-halo" || s === "gfx1151") return "strix";
-  if (s === "r9700" || s === "radeon-r9700" || s === "gfx1201") return "r9700";
-  throw new Error(`unsupported --device "${raw}" (expected "strix" or "r9700" / "gfx1201")`);
+/** A submitted device name or alias as its devlab.devices name; none given: the default device (undefined: none configured). */
+export function normalizeDevlabDevice(raw: string | undefined, devices: DevlabConfig["devices"]): DevlabDevice | undefined {
+  const names = Object.keys(devices);
+  if (!raw) return defaultDevlabDevice(devices);
+  const s = String(raw).trim().toLowerCase();
+  const hit = names.find((n) => n.toLowerCase() === s || devices[n].aliases.some((a) => a.toLowerCase() === s));
+  if (hit) return hit;
+  throw new Error(names.length
+    ? `unsupported --device "${raw}" (expected ${names.map((n) => [n, ...devices[n].aliases].join(" / ")).join(", or ")})`
+    : `unsupported --device "${raw}": no DevLab devices configured (devlab.devices in loom-distro.json)`);
 }
 
-/** Validate and normalize a queue submission across lanes (enforcing qwen38 <= P1/P2 and 40-char SHAs). */
+/** Validate and normalize a queue submission against its lane's config (classes, closed doors, ladder) and 40-char SHAs. */
 export function validateQueueSubmission(input: {
   lane: string;
   device?: string;
@@ -94,18 +85,20 @@ export function validateQueueSubmission(input: {
   label: string;
   steps?: string[];
   modelCard?: string;
-}): DevlabQueueEntry {
-  const lane = input.lane as DevlabLane;
-  if (lane !== "inkling2" && lane !== "qwen38" && lane !== "qwen4") {
-    throw new Error(`unsupported DevLab lane "${input.lane}" (expected "inkling2", "qwen38", or "qwen4")`);
-  }
-  const device = normalizeDevlabDevice(input.device);
+}, devlab: Pick<DevlabConfig, "lanes" | "devices">): DevlabQueueEntry {
+  const names = Object.keys(devlab.lanes);
+  if (!names.length) throw new Error("no DevLab lanes configured: set devlab.lanes in loom-distro.json");
+  const lane: DevlabLane = input.lane;
+  const lc = devlab.lanes[lane];
+  if (!lc) throw new Error(`unsupported DevLab lane "${input.lane}" (expected ${names.map((n) => `"${n}"`).join(", ")})`);
+  const device = normalizeDevlabDevice(input.device, devlab.devices);
+  const defaultDevice = defaultDevlabDevice(devlab.devices);
   const jobClass = input.jobClass as DevlabJobClass;
   if (!(jobClass in DEVLAB_CLASS_RANK)) {
     throw new Error(`unsupported jobClass "${input.jobClass}" (expected P0, P1, P2, or P3)`);
   }
-  if (lane === "qwen38" && jobClass !== "P1" && jobClass !== "P2") {
-    throw new Error(`qwen38 lane is strictly capped at P1/P2 (got ${jobClass}; Inkling P0 always preempts)`);
+  if (lc.classes.length && !lc.classes.includes(jobClass)) {
+    throw new Error(`${lane} lane is limited to ${lc.classes.join("/")} (got ${jobClass})`);
   }
   const kind = input.kind as DevlabQueueEntry["kind"];
   if (kind !== "abba" && kind !== "gates" && kind !== "profile" && kind !== "correctness" && kind !== "kbench") {
@@ -129,14 +122,10 @@ export function validateQueueSubmission(input: {
   }
   const label = String(input.label || "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
   if (!label) throw new Error("--label is required");
-  if (lane === "inkling2") {
-    const closedWhy = closedDoorFamilyReason(label);
-    if (closedWhy) {
-      throw new Error(`CLOSED_DOOR_FAMILY: refusing to enqueue "${label}" — ${closedWhy}`);
-    }
-  }
+  const closedWhy = closedDoorReason(label, lc);
+  if (closedWhy) throw new Error(`CLOSED_DOOR_FAMILY: refusing to enqueue "${label}" — ${closedWhy}`);
   const isCal = /(?:^|[-_])aa[-_]/i.test(label);
-  const enforceLadder = input.requireEvidenceLadder ?? (lane === "inkling2" && kind === "abba" && !isCal);
+  const enforceLadder = input.requireEvidenceLadder ?? (lc.evidenceLadder && kind === "abba" && !isCal);
   let amdahlGainPct: number | undefined;
   if (enforceLadder) {
     const evRes = validateCandidateEvidenceLadder(input.evidence);
@@ -148,18 +137,19 @@ export function validateQueueSubmission(input: {
   const rawSrc = String(input.source || "own").toLowerCase();
   const source: "own" | "lead" | "sweep" = rawSrc === "lead" || rawSrc === "sweep" ? rawSrc : "own";
   const now = new Date().toISOString();
-  const rawModelCard = input.modelCard || LANE_DEFAULT_MODEL_CARD[lane] || (input.baseCard || input.card).split("@")[0];
-  // Dev-only repos (like the qwen4 card) have NO main branch (404 on bare repo!);
-  // pin modelCard to @<40-hex-sha> from baseCard/card so devlab_perf.sh fetches llm_config.json cleanly!
+  const rawModelCard = input.modelCard || lc.modelCard || (input.baseCard || input.card).split("@")[0];
+  // A dev-only repo has no main branch (404 on the bare repo): pin the model card to @<40-hex-sha> from baseCard/card
+  // so devlab_perf.sh fetches llm_config.json.
   const cardSha = (input.baseCard || input.card).split("@")[1];
-  const resolvedModelCard = lane === "qwen4"
+  const resolvedModelCard = lc.pinModelCard
     ? (rawModelCard.includes("@") ? rawModelCard : (cardSha ? `${rawModelCard}@${cardSha}` : (input.baseCard || input.card)))
     : rawModelCard;
-  const id = `${lane}-${device !== "strix" ? `${device}-` : ""}${jobClass.toLowerCase()}-${label}-${Date.now().toString(36)}`;
+  const otherDevice = device !== undefined && device !== defaultDevice;
+  const id = `${lane}-${otherDevice ? `${device}-` : ""}${jobClass.toLowerCase()}-${label}-${Date.now().toString(36)}`;
   return {
     id,
     lane,
-    ...(device !== "strix" || lane === "qwen4" ? { device } : {}),
+    ...(device !== undefined && (otherDevice || lc.tagDevice) ? { device } : {}),
     jobClass,
     kind,
     ...(kind === "correctness" ? { suite: suiteRaw || "all" } : {}),
@@ -178,31 +168,27 @@ export function validateQueueSubmission(input: {
   };
 }
 
+/** Append a validated entry, refusing a closed family or a full lane (its maxPending / maxKbenchPending P1/P2 caps). */
 export function enqueueDevlabItem(
   entry: DevlabQueueEntry,
   queuePath = DEFAULT_SHARED_QUEUE_PATH,
-  maxInklingPending = MAX_INKLING_PENDING_QUEUE,
-  maxInklingKbenchPending = MAX_INKLING_KBENCH_PENDING_QUEUE,
+  lane?: Pick<DevlabLaneCfg, "closedDoors" | "maxPending" | "maxKbenchPending">,
 ): DevlabQueueEntry {
-  if (entry.lane === "inkling2") {
-    const closedWhy = closedDoorFamilyReason(entry.label);
-    if (closedWhy) {
-      throw new Error(`CLOSED_DOOR_FAMILY: refusing to enqueue "${entry.label}" — ${closedWhy}`);
-    }
-    if (entry.jobClass === "P1" || entry.jobClass === "P2") {
-      const pendingInk = loadDevlabQueue(queuePath).filter(
-        (e) => e.status === "pending" && e.lane === "inkling2" && (e.jobClass === "P1" || e.jobClass === "P2"),
-      );
-      if (entry.kind === "kbench") {
-        const kbCount = pendingInk.filter((e) => e.kind === "kbench").length;
-        if (maxInklingKbenchPending > 0 && kbCount >= maxInklingKbenchPending) {
-          throw new Error(`QUEUE_CAP_REACHED: inkling2 pending kbench queue is at cap (${kbCount}/${maxInklingKbenchPending})`);
-        }
-      } else {
-        const nonKbCount = pendingInk.filter((e) => e.kind !== "kbench").length;
-        if (maxInklingPending > 0 && nonKbCount >= maxInklingPending) {
-          throw new Error(`QUEUE_CAP_REACHED: inkling2 pending P1/P2 queue is at cap (${nonKbCount}/${maxInklingPending})`);
-        }
+  const closedWhy = closedDoorReason(entry.label, lane);
+  if (closedWhy) throw new Error(`CLOSED_DOOR_FAMILY: refusing to enqueue "${entry.label}" — ${closedWhy}`);
+  if (lane && (entry.jobClass === "P1" || entry.jobClass === "P2") && (lane.maxPending > 0 || lane.maxKbenchPending > 0)) {
+    const pending = loadDevlabQueue(queuePath).filter(
+      (e) => e.status === "pending" && e.lane === entry.lane && (e.jobClass === "P1" || e.jobClass === "P2"),
+    );
+    if (entry.kind === "kbench") {
+      const kbCount = pending.filter((e) => e.kind === "kbench").length;
+      if (lane.maxKbenchPending > 0 && kbCount >= lane.maxKbenchPending) {
+        throw new Error(`QUEUE_CAP_REACHED: ${entry.lane} pending kbench queue is at cap (${kbCount}/${lane.maxKbenchPending})`);
+      }
+    } else {
+      const nonKbCount = pending.filter((e) => e.kind !== "kbench").length;
+      if (lane.maxPending > 0 && nonKbCount >= lane.maxPending) {
+        throw new Error(`QUEUE_CAP_REACHED: ${entry.lane} pending P1/P2 queue is at cap (${nonKbCount}/${lane.maxPending})`);
       }
     }
   }
@@ -244,16 +230,18 @@ export function markQueueItemsDispatched(
 /**
  * Sort pending entries strictly by priority:
  *  1) Job class rank (P0 > P1 > P2 > P3),
- *  2) Within same class: inkling2 ahead of qwen38,
- *  3) FIFO by submittedAt.
+ *  2) Within same class: primary lanes ahead of the others,
+ *  3) priorityRank, then FIFO by submittedAt.
  */
-export function sortPendingQueue(entries: DevlabQueueEntry[]): DevlabQueueEntry[] {
+export function sortPendingQueue(entries: DevlabQueueEntry[], lanes: DevlabConfig["lanes"] = {}): DevlabQueueEntry[] {
+  const late = (e: DevlabQueueEntry) => (devlabLaneRole(lanes, e.lane) === "primary" ? 0 : 1);
   return entries
     .filter((e) => e.status === "pending")
     .sort((a, b) => {
       const dc = DEVLAB_CLASS_RANK[b.jobClass] - DEVLAB_CLASS_RANK[a.jobClass];
       if (dc !== 0) return dc;
-      if (a.lane !== b.lane) return a.lane === "inkling2" ? -1 : 1;
+      const dl = late(a) - late(b);
+      if (dl !== 0) return dl;
       const ar = typeof a.priorityRank === "number" ? a.priorityRank : Number.POSITIVE_INFINITY;
       const br = typeof b.priorityRank === "number" ? b.priorityRank : Number.POSITIVE_INFINITY;
       if (ar !== br) return ar - br;

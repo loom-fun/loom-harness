@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { registerLockRoot } from "./lockroot.ts";
+import { type GpuRefusal, registerGpuRefusals } from "./gpulock.ts";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_EXACT_KERNELS } from "./lint.ts";
 import { type LaneCfg, laneCfg } from "./laneisolation.ts";
@@ -182,6 +183,69 @@ export interface DevlabConfig {
   autoCleanup: boolean;
   /** Number of champion HF candidate branches to retain before pruning superseded champions. */
   keepChampionBranches: number;
+  /**
+   * The workspaces sharing one DevLab queue and window, by lane name (lib/devlabqueue.ts, lib/devlabcampaign.ts,
+   * lib/devlabingest.ts). None: the shared queue refuses every submission.
+   */
+  lanes: Record<string, DevlabLaneCfg>;
+  /**
+   * DevLab's runner devices by name, the first the default: aliases accepted on submit and the runner labels a job of
+   * that device asks for. None: submissions carry no device.
+   */
+  devices: Record<string, { aliases: string[]; runnerLabels: string[] }>;
+}
+
+/** One lane of the shared DevLab queue (devlab.lanes.NAME). Every field has a neutral default. */
+export interface DevlabLaneCfg {
+  /**
+   * How the refill planner treats it: "primary" (its P0 ahead of shared lanes' P0; a fair share against shared lanes),
+   * "shared" (a reserved floor of the window, a fair share, held back while it dominates), "priority" (every job ahead
+   * of the rest). Default "primary". A run or item naming no lane counts as the first primary lane.
+   */
+  role: "primary" | "shared" | "priority";
+  /** The lane's own state directory (its .loom-distro) its DevLab results go to; "": the ingesting workspace's. */
+  stateDir: string;
+  /** Markdown that gets a line per finished job, instead of the trade-rebuild and confirm queues; "": none. */
+  handoff: string;
+  /** Parent model card (owner/repo) of its jobs; "": the candidate card's own repo. */
+  modelCard: string;
+  /** Pin the model card to the base (else candidate) card's @sha: a dev-only repo has no main branch to fetch. */
+  pinModelCard: boolean;
+  /** Job classes it may submit (P0, CAL, P1, P2, P3); empty: all. */
+  classes: string[];
+  /** Record the device on every entry and batch, the default device too. */
+  tagDevice: boolean;
+  /** Paired A/B (abba) submissions need the 4-rung evidence ladder (labels with an aa- calibration tag excepted). */
+  evidenceLadder: boolean;
+  /** Closed families refused at submit: a label regex (case-insensitive) and why. */
+  closedDoors: { pattern: string; reason: string }[];
+  /** Caps on its pending P1/P2 entries, kbench and the rest counted apart (0: no cap). */
+  maxPending: number;
+  maxKbenchPending: number;
+  /** Label substrings ranking its non-P0 jobs within a class (higher first); only for shared and priority lanes. */
+  labelRank: Record<string, number>;
+  /** Absolute floors (tok/s) per decode metric below which a session marks its runner degraded; {}: the defaults. */
+  decodeFloors: Record<string, number>;
+  /** Where kbench ladder manifests are written ("": not written). */
+  kbenchDir: string;
+  /** Label regex of kbench ladder passers queued straight for confirmation ("": none). */
+  kbenchConfirm: string;
+}
+
+/** One release lane (releaseLanes.NAME, lib/releaselane.ts). */
+export interface ReleaseLaneCfg {
+  /** The lane's workspace. */
+  workspace: string;
+  /** llama.cpp build its checks use. */
+  llamaRef: string;
+  /** Its dev-check steps, in order. */
+  gateSteps: string[];
+  /** Where its alerts go: file (appended to); none: the supervisor's pane. */
+  alert: { file?: string };
+  /** Longest GPU session one of its steps may hold, minutes. */
+  maxSessionMin: number;
+  /** Card sessions its CARD stage runs. */
+  cardSessionsRequired: number;
 }
 
 /**
@@ -473,6 +537,8 @@ export interface LoomConfig {
   boxes: BoxConfig[];
   /** Optional AMD DevLab Dispatch backend (lib/devlab.ts) for massively parallel paired A/B & timing-free gates. */
   devlab: DevlabConfig;
+  /** Release lanes by name (lib/releaselane.ts, scripts/release-lane.mjs); none: enqueue refuses. */
+  releaseLanes: Record<string, ReleaseLaneCfg>;
   trial: {
     async: "auto" | "always" | "never";
     maxInFlight: number;
@@ -813,7 +879,8 @@ export interface LoomConfig {
    * lockOnly: machines without a box entry or a runner (the Windows win-rig-02..05) that lanes still queue for, through
    * `loom-pi gpu acquire|release|status NAME`, instead of claiming them by broadcast mail (neon A4).
    */
-  gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[]; lockOnly?: string[] };
+  /** refuse: work a GPU must refuse (lib/gpulock.ts GpuRefusal), e.g. a model too large for the local GPU's host. */
+  gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[]; lockOnly?: string[]; refuse: GpuRefusal[] };
   /**
    * A Claude Code agent started here by `loom-pi pane new --kind claude` (an overseer): autoCompactWindow (200000; 0: not
    * set) goes into its environment as CLAUDE_CODE_AUTO_COMPACT_WINDOW, Claude Code's auto-compact window in tokens
@@ -1076,6 +1143,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
   // The lock root shared with other workspaces on this machine (lib/lockroot.ts); default: this state directory.
   const locksRoot = raw.locks?.root ? ex(raw.locks.root, stateDir) : stateDir;
   registerLockRoot(stateDir, locksRoot);
+  registerGpuRefusals(stateDir, Array.isArray(raw.gpuLocks?.refuse) ? raw.gpuLocks.refuse : []);
   const sdEnabled = Boolean(raw.selfDiscovery?.enabled);
   const selfDiscovery = {
     enabled: sdEnabled,
@@ -1174,7 +1242,14 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       autoCleanup: true,
       keepChampionBranches: 2,
       ...(raw.devlab ?? {}),
+      lanes: devlabLanes(raw.devlab?.lanes, (v) => ex(v, "")),
+      devices: Object.fromEntries(Object.entries(raw.devlab?.devices ?? {}).map(([k, d]: [string, any]) => [k, { aliases: [], runnerLabels: [], ...(d ?? {}) }])),
     },
+    releaseLanes: Object.fromEntries(Object.entries(raw.releaseLanes ?? {}).map(([k, l]: [string, any]) => [k, {
+      llamaRef: "", gateSteps: [], maxSessionMin: 0, cardSessionsRequired: 0, ...(l ?? {}),
+      workspace: l?.workspace ? ex(l.workspace, "") : "",
+      alert: l?.alert?.file ? { file: ex(l.alert.file, "") } : {},
+    }])),
     trial: {
       async: "auto",
       maxInFlight: 2,
@@ -1234,7 +1309,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     keepWarm: { enabled: false, maxWaitMin: 3, maxWarms: 3, maxMissPct: 20, minWarms: 5, maxRunningWarms: 3, ...(raw.keepWarm ?? {}) },
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
-    gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
+    gpuLocks: { enabled: false, share: false, maxWaitMin: 20, refuse: [], ...(raw.gpuLocks ?? {}) },
     claudeAgent: { autoCompactWindow: 200_000, ...(raw.claudeAgent ?? {}) },
     leases: { marginMin: 45, extendHours: 2, machines: [], ...(raw.leases ?? {}) },
     cli: { machines: {}, waitChunkS: 600, lockTimeoutMin: 240, ...(raw.cli ?? {}), ...(raw.cli?.fetchDir ? { fetchDir: ex(raw.cli.fetchDir, stateDir) } : {}) },
@@ -1346,6 +1421,33 @@ function withEnv(raw: Record<string, any>): Record<string, any> {
     }
   }
   return out;
+}
+
+/** devlab.lanes with every field filled in; paths (stateDir, handoff, kbenchDir) resolved by `path`. */
+function devlabLanes(raw: unknown, resolve: (p: string) => string): Record<string, DevlabLaneCfg> {
+  if (!isPlainObject(raw)) return {};
+  const p = (v: unknown) => (typeof v === "string" && v ? resolve(v) : "");
+  return Object.fromEntries(Object.entries(raw).map(([name, l]: [string, any]) => [name, {
+    role: "primary", modelCard: "", pinModelCard: false, classes: [], tagDevice: false, evidenceLadder: false, closedDoors: [],
+    maxPending: 0, maxKbenchPending: 0, labelRank: {}, decodeFloors: {}, kbenchConfirm: "",
+    ...(l ?? {}),
+    stateDir: p(l?.stateDir), handoff: p(l?.handoff), kbenchDir: p(l?.kbenchDir),
+  }]));
+}
+
+/** The lane an item or run naming none belongs to: the first primary lane (undefined: none configured). */
+export function defaultDevlabLane(lanes: Record<string, DevlabLaneCfg> | undefined): string | undefined {
+  return Object.entries(lanes ?? {}).find(([, l]) => l.role === "primary")?.[0];
+}
+
+/** A lane's planner role; an unconfigured lane counts as primary. */
+export function devlabLaneRole(lanes: Record<string, DevlabLaneCfg> | undefined, lane: string | undefined): DevlabLaneCfg["role"] {
+  return (lane && lanes?.[lane]?.role) || "primary";
+}
+
+/** The default DevLab device: the first configured (undefined: none). */
+export function defaultDevlabDevice(devices: DevlabConfig["devices"] | undefined): string | undefined {
+  return Object.keys(devices ?? {})[0];
 }
 
 export function loadConfig(cwd: string, agentDir?: string): LoomConfig {

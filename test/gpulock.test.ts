@@ -9,7 +9,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { acquire, formatGpuLocks, gpuStatus, release, tryAcquire } from "../lib/gpulock.ts";
-import { tmp } from "./helpers.ts";
+import { loadConfig } from "../lib/config.ts";
+import { fleetConfigRaw, tmp } from "./helpers.ts";
 
 const req = (who: string, priority: "release" | "trial" | "quality" | "replay" | "other" = "other", timing = false) => ({ who, purpose: `${who} work`, priority, timing });
 const logOf = (sd: string) => fs.readFileSync(path.join(sd, "gpu-locks.log"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
@@ -71,36 +72,46 @@ test("GPU lock grants strictly by priority (release > trial > other) on both loc
   }
 });
 
-test("box split: rig3 is Inkling-only (no cross-lane alternation; consecutive Inkling trials run back-to-back by strict priority release > trial > other)", () => {
-  const sd = tmp("gl-inkling-only-");
+test("no cross-lane alternation: one lane's consecutive trials run back-to-back by strict priority release > trial > other", () => {
+  const sd = tmp("gl-one-lane-");
   const i1 = tryAcquire(sd, "rig3", req("rig3-confirm-1", "trial", true));
   assert.ok(i1.ok); release(sd, "rig3", i1.id);
   const i2 = tryAcquire(sd, "rig3", req("rig3-direct-2", "trial", true));
   assert.ok(i2.ok);
   const wInk3 = tryAcquire(sd, "rig3", req("rig3-confirm-3", "trial", true));
-  const wOther = tryAcquire(sd, "rig3", req("qwen-straggler", "other", true));
+  const wOther = tryAcquire(sd, "rig3", req("beta-straggler", "other", true));
   const wRel = tryAcquire(sd, "rig3", req("a2r5-card-release", "release", true));
   assert.ok(!wInk3.ok && !wOther.ok && !wRel.ok);
-  // Strict priority order with zero cross-lane alternation: release -> trial (3rd consecutive Inkling!) -> other
-  assert.deepEqual(gpuStatus(sd, "rig3").waiters.map((w) => w.who), ["a2r5-card-release", "rig3-confirm-3", "qwen-straggler"]);
+  // Strict priority order with zero cross-lane alternation: release -> trial (3rd consecutive of one lane!) -> other
+  assert.deepEqual(gpuStatus(sd, "rig3").waiters.map((w) => w.who), ["a2r5-card-release", "rig3-confirm-3", "beta-straggler"]);
   release(sd, "rig3", wRel.id);
   release(sd, "rig3", wInk3.id);
   release(sd, "rig3", wOther.id);
   release(sd, "rig3", i2.id);
+});
 
-  // Laptop GPU (`local`) MUST refuse qwen38 loom-serve / full-model jobs (~118 GB pool vs 125 GB RAM),
-  // while permitting explicit kbench / loom-test (synthetic/sliced weights) microbenchmarks!
+test("gpuLocks.refuse: a GPU refuses the work its rule names (full big-model serving on local) but allows what the rule allows; other workspaces and GPUs are untouched", () => {
+  const sd = tmp("gl-refuse-");
+  fs.writeFileSync(path.join(sd, "loom-distro.json"), JSON.stringify({ ...fleetConfigRaw(sd), stateDir: sd }));
+  loadConfig(sd);
   assert.throws(
-    () => tryAcquire(sd, "local", { who: "qwen38-coord", purpose: "Qwen3.8 loom-serve gates full", priority: "trial", timing: true, pid: process.pid }),
-    /LOCAL_GPU_QWEN38_FULL_MODEL_REFUSED/,
+    () => tryAcquire(sd, "local", { who: "beta-coord", purpose: "big-model loom-serve gates full", priority: "trial", timing: true, pid: process.pid }),
+    /GPU_REFUSED: local: the local GPU's host cannot hold the full big model/,
   );
   assert.throws(
-    () => tryAcquire(sd, "local", { who: "qwen38-coord", purpose: "Qwen3.8 perf_decode e2e", priority: "trial", timing: true, pid: process.pid }),
-    /LOCAL_GPU_QWEN38_FULL_MODEL_REFUSED/,
+    () => tryAcquire(sd, "local", { who: "beta-coord", purpose: "big-model perf_decode e2e", priority: "trial", timing: true, pid: process.pid }),
+    /GPU_REFUSED/,
   );
-  const okSmall = tryAcquire(sd, "local", { who: "qwen38-coord", purpose: "Qwen3.8 loom-test synthetic sliced kernel microbench", priority: "trial", timing: false, pid: process.pid });
+  const okSmall = tryAcquire(sd, "local", { who: "beta-coord", purpose: "big-model loom-test synthetic sliced kernel microbench", priority: "trial", timing: false, pid: process.pid });
   assert.equal(okSmall.ok, true);
   release(sd, "local", okSmall.id);
+  const onBox = tryAcquire(sd, "rig3", { who: "beta-coord", purpose: "big-model loom-serve gates full", priority: "trial", timing: true, pid: process.pid });
+  assert.equal(onBox.ok, true, "the rule names local only");
+  release(sd, "rig3", onBox.id);
+  const other = tmp("gl-norule-");
+  const free = tryAcquire(other, "local", { who: "beta-coord", purpose: "big-model loom-serve gates full", priority: "trial", timing: true, pid: process.pid });
+  assert.equal(free.ok, true, "a workspace without gpuLocks.refuse refuses nothing");
+  release(other, "local", free.id);
 });
 
 test("timing holders are exclusive; non-timing work shares only when allowed", () => {
@@ -227,16 +238,16 @@ test("loom-pi gpu run inside loom-pi gpu run on the same GPU completes (the 01:4
 test("gpuShare: among waiters of the same priority the longer weighted wait goes first; equal weights stay first come, first served", async () => {
   const sd = tmp("share-");
   assert.ok(tryAcquire(sd, "local", { who: "holder", purpose: "t1", priority: "trial", timing: true, pid: process.pid }).ok);
-  const a = tryAcquire(sd, "local", { who: "runner", purpose: "inkling2 trial", priority: "trial", timing: true, pid: process.pid, ws: "inkling2" });
+  const a = tryAcquire(sd, "local", { who: "runner", purpose: "alpha trial", priority: "trial", timing: true, pid: process.pid, ws: "alpha" });
   await new Promise((r) => setTimeout(r, 30));
-  const b = tryAcquire(sd, "local", { who: "runner", purpose: "qwen35 trial", priority: "trial", timing: true, pid: process.pid, ws: "qwen35", weight: 5 });
-  // 20 ms later: inkling2 waited 50 ms (x1), qwen35 20 ms (x5 = 100).
+  const b = tryAcquire(sd, "local", { who: "runner", purpose: "beta trial", priority: "trial", timing: true, pid: process.pid, ws: "beta", weight: 5 });
+  // 20 ms later: alpha waited 50 ms (x1), beta 20 ms (x5 = 100).
   await new Promise((r) => setTimeout(r, 20));
   const q = gpuStatus(sd, "local").waiters.map((w) => w.ws);
-  assert.deepEqual(q, ["qwen35", "inkling2"], "weight 5 overtakes a slightly earlier waiter of weight 1");
+  assert.deepEqual(q, ["beta", "alpha"], "weight 5 overtakes a slightly earlier waiter of weight 1");
   void a;
   void b;
-  assert.match(formatGpuLocks(sd, ["local"]).join("\n"), /queue: \[qwen35\] runner .*\[inkling2\] runner/);
+  assert.match(formatGpuLocks(sd, ["local"]).join("\n"), /queue: \[beta\] runner .*\[alpha\] runner/);
 });
 
 test("agedWaiter: a waiter past maxWaitMin is found (a runner holding the GPU across trials must yield to it); younger ones, itself and off (0) are not", async () => {
@@ -307,15 +318,15 @@ test("lock-only machines (gpuLocks.lockOnly): acquire waits its turn and then ho
   const ws = tmp("ws-");
   fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ".", gpuLocks: { lockOnly: ["win-rig-04"] } }));
   const cli = (...a: string[]) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", new URL("../scripts/launch.mjs", import.meta.url).pathname, "gpu", ...a], { cwd: ws, encoding: "utf-8" });
-  const a = cli("acquire", "win-rig-04", "--purpose", "rung d head_q6 mb", "--who", "qwen4-prof", "--hold-min", "90");
+  const a = cli("acquire", "win-rig-04", "--purpose", "rung d head_q6 mb", "--who", "gamma-prof", "--hold-min", "90");
   assert.equal(a.status, 0, a.stderr);
   const id = a.stdout.split("\n")[0];
   assert.match(a.stdout, /holding win-rig-04 until \d\d:\d\d UTC \(release it when done: loom-pi gpu release win-rig-04 /);
   // The CLI process has exited: the lock is still held.
-  assert.match(cli("status", "win-rig-04").stdout, /win-rig-04: held by qwen4-prof \(other: rung d head_q6 mb/);
+  assert.match(cli("status", "win-rig-04").stdout, /win-rig-04: held by gamma-prof \(other: rung d head_q6 mb/);
   const busy = cli("acquire", "win-rig-04", "--purpose", "other lane", "--wait", "0");
   assert.equal(busy.status, 2);
-  assert.match(busy.stderr, /held by qwen4-prof/);
+  assert.match(busy.stderr, /held by gamma-prof/);
   assert.match(cli("release", "win-rig-04", id).stdout, /released/);
   assert.match(cli("status").stdout, /win-rig-04: free/);
   assert.match(cli("acquire", "win-rig-05", "--purpose", "x").stderr, /unknown GPU win-rig-05/);

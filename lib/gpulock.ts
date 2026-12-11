@@ -132,48 +132,13 @@ export const DEFAULT_MAX_WAIT_MIN = 20;
 const aged = (w: GpuHolder, now: number, maxWaitMin: number) => maxWaitMin > 0 && now - Date.parse(w.since) > maxWaitMin * 60_000;
 const mine = (h: GpuHolder) => h.host === os.hostname();
 
-export type GpuLane = "qwen" | "inkling";
-export function laneOfGpuEntry(who: string, purpose: string): GpuLane {
-  return /qwen/i.test(`${who} ${purpose}`) ? "qwen" : "inkling";
-}
-
-/**
- * Inspect recent `acquire` events in `<stateDir>/gpu-locks.log` for `gpu`:
- * if the last `maxConsecutive` (default 2) consecutive sessions belonged to the same lane
- * (e.g. 2 Qwen sessions in a row, or 2 Inkling sessions in a row), return that lane so
- * `waiterOrder()` yields the next slot to a waiter from the other lane!
- */
-export function consecutiveLaneStreak(stateDir: string, gpu: string, maxConsecutive = 2): GpuLane | undefined {
-  if (maxConsecutive <= 0) return undefined;
-  const lp = path.join(stateDir, "gpu-locks.log");
-  if (!fs.existsSync(lp)) return undefined;
-  try {
-    const lines = fs.readFileSync(lp, "utf-8").trim().split("\n");
-    const lanes: GpuLane[] = [];
-    for (let i = lines.length - 1; i >= 0 && lanes.length < maxConsecutive; i--) {
-      if (!lines[i].trim()) continue;
-      const rec = JSON.parse(lines[i]);
-      if (rec?.gpu === gpu && rec?.event === "acquire") {
-        lanes.push(laneOfGpuEntry(String(rec.who || ""), String(rec.purpose || "")));
-      }
-    }
-    if (lanes.length === maxConsecutive && lanes.every((l) => l === lanes[0])) return lanes[0];
-  } catch {}
-  return undefined;
-}
-
-/** The queue's order: release ALWAYS first (FIFO within release), then streak-yielding other lane (after 2 consecutive same-lane sessions), then aged waiters, then priority & arrival. */
-const waiterOrder = (now: number, maxWaitMin: number, yieldFromLane?: GpuLane) => (a: GpuHolder, b: GpuHolder) => {
+/** The queue's order: release ALWAYS first (FIFO within release), fill jobs last, then aged waiters, then priority & arrival. */
+const waiterOrder = (now: number, maxWaitMin: number) => (a: GpuHolder, b: GpuHolder) => {
   const ar = a.priority === "release";
   const br = b.priority === "release";
   if (ar !== br) return ar ? -1 : 1;
   if (ar && br) return Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id);
   if (!!a.fill !== !!b.fill) return a.fill ? 1 : -1;
-  if (yieldFromLane) {
-    const aYields = laneOfGpuEntry(a.who, a.purpose) === yieldFromLane;
-    const bYields = laneOfGpuEntry(b.who, b.purpose) === yieldFromLane;
-    if (aYields !== bYields) return aYields ? 1 : -1;
-  }
   const aa = aged(a, now, maxWaitMin);
   const bb = aged(b, now, maxWaitMin);
   if (aa !== bb) return aa ? -1 : 1;
@@ -279,23 +244,35 @@ export type TryResult = { ok: true; id: string } | { ok: false; id: string; why:
  * the queue and compatible with the holders. Not taken: the place is kept; call again, or release(id) to leave.
  */
 /**
- * Laptop GPU safety guard (User 2026-12-03 Policy):
- * The laptop GPU (`local`, 125 GB host RAM shared with agents) MUST NEVER load full Qwen3.8 (~118 GB pool!).
- * For `qwen38`, `local` GPU is STRICTLY ONLY for kernel microbenchmarks (`kbench`/`loom-benchmark`),
- * `loom-test` with synthetic or sliced weights, or compile/load checks of small programs.
+ * A GPU that must refuse some work (gpuLocks.refuse in loom-distro.json): a request whose who, purpose and command match
+ * `match` is refused on `gpu` when it also matches `deny`, or does not match `allow` (e.g. a model too large for a
+ * laptop's memory, allowed only for microbenchmarks). Patterns are case-insensitive regexes.
  */
-export function assertLocalGpuAllowed(gpu: string, who: string, purpose: string, cmdText = ""): void {
-  if (gpu !== "local") return;
+export interface GpuRefusal {
+  gpu: string;
+  match: string;
+  allow?: string;
+  deny?: string;
+  why: string;
+}
+
+const refusals = new Map<string, GpuRefusal[]>();
+
+/** The refusals of the workspace with this state directory (resolveConfig registers gpuLocks.refuse). */
+export function registerGpuRefusals(stateDir: string, rules: GpuRefusal[] | undefined): void {
+  refusals.set(path.resolve(stateDir), rules ?? []);
+}
+
+/** Throw if a refusal of this workspace (registerGpuRefusals) covers the request on `gpu`. */
+export function assertGpuAllowed(stateDir: string, gpu: string, who: string, purpose: string, cmdText = ""): void {
   const hay = `${who} ${purpose} ${cmdText}`;
-  // Only Qwen3.8 (~118 GB pool vs 125 GB laptop RAM) is blocked from full-model serving on local; smaller models (qwen35/inkling2) fit cleanly!
-  if (!/qwen[-_ .]?3\.?8|q38/i.test(hay)) return;
-  const explicitlySmall = /\b(kbench|microbench|loom-benchmark|loom-test|synthetic|sliced|small[-_ ]?prog|compile[-_ ]?check)\b/i.test(hay);
-  const fullModelOrServe = /\b(loom-serve|full[-_ ]?model|perf_decode|gates|card|e2e|serve_run|server|ab\.mjs|abba)\b/i.test(hay);
-  if (fullModelOrServe || !explicitlySmall) {
-    throw new Error(
-      `LOCAL_GPU_QWEN38_FULL_MODEL_REFUSED: laptop GPU (local, 125 GB RAM) must NEVER load full Qwen3.8 (~118 GB pool). ` +
-      `For qwen38, local GPU is ONLY for kbench/loom-benchmark/loom-test (synthetic or sliced weights) or small compile/load checks (got who="${who}", purpose="${purpose.slice(0, 80)}"). Use rig-00, rig3, or DevLab for full Qwen3.8!`,
-    );
+  for (const r of refusals.get(path.resolve(stateDir)) ?? []) {
+    if (r.gpu !== gpu || !new RegExp(r.match, "i").test(hay)) continue;
+    const denied = r.deny ? new RegExp(r.deny, "i").test(hay) : false;
+    const allowed = r.allow ? new RegExp(r.allow, "i").test(hay) : false;
+    if (denied || !allowed) {
+      throw new Error(`GPU_REFUSED: ${gpu}: ${r.why} (gpuLocks.refuse; got who="${who}", purpose="${purpose.slice(0, 80)}")`);
+    }
   }
 }
 
@@ -303,7 +280,7 @@ export function tryAcquire(stateDir: string, name: string, req: GpuRequest, opts
   const parsed = parseLockName(name);
   const gpu = parsed.gpu;
   const devices = req.devices?.length ? [...new Set(req.devices)].sort() : parsed.devices;
-  assertLocalGpuAllowed(gpu, req.who, req.purpose);
+  assertGpuAllowed(stateDir, gpu, req.who, req.purpose);
   return withMutex(stateDir, gpu, () => {
     clearDead(stateDir, gpu);
     const id = opts.id ?? `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
@@ -313,7 +290,7 @@ export function tryAcquire(stateDir: string, name: string, req: GpuRequest, opts
       me = JSON.parse(fs.readFileSync(wfile, "utf-8"));
     } catch {
       me = { id, who: req.who, purpose: req.purpose, priority: req.priority, timing: req.timing, pid: req.pid ?? process.pid, host: os.hostname(), since: new Date().toISOString(), ...(req.etaMin !== undefined ? { etaMin: req.etaMin } : {}), ...(req.ws ? { ws: req.ws } : {}), ...(req.weight && req.weight !== 1 ? { weight: req.weight } : {}), ...(req.detached ? { detached: true } : {}), ...(req.expiresAt ? { expiresAt: req.expiresAt } : {}), ...(devices ? { devices } : {}), ...(req.short ? { short: true } : {}), ...(req.fill ? { fill: true } : {}) };
-      // boxRun.maxQueuedPerLane: one lane cannot fill a box's queue (qwen38dual native queued 10+ long sweeps).
+      // boxRun.maxQueuedPerLane: one lane cannot fill a box's queue (one lane once queued 10+ long sweeps).
       const cap = opts.maxQueuedPerLane ?? 0;
       if (cap > 0) {
         const mineQueued = gpuStatus(stateDir, gpu).waiters.filter((w) => w.who === me.who && overlaps(w.devices, devices));

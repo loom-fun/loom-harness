@@ -1,18 +1,20 @@
 #!/usr/bin/env node
-// Shared multi-workspace DevLab queue submitter (for `inkling2` and `qwen38` lanes).
+// Shared multi-workspace DevLab queue submitter for the lanes of devlab.lanes (loom-distro.json of the workspace it runs
+// in, or --ws DIR).
 //
-// All jobs share the single DevLab window cap (18/22 overnight, 8/10 morning, 3/4 rush P0-only),
-// single shared rate-limit-safe poller (1500/hr budget), and strict 40-char SHA pinning.
-// `qwen38` lane is capped at P1/P2 (Inkling P0 always preempts).
+// All jobs share the single DevLab window cap, the single shared rate-limit-safe poller and strict 40-char SHA pinning.
+// Each lane's job classes, caps, closed doors, evidence ladder and model card come from its config.
 //
 // Usage:
 //   node --disable-warning=ExperimentalWarning scripts/devlab-submit.mjs \
-//     --lane qwen38|inkling2 --class P1|P2 --kind abba|gates|profile \
+//     --lane NAME [--device NAME] --class P0|P1|P2|P3 --kind abba|gates|profile|correctness|kbench \
 //     --card owner/repo@<40-hex-sha> [--base owner/repo@<40-hex-sha>] \
-//     --label short-id [--source own|lead|sweep] [--sdk 0.3.0] [--steps s1,s2] [--queue PATH]
-//   node --disable-warning=ExperimentalWarning scripts/devlab-submit.mjs --list [--queue PATH]
+//     --label short-id [--source own|lead|sweep] [--sdk 0.3.0] [--steps s1,s2] [--queue PATH] [--ws DIR]
+//   node --disable-warning=ExperimentalWarning scripts/devlab-submit.mjs --list [--queue PATH] [--ws DIR]
 
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { loadConfig } from "../lib/config.ts";
 import {
   DEFAULT_SHARED_QUEUE_PATH,
   enqueueDevlabItem,
@@ -27,19 +29,21 @@ function argVal(argv, flag) {
 }
 
 const args = process.argv.slice(2);
+const devlab = loadConfig(path.resolve(argVal(args, "--ws") || process.cwd())).devlab;
 if (args.includes("--help") || args.length === 0) {
+  const lanes = Object.entries(devlab.lanes);
   console.log([
     "usage:",
-    "  devlab-submit.mjs --lane qwen4|qwen38|inkling2 [--device strix|r9700] --class P0|P1|P2|P3 --kind abba|gates|profile|correctness|kbench \\",
+    "  devlab-submit.mjs --lane NAME [--device NAME] --class P0|P1|P2|P3 --kind abba|gates|profile|correctness|kbench \\",
     "    --card owner/repo@<40-hex-sha> [--base owner/repo@<40-hex-sha>] --label NAME \\",
     "    [--evidence PATH_TO_JSON] [--kernel KERNEL_NAME --shapes s1,s2] \\",
-    "    [--suite prefix_reuse|self_consistency|strict_numeric|all] [--source own|lead|sweep] [--sdk 0.3.0] [--steps step1,step2] [--dry-run] [--queue PATH]",
-    "  devlab-submit.mjs --list [--queue PATH]",
+    "    [--suite prefix_reuse|self_consistency|strict_numeric|all] [--source own|lead|sweep] [--sdk 0.3.0] [--steps step1,step2] [--dry-run] [--queue PATH] [--ws DIR]",
+    "  devlab-submit.mjs --list [--queue PATH] [--ws DIR]",
     "",
     `Default shared queue: ${DEFAULT_SHARED_QUEUE_PATH}`,
-    "Note: qwen4's model card defaults to the candidate card's repo, llama.cpp b1397, supports --device strix (default) or --device r9700 (gfx1201).",
-    "Note: qwen38 lane is strictly capped at P1/P2 (Inkling P0 always preempts).",
-    "Note: inkling2 --kind abba REQUIRES --evidence <json> with all 4 rungs (loads + pathTaken + kbench + amdahl).",
+    lanes.length ? "Lanes (devlab.lanes):" : "No lanes configured (devlab.lanes in loom-distro.json): every submission is refused.",
+    ...lanes.map(([n, l]) => `  ${n}: ${l.role}${l.classes.length ? `, classes ${l.classes.join("/")}` : ""}${l.evidenceLadder ? ", abba needs --evidence (all 4 rungs)" : ""}${l.modelCard ? `, model card ${l.modelCard}` : ""}`),
+    Object.keys(devlab.devices).length ? `Devices: ${Object.entries(devlab.devices).map(([n, d]) => [n, ...d.aliases].join(" / ")).join(", ")} (first is the default)` : "",
   ].join("\n"));
   process.exit(0);
 }
@@ -47,7 +51,7 @@ if (args.includes("--help") || args.length === 0) {
 const queuePath = argVal(args, "--queue") || DEFAULT_SHARED_QUEUE_PATH;
 
 if (args.includes("--list")) {
-  const pending = sortPendingQueue(loadDevlabQueue(queuePath));
+  const pending = sortPendingQueue(loadDevlabQueue(queuePath), devlab.lanes);
   console.log(JSON.stringify({ queuePath, pendingCount: pending.length, pending }, null, 2));
   process.exit(0);
 }
@@ -76,15 +80,13 @@ try {
     label: argVal(args, "--label") || "",
     steps: stepsRaw ? stepsRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
     modelCard: argVal(args, "--model-card"),
-  });
+  }, devlab);
   if (args.includes("--dry-run")) {
-    const dev = entry.device || "strix";
-    const runnerLabels = dev === "r9700"
-      ? ["self-hosted", "devlab-dispatch", "radeon-r9700"]
-      : ["strix-halo", "devlab-dispatch", "Linux", "self-hosted"];
+    const dev = entry.device || Object.keys(devlab.devices)[0];
+    const runnerLabels = dev ? devlab.devices[dev].runnerLabels : [];
     console.log(JSON.stringify({ dryRun: true, queued: false, queuePath, runnerLabels, entry }, null, 2));
   } else {
-    enqueueDevlabItem(entry, queuePath);
+    enqueueDevlabItem(entry, queuePath, devlab.lanes[entry.lane]);
     console.log(JSON.stringify({ queued: true, queuePath, entry }, null, 2));
   }
 } catch (err) {

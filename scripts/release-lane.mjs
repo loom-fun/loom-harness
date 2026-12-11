@@ -3,11 +3,15 @@
 //
 // Usage:
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs status [--state PATH]
-//   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs enqueue --name NAME --pkg DIR [--twin DIR] [--source own|lead|sweep] [--delta k=v]
+//   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs enqueue --name NAME --pkg DIR [--lane NAME] [--twin DIR] [--source own|lead|sweep] [--delta k=v]
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs transition --name NAME --to STATE [--reason TEXT] [--sha SHA] [--pid PID]
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs audit [--state PATH] [--ping-pane PANE]
 //   node --disable-warning=ExperimentalWarning scripts/release-lane.mjs daemon [--interval-sec 60] [--ping-pane PANE]
+//
+// The lanes are releaseLanes in the loom-distro.json of the current directory (or --ws DIR); none: enqueue refuses.
 
+import * as path from "node:path";
+import { loadConfig } from "../lib/config.ts";
 import { ping } from "../lib/mux.ts";
 import {
   auditLaneHealth,
@@ -28,6 +32,7 @@ function flag(name, def = "") {
 }
 const statePath = flag("--state", DEFAULT_LANE_STATE_PATH);
 const pingPane = flag("--ping-pane", "");
+const lanes = loadConfig(path.resolve(flag("--ws", process.cwd()))).releaseLanes;
 
 /** Ping the supervisor's pane (tmux %N, or a herdr pane id or agent name): never over a draft or a blocking dialog. */
 async function sendPing(msg) {
@@ -38,7 +43,7 @@ async function sendPing(msg) {
 
 if (cmd === "status") {
   const store = loadLaneStore(statePath);
-  console.log(renderLaneStatusTable(store));
+  console.log(renderLaneStatusTable(store, Date.now(), lanes));
   process.exit(0);
 }
 
@@ -48,7 +53,7 @@ if (cmd === "pause") {
   store.paused = true;
   store.pauseReason = reason;
   saveLaneStore(store, statePath);
-  console.log(renderLaneStatusTable(store));
+  console.log(renderLaneStatusTable(store, Date.now(), lanes));
   process.exit(0);
 }
 
@@ -57,7 +62,7 @@ if (cmd === "resume") {
   store.paused = false;
   store.pauseReason = undefined;
   saveLaneStore(store, statePath);
-  console.log(renderLaneStatusTable(store));
+  console.log(renderLaneStatusTable(store, Date.now(), lanes));
   process.exit(0);
 }
 
@@ -75,7 +80,8 @@ if (cmd === "enqueue") {
       if (k && v) deltas[k] = Number(v);
     }
   }
-  const cand = enqueueLaneCandidate(store, { name, pkgDir, twinDir, source, headlineDeltasPct: deltas, isControl });
+  const lane = flag("--lane") || undefined;
+  const cand = enqueueLaneCandidate(store, lanes, { lane, name, pkgDir, twinDir, source, headlineDeltasPct: deltas, isControl });
   saveLaneStore(store, statePath);
   console.log(JSON.stringify({ enqueued: true, candidate: cand }, null, 2));
   process.exit(0);
@@ -94,7 +100,7 @@ if (cmd === "handoff") {
   }
   handoffCandidatePid(cand, newPid, { restoreState, reason });
   saveLaneStore(store, statePath);
-  console.log(renderLaneStatusTable(store));
+  console.log(renderLaneStatusTable(store, Date.now(), lanes));
   process.exit(0);
 }
 
@@ -123,7 +129,7 @@ if (cmd === "transition") {
   if (to === "FAILED" || to === "INFRA") {
     await sendPing(`HARNESS: alert (RELEASE LANE ${to}: ${cand.name}): ${cand.failureReason}`);
   }
-  console.log(renderLaneStatusTable(store));
+  console.log(renderLaneStatusTable(store, Date.now(), lanes));
   process.exit(0);
 }
 

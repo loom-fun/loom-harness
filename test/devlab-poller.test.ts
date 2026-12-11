@@ -8,6 +8,9 @@ import { loadConfig } from "../lib/config.ts";
 import { assertImmutableShaPin, buildDevlabPerfScreenBatchSpec, DEVLAB_AA_NOISE_FLOOR_PCT, evaluateDevlabPerfScreen, patchQwen4ModelIdScripts, patchVisionTallConstrainedPrompt } from "../lib/devlab.ts";
 import { GithubCallBudget, isGithubRateLimitError, parseRateLimitResetSec } from "../lib/devlabratelimit.ts";
 import { computeE7BySource, findOrphanOpenPrs, planRefillBatches, renderOvernightReport } from "../lib/devlabcampaign.ts";
+import { fleetConfigRaw, tmp, writeFleetConfig } from "./helpers.ts";
+
+const FLEET_LANES = loadConfig((() => { const d = tmp("loom-poller-ws-"); writeFleetConfig(d); return d; })()).devlab.lanes;
 
 const SHA_BASE = "1158850f7858ab6b89b90909a9523835adc8aadd";
 const SHA_C1 = "0f86062e0a2f1111111111111111111111111111";
@@ -74,8 +77,9 @@ test("immutable 40-char SHA pinning and seeded PR #1813 A/A noise bands in Stage
   assert.equal((spec.jobs[0] as any).steps.length, 18); // 2 warm-up + 6 short + 6 long + 4 c4!
 });
 
-test("symmetric fair-share counts multi-job PRs (JOBS, not runs), caps 4+4 overnight / 3+3 morning / P0-only rush, and holds back qwen38 when dominating", () => {
+test("symmetric fair-share counts multi-job PRs (JOBS, not runs), caps 4+4 overnight / 3+3 morning / P0-only rush, and holds back the shared lane when dominating", () => {
   const cfg = {
+    lanes: FLEET_LANES,
     poolSize: 9,
     overnightCaps: { maxRunningJobs: 8, maxQueuedJobs: 12 },
     morningCaps: { maxRunningJobs: 6, maxQueuedJobs: 8 },
@@ -86,45 +90,45 @@ test("symmetric fair-share counts multi-job PRs (JOBS, not runs), caps 4+4 overn
   const morningMs = Date.parse("2026-12-03T17:00:00Z");   // 09:00 PT (morning)
   const rushMs = Date.parse("2026-12-03T22:00:00Z");      // 14:00 PT (rush)
 
-  // Scenario A: Qwen38 has 2 multi-job PRs totaling 5 live running jobs (2+3), Inkling has 0 running + 2 queued CAL jobs + pending P1!
-  // MUST hold back ALL new qwen38 P1 dispatch and give remaining slots strictly to Inkling!
+  // Scenario A: shared beta has 2 multi-job PRs totaling 5 live running jobs (2+3), primary alpha has 0 running + 2 queued CAL jobs + pending P1!
+  // MUST hold back ALL new beta P1 dispatch and give remaining slots strictly to alpha!
   const activeQwenHeavy: any[] = [
-    { batchId: "q-pr1", workspace: "qwen38", status: "in_progress", jobCount: 2, liveRunningJobs: 2, liveQueuedJobs: 0, trials: [] },
-    { batchId: "q-pr2", workspace: "qwen38", status: "in_progress", jobCount: 3, liveRunningJobs: 3, liveQueuedJobs: 0, trials: [] },
-    { batchId: "ink-aa", workspace: "inkling2", status: "queued", jobCount: 2, liveRunningJobs: 0, liveQueuedJobs: 2, trials: [] },
+    { batchId: "q-pr1", workspace: "beta", status: "in_progress", jobCount: 2, liveRunningJobs: 2, liveQueuedJobs: 0, trials: [] },
+    { batchId: "q-pr2", workspace: "beta", status: "in_progress", jobCount: 3, liveRunningJobs: 3, liveQueuedJobs: 0, trials: [] },
+    { batchId: "ink-aa", workspace: "alpha", status: "queued", jobCount: 2, liveRunningJobs: 0, liveQueuedJobs: 2, trials: [] },
   ];
   const pendingBoth: any[] = [
-    { id: "q-p1-a", lane: "qwen38", jobClass: "P1", label: "q-a" },
-    { id: "q-p1-b", lane: "qwen38", jobClass: "P1", label: "q-b" },
-    { id: "i-p1-a", lane: "inkling2", jobClass: "P1", label: "i-a" },
-    { id: "i-p1-b", lane: "inkling2", jobClass: "P1", label: "i-b" },
-    { id: "i-p1-c", lane: "inkling2", jobClass: "P1", label: "i-c" },
+    { id: "q-p1-a", lane: "beta", jobClass: "P1", label: "q-a" },
+    { id: "q-p1-b", lane: "beta", jobClass: "P1", label: "q-b" },
+    { id: "i-p1-a", lane: "alpha", jobClass: "P1", label: "i-a" },
+    { id: "i-p1-b", lane: "alpha", jobClass: "P1", label: "i-b" },
+    { id: "i-p1-c", lane: "alpha", jobClass: "P1", label: "i-c" },
   ];
   const planA = planRefillBatches(cfg, activeQwenHeavy, pendingBoth, overnightMs);
-  const pickedQ = planA.batches.filter((b) => b.lane === "qwen38").flatMap((b) => b.items);
-  const pickedI = planA.batches.filter((b) => b.lane === "inkling2").flatMap((b) => b.items);
-  assert.equal(pickedQ.length, 0, "qwen38 MUST be held back while dominating 5/8 jobs and Inkling has 0 running");
-  assert.equal(pickedI.length, 2, "Inkling had 2 queued -> fills exactly 2 more to reach halfCap=4");
+  const pickedQ = planA.batches.filter((b) => b.lane === "beta").flatMap((b) => b.items);
+  const pickedI = planA.batches.filter((b) => b.lane === "alpha").flatMap((b) => b.items);
+  assert.equal(pickedQ.length, 0, "beta MUST be held back while dominating 5/8 jobs and alpha has 0 running");
+  assert.equal(pickedI.length, 2, "alpha had 2 queued -> fills exactly 2 more to reach halfCap=4");
 
-  // Scenario B: Clean overnight empty fleet with 6 Inkling + 6 Qwen pending -> exact 4+4 split!
+  // Scenario B: Clean overnight empty fleet with 6 alpha + 6 beta pending -> exact 4+4 split!
   const sixEach: any[] = [
-    ...Array.from({ length: 6 }, (_, i) => ({ id: `i-${i}`, lane: "inkling2", jobClass: "P1" })),
-    ...Array.from({ length: 6 }, (_, i) => ({ id: `q-${i}`, lane: "qwen38", jobClass: "P1" })),
+    ...Array.from({ length: 6 }, (_, i) => ({ id: `i-${i}`, lane: "alpha", jobClass: "P1" })),
+    ...Array.from({ length: 6 }, (_, i) => ({ id: `q-${i}`, lane: "beta", jobClass: "P1" })),
   ];
   const planB = planRefillBatches(cfg, [], sixEach, overnightMs);
-  assert.equal(planB.batches.filter((b) => b.lane === "inkling2").flatMap((b) => b.items).length, 4);
-  assert.equal(planB.batches.filter((b) => b.lane === "qwen38").flatMap((b) => b.items).length, 4);
+  assert.equal(planB.batches.filter((b) => b.lane === "alpha").flatMap((b) => b.items).length, 4);
+  assert.equal(planB.batches.filter((b) => b.lane === "beta").flatMap((b) => b.items).length, 4);
 
   // Scenario C: Morning empty fleet -> exact 3+3 split!
   const planC = planRefillBatches(cfg, [], sixEach, morningMs);
-  assert.equal(planC.batches.filter((b) => b.lane === "inkling2").flatMap((b) => b.items).length, 3);
-  assert.equal(planC.batches.filter((b) => b.lane === "qwen38").flatMap((b) => b.items).length, 3);
+  assert.equal(planC.batches.filter((b) => b.lane === "alpha").flatMap((b) => b.items).length, 3);
+  assert.equal(planC.batches.filter((b) => b.lane === "beta").flatMap((b) => b.items).length, 3);
 
   // Scenario D: Rush -> P0 ONLY for both lanes (all P1 deferred!)
   const planD = planRefillBatches(cfg, [], [
-    { id: "i-p0", lane: "inkling2", jobClass: "P0" },
-    { id: "i-p1", lane: "inkling2", jobClass: "P1" },
-    { id: "q-p1", lane: "qwen38", jobClass: "P1" },
+    { id: "i-p0", lane: "alpha", jobClass: "P0" },
+    { id: "i-p1", lane: "alpha", jobClass: "P1" },
+    { id: "q-p1", lane: "beta", jobClass: "P1" },
   ], rushMs);
   assert.deepEqual(planD.batches.flatMap((b) => b.items.map((x) => x.id)), ["i-p0"]);
 });
@@ -132,9 +136,7 @@ test("symmetric fair-share counts multi-job PRs (JOBS, not runs), caps 4+4 overn
 test("Always-Full refill planner (P0 > P1 > P2 > P3, window rules, <=3/PR) and E7 morning report by source", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-campaign-"));
   try {
-    fs.writeFileSync(path.join(dir, "loom-distro.json"), JSON.stringify({
-      name: "inkling2", commands: { build: "true", perf: "true" }, metrics: { primary: "decode_tps" },
-    }));
+    fs.writeFileSync(path.join(dir, "loom-distro.json"), JSON.stringify(fleetConfigRaw(dir)));
     const cfg = loadConfig(dir).devlab;
     const pending = [
       { id: "p2-1", jobClass: "P2" as const, source: "sweep" as const },
@@ -179,50 +181,52 @@ test("Always-Full refill planner (P0 > P1 > P2 > P3, window rules, <=3/PR) and E
     assert.match(md, /E7 Self-Discovery vs Lead-Fed Breakdown/);
     assert.match(md, /\| `own` \|/);
 
-    // Fair-share reservation test: Inkling P0 stays first; Qwen reserves 2/8 overnight, 1/6 morning, 1/3 rush + round-robin!
+    // Fair-share reservation test: alpha P0 stays first; shared beta reserves 2/8 overnight, 1/6 morning, 0 rush + round-robin!
     const fairPending = [
-      { id: "ink-p0", jobClass: "P0" as const, source: "own" as const, lane: "inkling2" as const, label: "ink-p0-gate" },
-      { id: "ink-1", jobClass: "P1" as const, source: "own" as const, lane: "inkling2" as const, label: "ink-p1-1" },
-      { id: "ink-2", jobClass: "P1" as const, source: "own" as const, lane: "inkling2" as const, label: "ink-p1-2" },
-      { id: "q-low", jobClass: "P1" as const, source: "own" as const, lane: "qwen38" as const, label: "decshort-w1" },
-      { id: "q-prof", jobClass: "P1" as const, source: "own" as const, lane: "qwen38" as const, label: "base-profile-hal", kind: "profile" },
-      { id: "q-aa1", jobClass: "P1" as const, source: "own" as const, lane: "qwen38" as const, label: "qwen-aa-cal-1" },
-      { id: "q-gate", jobClass: "P1" as const, source: "own" as const, lane: "qwen38" as const, label: "default-sampling-gates", kind: "gates" },
+      { id: "ink-p0", jobClass: "P0" as const, source: "own" as const, lane: "alpha", label: "ink-p0-gate" },
+      { id: "ink-1", jobClass: "P1" as const, source: "own" as const, lane: "alpha", label: "ink-p1-1" },
+      { id: "ink-2", jobClass: "P1" as const, source: "own" as const, lane: "alpha", label: "ink-p1-2" },
+      { id: "q-low", jobClass: "P1" as const, source: "own" as const, lane: "beta", label: "decshort-w1" },
+      { id: "q-prof", jobClass: "P1" as const, source: "own" as const, lane: "beta", label: "base-profile", kind: "profile" },
+      { id: "q-aa1", jobClass: "P1" as const, source: "own" as const, lane: "beta", label: "beta-aa-cal-1" },
+      { id: "q-gate", jobClass: "P1" as const, source: "own" as const, lane: "beta", label: "default-sampling-gates", kind: "gates" },
     ];
     const ovFair = planRefillBatches(cfg, [], fairPending, Date.parse("2026-12-03T04:00:00Z"), 0);
-    assert.equal(ovFair.qwenReservedSlots, 2);
+    assert.equal(ovFair.sharedReservedSlots, 2);
     const flatIds = ovFair.batches.flatMap((b) => b.items.map((i) => i.id));
     assert.equal(flatIds[0], "ink-p0");
-    assert.equal(flatIds[1], "q-prof"); // base-profile-hal first!
-    assert.equal(flatIds[2], "q-aa1");  // qwen-aa-cal-1 second!
+    assert.equal(flatIds[1], "q-prof"); // labelRank base-profile (30) first!
+    assert.equal(flatIds[2], "q-aa1");  // beta-aa-cal (25) second!
 
     const mornFair = planRefillBatches(cfg, [], fairPending, Date.parse("2026-12-02T17:00:00Z"), 0);
-    assert.equal(mornFair.qwenReservedSlots, 1);
+    assert.equal(mornFair.sharedReservedSlots, 1);
     const rushFair = planRefillBatches(cfg, [], fairPending, Date.parse("2026-12-02T22:00:00Z"), 0);
-    assert.equal(rushFair.qwenReservedSlots, 0);
+    assert.equal(rushFair.sharedReservedSlots, 0);
     assert.deepEqual(rushFair.batches.flatMap((b) => b.items.map((i) => i.id)), ["ink-p0"]);
 
-    // Hold-back rule: when a qwen38 run is queued on GitHub with 0 running jobs, hold back Inkling P1/P2 (Inkling P0 still allowed!)
+    // Hold-back rule: when a beta run is queued on GitHub with 0 running jobs, hold back alpha P1/P2 (alpha P0 still allowed!)
     const qQueuedRun = [{
-      batchId: "q-queued", workspace: "qwen38", prNumber: 1860, prBranch: "exp/q", author: "example-user",
+      batchId: "q-queued", workspace: "beta", prNumber: 1860, prBranch: "exp/q", author: "example-user",
       status: "queued" as const, jobCount: 2, liveRunningJobs: 0, liveQueuedJobs: 2, trials: [], createdAt: "2026-12-03T05:50:00Z",
     }];
     const held = planRefillBatches(cfg, qQueuedRun, fairPending, Date.parse("2026-12-03T06:00:00Z"), 0);
     const heldIds = held.batches.flatMap((b) => b.items.map((i) => i.id));
-    assert.ok(heldIds.includes("ink-p0"), "Inkling P0 still allowed");
-    assert.ok(!heldIds.includes("ink-1"), "Inkling P1 held back while qwen38 queued with 0 running!");
-    assert.ok(!heldIds.includes("ink-2"), "Inkling P1 held back while qwen38 queued with 0 running!");
+    assert.ok(heldIds.includes("ink-p0"), "alpha P0 still allowed");
+    assert.ok(!heldIds.includes("ink-1"), "alpha P1 held back while beta queued with 0 running!");
+    assert.ok(!heldIds.includes("ink-2"), "alpha P1 held back while beta queued with 0 running!");
 
     // Orphan open-PR detector: flags any exp/loom-distro-* PR >= 30m old with 0 workflow runs!
     const nowOrph = Date.parse("2026-12-03T19:30:00Z");
     const orphans = findOrphanOpenPrs([
-      { number: 1896, headRefName: "exp/loom-distro-auto-qwen38-p1-a", title: "qwen38 P1 abba", createdAt: "2026-12-03T13:44:08Z", mergeable: "CONFLICTING", mergeStateStatus: "DIRTY", runCount: 0 },
-      { number: 1920, headRefName: "exp/loom-distro-auto-qwen38-p1-b", title: "qwen38 P1 fresh", createdAt: "2026-12-03T19:15:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", runCount: 0 },
-      { number: 1921, headRefName: "exp/loom-distro-auto-qwen38-p1-c", title: "qwen38 P1 running", createdAt: "2026-12-03T18:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", runCount: 1 },
-    ], nowOrph, 30);
-    assert.equal(orphans.length, 1);
+      { number: 1896, headRefName: "exp/loom-distro-auto-beta-p1-a", title: "beta P1 abba", createdAt: "2026-12-03T13:44:08Z", mergeable: "CONFLICTING", mergeStateStatus: "DIRTY", runCount: 0 },
+      { number: 1920, headRefName: "exp/loom-distro-auto-beta-p1-b", title: "beta P1 fresh", createdAt: "2026-12-03T19:15:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", runCount: 0 },
+      { number: 1921, headRefName: "exp/loom-distro-auto-beta-p1-c", title: "beta P1 running", createdAt: "2026-12-03T18:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", runCount: 1 },
+      { number: 1930, headRefName: "exp/loom-distro-auto-p0-x", title: "nightly gates", createdAt: "2026-12-03T13:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", runCount: 0 },
+    ], nowOrph, 30, FLEET_LANES);
+    assert.equal(orphans.length, 2);
     assert.equal(orphans[0].number, 1896);
-    assert.equal(orphans[0].lane, "qwen38");
+    assert.equal(orphans[0].lane, "beta");
+    assert.equal(orphans[1].lane, "alpha", "a PR naming no lane belongs to the first primary lane");
     assert.match(orphans[0].reason, /ORPHAN_NO_RUN_30M.*CONFLICTING/);
 
     // patchQwen4ModelIdScripts: patches BOTH bench_common.py (Package.model_id) and _lib.sh so model.json model.id wins over stale llm_config.json model_id!
