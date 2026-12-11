@@ -783,8 +783,26 @@ export interface LoomConfig {
    * loom_status / NEXT BY EXPECTED GAIN, and loom_try preflight/result as informational prior attempts.
    * `conditions` (default off) also records what was held fixed (SDK version, the champion's related knobs) and tags a
    * door re-openable once those have changed.
+   * `notes` (default on; lib/levernotes.ts): the path lanes actually use since 11-30. A `loom_note kind:"lever"` with
+   * outcome rejected appends a door (family, stage, effect, HELD-FIXED / NEGATIVES / DISPROOF lines, roof figure), and a
+   * lever or idea whose family matches a door (own log plus `share`) gets the door's text and "what differs?" back.
+   * Soft, never a refusal; independent of `enabled`, which governs the loom_try path and the status listings.
    */
-  closedDoors: { enabled: boolean; file?: string; share: string[]; conditions: boolean };
+  closedDoors: { enabled: boolean; file?: string; share: string[]; conditions: boolean; notes: boolean };
+  /**
+   * Leaving dead directions on time (lib/levernotes.ts; soft advice on loom_note and loom_implement, never a refusal).
+   * roofHeadroomPct: warn before a build when the target kernel's latest %-of-roof leaves less headroom than this (0:
+   * off). streak: after this many non-keeps in a row in the lane, the next lever comes from another family or source
+   * class, or carries a "new mechanism" paragraph (0: off). familyRejects within familyWindowH hours in one family
+   * (own log plus share) does the same for that family (0: off). aucWindowH: the window of the champion-curve AUC in
+   * loom-pi status.
+   */
+  leverRules: { roofHeadroomPct: number; streak: number; familyRejects: number; familyWindowH: number; aucWindowH: number };
+  /**
+   * Cross-project recipe memory (lib/recipes.ts): a kept lever note appends a one-line recipe to `file` (default
+   * ~/.cache/loom-kb/recipes.jsonl), and loom_status lists other workspaces' recipes for the same kernel or model family.
+   */
+  recipes: { enabled: boolean; file?: string };
   /** The release's Hugging Face commit message (lib/hfmessage.ts): "off", "sonnet" (claude), or a pi `provider/id` model, or "on" (piModel) rewrites past changes' mechanisms into plain sentences. */
   hfMessage: { rewrite: "off" | "on" | "sonnet" | (string & {}) };
   /**
@@ -1073,7 +1091,9 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     fastTrack: { enabled: false, minLowerPct: 1, floorMult: 3, ...(raw.fastTrack ?? {}) },
     transferCheck: { enabled: false, minPct: 90, ...(raw.transferCheck ?? {}) },
     options: { enabled: false, scan: [], ...(raw.options ?? {}) },
-    closedDoors: { enabled: false, share: [], conditions: false, ...(raw.closedDoors ?? {}) },
+    closedDoors: { enabled: false, share: [], conditions: false, notes: true, ...(raw.closedDoors ?? {}) },
+    leverRules: { roofHeadroomPct: 15, streak: 4, familyRejects: 3, familyWindowH: 24, aucWindowH: 48, ...(raw.leverRules ?? {}) },
+    recipes: { enabled: true, ...(raw.recipes ?? {}) },
     hfMessage: { rewrite: "off", ...(raw.hfMessage ?? {}) },
     autoRelease: { enabled: false, holdWhileTesting: false, minHours: 3, minGainPct: 1, target: "dev", ...(raw.autoRelease ?? {}), devtest: { inbox: "devtest/inbox", ...(raw.autoRelease?.devtest ?? {}) } },
     orchestrator: {

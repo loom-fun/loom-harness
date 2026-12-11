@@ -29,7 +29,8 @@ import { emitEvent } from "../lib/events.ts";
 import { holdsWork } from "../lib/pause.ts";
 import { standingRules } from "../lib/inbox.ts";
 import { formatQueue, items } from "../lib/workqueue.ts";
-import { closedDoorsForQueueItem } from "../lib/closeddoors.ts";
+import { appendClosedDoor, closedDoorsForQueueItem } from "../lib/closeddoors.ts";
+import { analyseLever, doorFromNote, leverAdvice } from "../lib/levernotes.ts";
 import { traceEmit } from "../lib/shared.ts";
 import { budgetLeftMin, readState } from "../lib/state.ts";
 import { typicalTrialMinutes } from "../lib/submit.ts";
@@ -44,6 +45,27 @@ const userTexts = (entries: any[]): string[] =>
       const c = e.message.content;
       return typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => x?.text ?? "").join("\n") : "";
     });
+
+/**
+ * A lever or idea note's family, source class and roof (recorded on its row), and after recording: its closed door when
+ * rejected and the advice (matching doors, roof, rules). Computed before the row is written so it never matches itself.
+ */
+function leverNote(c: LoomConfig, into: Ledger, note: any): { fields: Record<string, unknown>; after: (e: { id: string; ts: string }) => string[] } {
+  const p = { lever: note.lever, text: String(note.text ?? ""), target: note.target, outcome: note.kind === "idea" ? "open" : (note.outcome ?? "open"), source: note.source, mechanism: note.mechanism, roofPct: note.roofPct, stage: note.stage } as const;
+  const a = analyseLever(c, into, p);
+  const proposal = note.kind === "idea" || p.outcome === "open";
+  const advice = leverAdvice(c, into, p, a, { proposal });
+  const fields = { ...a.fields, ...(note.kind === "lever" && p.outcome === "kept" && typeof note.gainPct === "number" ? { gainPct: note.gainPct } : {}) };
+  return {
+    fields,
+    after: (e) => {
+      if (note.kind === "lever" && p.outcome === "rejected" && c.closedDoors.notes) {
+        appendClosedDoor(c, doorFromNote(c, { trial: `note:${e.id}`, lever: note.lever, text: p.text, ts: e.ts, stage: a.fields.stage, roofPct: a.fields.roofPct, mechanism: note.mechanism }));
+      }
+      return advice;
+    },
+  };
+}
 
 export default function (piBase: ExtensionAPI) {
   const pi = withFeature("compaction", piBase);
@@ -115,7 +137,7 @@ export default function (piBase: ExtensionAPI) {
     name: "loom_note",
     label: "Loom note",
     description:
-      "Write something down so it survives compaction. kind finding/gotcha/decision: a hard-won fact (under 600 chars, with evidence like file:line). kind lever: your conclusion on a lever with outcome kept/rejected/inconclusive and the MEASURED reason in text. kind handoff: goal, what you were doing, next three steps (only when asked for a checkpoint). kind idea: an optimization idea of your own, with target (the kernel or family) and the reasoning from the profile; record ideas before reading leads. kind ceiling: a measured fraction of a kernel's hardware ceiling (target, ceilingPct, evidence): it replaces the ranking's estimate.",
+      "Write something down so it survives compaction. kind finding/gotcha/decision: a hard-won fact (under 600 chars, with evidence like file:line). kind lever: your conclusion on a lever with outcome kept/rejected/inconclusive and the MEASURED reason in text (name the kernels as @name; for a reject, say where it died and add HELD-FIXED:, NEGATIVES: and DISPROOF: lines when you know them: it becomes a closed door other lanes see); outcome open proposes one. kind handoff: goal, what you were doing, next three steps (only when asked for a checkpoint). kind idea: an optimization idea of your own, with target (the kernel or family) and the reasoning from the profile; record ideas before reading leads. kind ceiling: a measured fraction of a kernel's hardware ceiling (target, ceilingPct, evidence): it replaces the ranking's estimate.",
     parameters: Type.Object({
       kind: StringEnum(["finding", "gotcha", "decision", "handoff", "lever", "idea", "ceiling"] as const),
       target: Type.Optional(Type.String({ description: "kind idea: the kernel or family it targets (e.g. g_ink_moe_gu); kind ceiling: the kernel or family measured" })),
@@ -126,6 +148,11 @@ export default function (piBase: ExtensionAPI) {
       lever: Type.Optional(Type.String({ description: "Lever name (kind lever)" })),
       outcome: Type.Optional(StringEnum(["kept", "rejected", "inconclusive", "open"] as const)),
       evidence: Type.Optional(Type.String({ description: "file:line, ledger id or number that supports it" })),
+      mechanism: Type.Optional(Type.String({ description: "kind lever or idea: what is new about this lever's mechanism (one paragraph). Answers a matching closed door (what differs) and the streak and family rules; kept in the ledger" })),
+      stage: Type.Optional(Type.String({ description: "kind lever, rejected: the stage it died at (e.g. microbench rung (d), 3-pair ABBA, gate); read from the text when omitted" })),
+      source: Type.Optional(StringEnum(["spec-decode", "reference", "algorithmic", "kernel", "other"] as const, { description: "kind lever or idea: where the idea comes from (read from the text when omitted)" })),
+      roofPct: Type.Optional(Type.Number({ description: "kind lever or idea on a kernel: its current percent of roof (bandwidth or compute) from the latest profile or microbenchmark" })),
+      gainPct: Type.Optional(Type.Number({ description: "kind lever, kept: the end-to-end gain, percent" })),
       supersedes: Type.Optional(Type.String({ description: "Id of an earlier note this replaces" })),
       artifact: Type.Optional(Type.String({ description: "The results file that backs a quality number in the note (KL, TV, n/N identical, bit-identical, lossless): required for such a claim; its hash is recorded" })),
       track: Type.Optional(Type.String({ description: "A track of this main (tracks in loom-distro.json): record it in that lane's ledger, where the track's history lives; omit for this workspace" })),
@@ -145,10 +172,13 @@ export default function (piBase: ExtensionAPI) {
         } else artifact = ev.artifact;
       }
       const { track: _track, ...note } = params as any;
-      const e = recordNote(into, { ...note, artifact });
-      traceEmit("note", { id: e.id, kind: params.kind, lever: params.lever, outcome: params.outcome, chars: (params.text ?? "").length, ...(t ? { track: t.name } : {}) });
+      // Lever and idea notes are the lanes' trial record (lib/levernotes.ts): family, doors, roof, rules. Soft advice.
+      const lev = note.kind === "lever" || note.kind === "idea" ? leverNote(c, into, note) : undefined;
+      const e = recordNote(into, { ...note, artifact, ...(lev?.fields ?? {}) });
+      const advice = lev ? lev.after(e) : [];
+      traceEmit("note", { id: e.id, kind: params.kind, lever: params.lever, outcome: params.outcome, chars: (params.text ?? "").length, ...(t ? { track: t.name } : {}), ...(advice.length ? { advice: advice.length } : {}) });
       const counts = `${t ? `track ${t.name}: ` : ""}${into.notes().length} notes, ${into.levers().length} levers`;
-      return { content: [{ type: "text", text: `recorded ${e.id} (${counts})` }], details: { id: e.id } };
+      return { content: [{ type: "text", text: `recorded ${e.id} (${counts})${advice.length ? `\n${advice.join("\n")}` : ""}` }], details: { id: e.id } };
     },
   });
 
