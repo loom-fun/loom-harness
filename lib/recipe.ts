@@ -113,7 +113,7 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
     ...(device ? { device } : {}),
     // On this machine the default stage exports the commit's tree (git archive), so a bench alone makes a recipe.
     ...(raw.stage ? { stage: String(raw.stage) } : local ? { stage: "mkdir -p {candDir} && git -C {workspace} archive {commit} | tar -x -C {candDir}" } : {}),
-    candDir: String(raw.candDir ?? (local ? `${cfg.stateDir}/submit/cands/{commit}` : "~/loom-submit/{lane}/{commit}")),
+    candDir: String(raw.candDir ?? (local ? `${cfg.stateDir}/submit-cands/{commit}` : "~/loom-submit/{lane}/{commit}")),
     ...(raw.check ? { check: String(raw.check) } : {}),
     ...(raw.build ? { build: String(raw.build) } : {}),
     ...(s?.cmd ? { screen: { cmd: String(s.cmd), pairs: num(s.pairs, 1), ...(s.barPct !== undefined ? { barPct: Number(s.barPct) } : {}), slackPct: num(s.slackPct, 1) } } : {}),

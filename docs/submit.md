@@ -61,7 +61,7 @@ a different thing.)
 
 Defaults: `looks` [3, 6, 10]; `primary` empty means every metric is primary; `requireGates` every gate; `retries` 2;
 `retryWaitS` 60 (x the retry number); `noiseFloorPct` 1; `maxRegressPct` 2. On the local transport `stage` defaults to
-`git archive {commit}` into `{candDir}` (default `STATE/submit/cands/{commit}`), so a bench alone is a recipe. A metric is
+`git archive {commit}` into `{candDir}` (default `STATE/submit-cands/{commit}`), so a bench alone is a recipe. A metric is
 higher-is-better unless `bench.lowerIsBetter` names it (no guessing from names). `loom-pi submit list` shows a recipe's
 problems: an unknown box, device, transport or placeholder, bad looks, a `requireGates` name that is no gate.
 

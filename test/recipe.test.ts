@@ -36,7 +36,7 @@ test("a minimal local recipe: a bench alone; stage exports the commit's tree; de
   const x = r.recipe;
   assert.deepEqual([x.transport, x.box, x.bench.looks, x.keep.noiseFloorPct, x.keep.maxRegressPct, x.retries, x.timeoutS.bench], ["local", "local", [3, 6, 10], 1, 2, 2, 3600]);
   assert.match(x.stage!, /git -C \{workspace\} archive \{commit\} \| tar -x -C \{candDir\}/);
-  assert.equal(x.candDir, "/w/.loom-distro/submit/cands/{commit}");
+  assert.equal(x.candDir, "/w/.loom-distro/submit-cands/{commit}");
   assert.deepEqual(x.keep.requireGates, []);
 });
 
