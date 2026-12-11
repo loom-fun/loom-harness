@@ -43,13 +43,26 @@ usage:
   loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT]
                               another agent's pane, under tmux (%N) or herdr (pane id or agent name): state shows the
                               agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
-                              Enter unless a draft is there or the agent is blocked (docs/terminal-mux.md)
+                              Enter unless a draft is there or the agent is blocked; an agent mid-turn is busy, not an
+                              error (loom-pi tell reaches it on wake) (docs/terminal-mux.md)
   loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS]
                               start loom-pi DIR (or with --kind claude, Claude Code in DIR, e.g. the project's
-                              overseer; ARGS go to claude) as a herdr agent named NAME, in a tab NAME of the herdr
-                              workspace LABEL (default: DIR's parent folder name; created when missing)
+                              overseer; ARGS go to claude) as a herdr agent named NAME, in a tab NAME of the caller's
+                              herdr workspace (else LABEL; outside herdr, DIR's parent folder name); pi gets piModel
+                              and thinking from DIR's loom-distro.json unless ARGS give them, and is refused with no
+                              model; the folder is trusted first; the agent is recorded for list/relaunch/restore
   loom-pi pane wait TARGET [--until idle|working|blocked|done]... [--timeout MIN]
                               wait for a herdr agent's state (default: idle, done or blocked) instead of polling
+  loom-pi pane list [PROJECT] [--json]
+                              every herdr agent (name, project, pane, state, folder), and recorded agents that are gone
+  loom-pi pane close|rename|move|keys|answer TARGET ...
+                              close TARGET (and forget it); rename TARGET NAME; move TARGET WORKSPACE (keeps its
+                              name); keys TARGET KEY... (ctrl+c esc enter down; tmux C-c/Escape/Enter work too);
+                              answer TARGET yes|no|esc (a pi or Claude select dialog)
+  loom-pi pane relaunch NAME [--resume] | restore [PROJECT] [--all]
+                              start a recorded agent again with its folder, model and name (restore: every recorded
+                              agent of this project, or all, on their sessions); a live agent is never started twice,
+                              an unnamed one of its kind in its folder is named again instead
   loom-pi queue [add TITLE [--detail TEXT] [--goal TEXT] [--metric M --target T] [--constraints TEXT] [--bound TEXT] [--at N] | move ID N | drop ID | reopen ID]
                               the work queue the agent follows, in order (no arguments: list it)
   loom-pi events [--wait] [--from N] [--type T]... [--timeout MIN] [--json]
@@ -407,27 +420,151 @@ function options(rest, valued, bare) {
   return out;
 }
 
+const PANE_USAGE = "usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN] | list [PROJECT] [--json] | close TARGET | rename TARGET NAME | move TARGET WORKSPACE | keys TARGET KEY... | answer TARGET yes|no|esc | relaunch NAME [--resume] | restore [PROJECT] [--all] (TARGET: agent name or pane id)";
+
+/** Trust a folder for the agent about to start there: its trust prompt would block the start (pi) or fail it (Claude). */
+async function trustFor(kind, dir) {
+  const hl = await import("../lib/herdrlaunch.ts");
+  if (kind === "claude") {
+    const file = path.join(process.env.CLAUDE_CONFIG_DIR ?? os.homedir(), ".claude.json");
+    if (hl.ensureClaudeTrusted(file, dir)) console.log(`trusted ${dir} for Claude Code (its folder-trust dialog blocks a start in herdr)`);
+    return;
+  }
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
+  if (hl.ensureTrusted(path.join(agentDir, "trust.json"), dir)) console.log(`trusted ${dir} for pi (its trust prompt would come before the harness loads)`);
+}
+
+/** Start a recorded agent in herdr, name it, and record where it went. Returns whether it got its name. */
+async function launchAgent({ name, dir, kind, label, workspaceId, args, sessionId }) {
+  const hl = await import("../lib/herdrlaunch.ts");
+  const agents = await import("../lib/agents.ts");
+  await trustFor(kind, dir);
+  const r = hl.startInHerdr({ name, dir, label, workspaceId, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: args, kind });
+  const recorded = kind === "claude" ? args.filter((a, i) => !(a === "--session-id" || args[i - 1] === "--session-id")) : args;
+  agents.recordAgent(agents.registryFile(), { name, kind, project: r.label, dir, args: recorded, env: { LOOM_MAIL_ROLE: name, LOOM_MAIL_PROJECT: r.label }, ...(sessionId ? { sessionId } : {}), pane: r.pane, seenAt: new Date().toISOString() });
+  console.log(`${name}: started in herdr workspace ${r.label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}${kind === "loom-pi" ? `, ${args.join(" ")}` : ""}`);
+  if (r.named || (await hl.nameAgent({ pane: r.pane, name }))) {
+    console.log(`${name}: named; reach it with loom-pi pane state|ping|wait ${name}${kind === "loom-pi" ? `, mail role ${name}` : ""}`);
+    return true;
+  }
+  console.error(`${name}: herdr has not detected the agent in ${r.pane} yet; name it once it is up: loom-pi pane rename ${r.pane} ${name}`);
+  return false;
+}
+
+/** relaunch and restore: a recorded agent back in herdr, never beside a live one. Returns whether it is up and named. */
+async function bringBack(mux, agents, e, view, resume) {
+  const plan = agents.relaunchPlan(e, view);
+  if (plan.action === "live") {
+    console.log(`${e.name}: live in ${plan.pane}, not starting another (loom-pi pane close ${e.name} first to restart it)`);
+    return true;
+  }
+  if (plan.action === "adopt") {
+    await mux.renameAgent(plan.pane, e.name);
+    console.log(`${e.name}: its unnamed agent in ${plan.pane} named again, not started twice`);
+    return true;
+  }
+  if (plan.action === "ambiguous") {
+    console.error(`${e.name}: several unnamed ${agents.herdrKind(e.kind)} agents in ${e.dir} (${plan.panes.join(", ")}); name the right one: loom-pi pane rename PANE ${e.name}`);
+    return false;
+  }
+  const hl = await import("../lib/herdrlaunch.ts");
+  const { args, sessionId } = hl.agentArgs({ kind: e.kind, args: agents.relaunchArgs(e, resume), dir: e.dir });
+  return launchAgent({ name: e.name, dir: e.dir, kind: e.kind, label: e.project, args, sessionId: sessionId ?? (resume ? e.sessionId : undefined) });
+}
+
 async function doPane(opts, cwd) {
   const mux = await import("../lib/mux.ts");
-  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind"], ["--json"]);
+  const agents = await import("../lib/agents.ts");
+  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind"], ["--json", "--resume", "--all"]);
   const [sub, target, ...text] = o._;
-  if (!["state", "read", "ping", "new", "wait"].includes(sub) || !target) throw new Error("usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN]");
+  const noTarget = ["list", "restore"];
+  if (!["state", "read", "ping", "new", "wait", "list", "close", "rename", "move", "keys", "answer", "relaunch", "restore"].includes(sub) || (!target && !noTarget.includes(sub))) throw new Error(PANE_USAGE);
+  if (["close", "rename", "move", "keys", "answer"].includes(sub) && mux.isTmuxTarget(target)) throw new Error(`pane ${sub} needs a herdr agent (name or pane id), not a tmux pane`);
   if (sub === "new") {
-    // An agent in herdr, named: a tab NAME in the herdr workspace (default: the workspace directory's parent's name).
+    // An agent in herdr, named: a tab NAME in the caller's herdr workspace, else --herdr-workspace LABEL, else (outside
+    // herdr) the workspace directory's parent's name. Recorded in the agent registry for list, relaunch and restore.
     const hl = await import("../lib/herdrlaunch.ts");
+    const { loadConfig } = await import("../lib/config.ts");
     const dir = findWorkspace(path.resolve(cwd, text[0] ?? "."));
-    const label = o["--herdr-workspace"]?.[0] ?? path.basename(path.dirname(dir));
-    const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
     const kind = o["--kind"]?.[0] ?? "loom-pi";
     if (!["loom-pi", "claude"].includes(kind)) throw new Error("--kind is loom-pi (default) or claude");
-    if (kind === "loom-pi" && hl.ensureTrusted(path.join(agentDir, "trust.json"), dir)) console.log(`trusted ${dir} for pi (its trust prompt would come before the harness loads)`);
-    const r = hl.startInHerdr({ name: target, dir, label, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: opts.piArgs, kind });
-    console.log(`${target}: started in herdr workspace ${label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}`);
-    if (r.named || (await hl.nameAgent({ pane: r.pane, name: target }))) console.log(`${target}: named; reach it with loom-pi pane state|ping|wait ${target}${kind === "loom-pi" ? `, mail role ${target}` : ""}`);
-    else {
-      console.error(`${target}: herdr has not detected the agent in ${r.pane} yet; name it once it is up: herdr agent rename ${r.pane} ${target}`);
-      process.exitCode = 1;
+    const cfg = kind === "loom-pi" ? loadConfig(dir) : undefined;
+    const { args, sessionId } = hl.agentArgs({ kind, args: opts.piArgs, piModel: cfg?.piModel, thinking: cfg?.thinking, dir });
+    const label = o["--herdr-workspace"]?.[0];
+    const workspaceId = label ? undefined : process.env.HERDR_WORKSPACE_ID;
+    if (!(await launchAgent({ name: target, dir, kind, label: label ?? path.basename(path.dirname(dir)), workspaceId, args, sessionId }))) process.exitCode = 1;
+    return;
+  }
+  if (sub === "list") {
+    const view = await mux.herdrView();
+    const rows = agents.agentRows(agents.reconcile(agents.registryFile(), view), view, target);
+    if (o["--json"]) return void console.log(JSON.stringify(rows));
+    const w = (k) => Math.max(...rows.map((r) => r[k].length), 0);
+    const [n, p, q, s] = [w("name"), w("project"), w("pane"), w("state")];
+    for (const r of rows) console.log(`${r.name.padEnd(n)}  ${r.project.padEnd(p)}  ${r.pane.padEnd(q)}  ${r.state.padEnd(s)}  ${r.cwd}`);
+    if (!rows.length) console.log(target ? `no agents in ${target}` : "no agents");
+    return;
+  }
+  if (sub === "close") {
+    // A deliberate close: the agent is forgotten too, so restore does not bring it back. A gone agent is only forgotten.
+    const file = agents.registryFile();
+    const live = (await mux.herdrView()).agents.some((a) => a.name === target || a.pane_id === target);
+    if (!live) {
+      if (agents.forgetAgent(file, target)) return void console.log(`${target}: not live; forgotten (restore will not start it)`);
+      throw new Error(`herdr: no agent named ${target}`);
     }
+    const pane = await mux.closePane(target);
+    const name = (agents.readRegistry(file).find((e) => e.name === target || e.pane === pane) ?? {}).name;
+    if (name) agents.forgetAgent(file, name);
+    return void console.log(`closed ${target} (${pane})${name ? `; ${name} forgotten` : ""}`);
+  }
+  if (sub === "rename") {
+    const name = text[0];
+    if (!name) throw new Error("usage: loom-pi pane rename TARGET NAME");
+    const pane = await mux.renameAgent(target, name);
+    const file = agents.registryFile();
+    const old = agents.readRegistry(file).find((e) => e.name === target || e.pane === pane);
+    if (old && old.name !== name) {
+      agents.forgetAgent(file, old.name);
+      agents.recordAgent(file, { ...old, name, pane });
+    }
+    return void console.log(`${pane} is ${name}${old && old.name !== name ? ` (was ${old.name}; its mail role stays ${old.env.LOOM_MAIL_ROLE ?? old.name} until it is relaunched)` : ""}`);
+  }
+  if (sub === "move") {
+    if (!text[0]) throw new Error("usage: loom-pi pane move TARGET WORKSPACE");
+    const r = await mux.movePane(target, text[0]);
+    agents.reconcile(agents.registryFile(), await mux.herdrView());
+    return void console.log(`${target}: now ${r.pane} in herdr workspace ${r.workspace}${r.created ? " (created)" : ""}`);
+  }
+  if (sub === "keys") {
+    if (!text.length) throw new Error("usage: loom-pi pane keys TARGET KEY... (e.g. ctrl+c, esc, enter, down; tmux C-c/Escape/Enter work too)");
+    const r = await mux.sendKeys(target, text);
+    return void console.log(`${r.pane}: pressed ${r.keys.join(" ")}`);
+  }
+  if (sub === "answer") {
+    if (!["yes", "no", "esc"].includes(text[0])) throw new Error("usage: loom-pi pane answer TARGET yes|no|esc");
+    const r = await mux.answerDialog(target, text[0]);
+    return void console.log(`${r.pane}: answered ${r.option} (${r.keys.join(" ")})`);
+  }
+  if (sub === "relaunch" || sub === "restore") {
+    const view = await mux.herdrView();
+    const entries = agents.reconcile(agents.registryFile(), view);
+    let todo;
+    if (sub === "relaunch") {
+      const e = entries.find((x) => x.name === target);
+      if (!e) throw new Error(`${target} is not in the agent registry (${agents.registryFile()}): agents started with loom-pi pane new are; start it with that`);
+      todo = [e];
+    } else {
+      // Without --all: the caller's own herdr workspace (its project).
+      const here = view.workspaces.find((w) => w.workspace_id === process.env.HERDR_WORKSPACE_ID)?.label;
+      if (!o["--all"] && !target && !here) throw new Error("loom-pi pane restore: not in a herdr workspace; say --all, or run it from the project's workspace");
+      todo = entries.filter((e) => o["--all"] || e.project === (target ?? here));
+      if (!todo.length) return void console.log("nothing recorded to restore");
+    }
+    let ok = true;
+    // restore resumes each agent's session: it is for bringing a fleet back after an OOM or a herdr restart.
+    for (const e of todo) ok = (await bringBack(mux, agents, e, await mux.herdrView(), sub === "restore" || !!o["--resume"])) && ok;
+    if (!ok) process.exitCode = 1;
     return;
   }
   if (sub === "wait") {

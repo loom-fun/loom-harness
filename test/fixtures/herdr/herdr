@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake herdr CLI for test/pane-cli.test.ts (herdr.cjs beside it).
+exec node "$(dirname "$0")/herdr.cjs" "$@"

@@ -869,8 +869,11 @@ export interface LoomConfig {
     twins: Array<[string, string]>;
   };
   /** Model (pi `provider/id`, or a claude alias) for the pi-backed harness roles: built-in companions, orchestrator,
-   * research rounds and hfMessage.rewrite "on". No default: a role that runs without it (or its own model) fails. */
+   * research rounds and hfMessage.rewrite "on". No default: a role that runs without it (or its own model) fails.
+   * Also the main agent's model when `loom-pi pane new` starts it without `--model` (a `provider/id` only). */
   piModel: string;
+  /** pi thinking level for the main agent when `loom-pi pane new` starts it without `--thinking` ("": pi's own). */
+  thinking: string;
   /** Named companions: other models the agent can consult (see lib/companion.ts). Merged over the built-ins. */
   companions: Record<string, Record<string, unknown>>;
   /**
@@ -929,6 +932,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     workspace,
     model: String(raw.model ?? path.basename(workspace)),
     piModel: String(raw.piModel ?? ""),
+    thinking: String(raw.thinking ?? ""),
     source: Array.isArray(raw.source) ? raw.source.map(String) : ["."],
     protect: Array.isArray(raw.protect) ? raw.protect.map(String) : [],
     hidden: Array.isArray(raw.hidden) ? raw.hidden.map((p: unknown) => path.resolve(String(p))) : [],
