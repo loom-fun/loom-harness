@@ -29,8 +29,8 @@ import { emitEvent } from "../lib/events.ts";
 import { holdsWork } from "../lib/pause.ts";
 import { standingRules } from "../lib/inbox.ts";
 import { formatQueue, items } from "../lib/workqueue.ts";
-import { appendClosedDoor, closedDoorsForQueueItem } from "../lib/closeddoors.ts";
-import { analyseLever, doorFromNote, leverAdvice, rulesNowInForce } from "../lib/levernotes.ts";
+import { closedDoorsForQueueItem } from "../lib/closeddoors.ts";
+import { analyseLever, appendNoteDoor, doorFromNote, leverAdvice, rulesNowInForce } from "../lib/levernotes.ts";
 import { recordRecipe } from "../lib/recipes.ts";
 import { traceEmit } from "../lib/shared.ts";
 import { budgetLeftMin, readState } from "../lib/state.ts";
@@ -61,7 +61,7 @@ function leverNote(c: LoomConfig, into: Ledger, note: any): { fields: Record<str
     fields,
     after: (e) => {
       if (note.kind === "lever" && p.outcome === "rejected" && c.closedDoors.notes) {
-        appendClosedDoor(c, doorFromNote(c, { trial: `note:${e.id}`, lever: note.lever, text: p.text, ts: e.ts, stage: a.fields.stage, roofPct: a.fields.roofPct, mechanism: note.mechanism }));
+        appendNoteDoor(c, doorFromNote(c, { trial: `note:${e.id}`, lever: note.lever, text: p.text, ts: e.ts, stage: a.fields.stage, roofPct: a.fields.roofPct, mechanism: note.mechanism }));
       }
       // A keep is a recipe other projects may reuse (lib/recipes.ts).
       if (note.kind === "lever" && p.outcome === "kept") recordRecipe(c, { lever: note.lever, text: p.text, gainPct: note.gainPct, ts: e.ts });

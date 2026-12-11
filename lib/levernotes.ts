@@ -266,6 +266,15 @@ export function doorFromNote(
   };
 }
 
+/**
+ * Append a lever note's door unless this workspace already has a note door for the same lever name: checkpoints ask for
+ * every lever conclusion again, and one door per lever is enough to be found.
+ */
+export function appendNoteDoor(cfg: DoorCfg, door: ClosedDoor): boolean {
+  const dup = readClosedDoors(cfg).some((d) => d.workspace === door.workspace && d.from === door.from && normLever(d.lever) === normLever(door.lever));
+  return dup ? false : appendClosedDoor(cfg, door);
+}
+
 /** A door as the advice quotes it: what, where it died, the effect, the roof, and the labelled lines. */
 export function formatDoor(d: ClosedDoor): string {
   const bits = [d.stage ? `died at ${d.stage}` : "", d.effect ?? "", d.roofPct !== undefined ? `roof ${d.roofPct}%` : ""].filter(Boolean).join(", ");
@@ -496,7 +505,7 @@ export function seedDoorsFromLeverNotes(cfg: DoorCfg, ledger: Ledger): number {
   for (const e of ledger.read()) {
     if (e.kind !== "lever" || e.outcome !== "rejected" || e.source === "harness" || !e.lever) continue;
     const door = doorFromNote(cfg, { trial: `note:${e.id}`, lever: e.lever, text: e.reason ?? "", ts: e.ts, stage: e.stage, roofPct: e.roofPct, mechanism: e.mechanism });
-    if (appendClosedDoor(cfg, door)) added++;
+    if (appendNoteDoor(cfg, door)) added++;
   }
   return added;
 }

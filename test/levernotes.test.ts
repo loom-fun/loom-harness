@@ -214,6 +214,9 @@ test("roof: a kernel lever proposal under the headroom bar is warned, and every 
   assert.doesNotMatch(done, /Roof:/);
   assert.equal(l.ledger().read().at(-1)!.roofPct, 92);
   assert.equal(readClosedDoors(l.cfg())[0].roofPct, 92);
+  // A checkpoint repeats the conclusion: still one door per lever.
+  await l.note({ kind: "lever", lever: "hcle16_widen", outcome: "rejected", text: "flat in ABBA on @hc_fused_cdu_le16 (again)" });
+  assert.equal(readClosedDoors(l.cfg()).length, 1);
   // Headroom above the bar: no warning. A cited roofPct wins over the ledger's.
   assert.doesNotMatch(await l.note({ kind: "lever", lever: "hc_other", text: "@hc_fused_cdu_le4 split", roofPct: 60 }), /Roof:/);
   assert.equal(l.ledger().read().at(-1)!.roofPct, 60);
