@@ -210,7 +210,9 @@ fetched results, quoted). The parser's stdout, at most `profile.maxLines` (40) l
 job ends. Without a parser, `LOOM_HOTSPOT {"kernel":...,"pct":...,"calls":...,"ms":...}` lines in the step's log become
 the table (print those when the parser has to run where the traces are); without either, the log's last lines.
 `profile.scenarios` limits the scenarios (the first is the one profiled after a keep, whose table is in the verdict).
-Raw outputs stay under `STATE/submit/profiles/`. A workspace with a local `commands.profile` keeps the local profile
+Raw outputs stay under `STATE/submit/profiles/`. The boxjob transport brings no files back (safeRun and cli do): on such a
+box, parse where the traces are (the profile command prints `LOOM_HOTSPOT` lines or its own table, and `parse` may read
+`{log}`). A workspace with a local `commands.profile` keeps the local profile
 unless `recipe` or `commit` is given. The example is `templates/recipes/local-example/profile.sh` and `hotspots.sh`.
 
 ## Release (lib/releaserecipe.ts, `loom_release`, `loom-pi submit release`)
