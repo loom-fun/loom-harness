@@ -61,7 +61,7 @@ loom-pi init                                     # in a workspace directory: wri
 loom-pi pane new my-lane . --herdr-workspace my-project
 loom-pi pane ping my-lane "Read KICKOFF.md, then start the work queue."
 loom-pi pane list                                # every agent: project, pane, state, folder
-loom-pi digest --wait 30                         # wait until something needs you
+loom-pi digest --wait --project my-project       # wait until something needs you (3 h heartbeat)
 ```
 
 `docs/getting-started.md` walks through a whole project: starting lanes and an overseer, watching them, talking to

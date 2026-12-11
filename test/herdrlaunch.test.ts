@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { agentArgs, ensureClaudeTrusted, ensureTrusted, nameAgent, startInHerdr } from "../lib/herdrlaunch.ts";
+import { agentArgs, claudeEnv, compactWindow, ensureClaudeTrusted, ensureTrusted, nameAgent, startInHerdr } from "../lib/herdrlaunch.ts";
 import { tmp } from "./helpers.ts";
 
 function fakeHerdr(o: { workspaces?: any[]; agents?: any[] } = {}) {
@@ -110,4 +110,25 @@ test("a folder is trusted for Claude Code in ~/.claude.json unless it or a folde
   assert.equal(ensureClaudeTrusted(file, "/h/loom"), false);
   assert.equal(ensureClaudeTrusted(file, "/h/Projects/loom/work/a"), false, "a trusted folder above it");
   assert.deepEqual(fs.readdirSync(dir), [".claude.json"], "no temp file left");
+});
+
+test("--kind claude: the agent's tab gets its compact window and state files in its environment", () => {
+  const f = fakeHerdr({ workspaces: [{ label: "proj", workspace_id: "w5" }] });
+  const env = claudeEnv({ configured: undefined, state: ["OVERSEER_STATE.md"], dir: "/h/proj" });
+  assert.deepEqual(env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000", LOOM_OVERSEER_STATE: "/h/proj/OVERSEER_STATE.md" });
+  startInHerdr({ name: "proj-overseer", dir: "/h/proj", label: "proj", loomPi: "l", kind: "claude", env, herdr: f.herdr });
+  const tab = f.calls.find((c) => c[0] === "tab" && c[1] === "create")!;
+  assert.deepEqual(tab.filter((_, i) => tab[i - 1] === "--env"), ["LOOM_MAIL_ROLE=proj-overseer", "LOOM_MAIL_PROJECT=proj", "CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000", "LOOM_OVERSEER_STATE=/h/proj/OVERSEER_STATE.md"]);
+});
+
+test("the compact window: flag over config over 200000; k and M suffixes as Claude Code reads them; 0 or off unsets; out of range refused", () => {
+  assert.deepEqual(claudeEnv({ dir: "/d" }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" });
+  assert.deepEqual(claudeEnv({ configured: 300_000, dir: "/d" }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "300000" });
+  assert.deepEqual(claudeEnv({ flag: "250k", configured: 300_000, dir: "/d" }), { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000" });
+  assert.deepEqual(claudeEnv({ configured: 0, dir: "/d" }), {});
+  assert.deepEqual(claudeEnv({ flag: "off", dir: "/d" }), {});
+  assert.equal(compactWindow("1M"), 1_000_000);
+  assert.throws(() => compactWindow("50000"), /100000 to 1000000/);
+  assert.throws(() => compactWindow("2M"), /100000 to 1000000/);
+  assert.throws(() => compactWindow("lots"), /a token count/);
 });

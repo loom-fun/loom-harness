@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "IFS=:; for f in ${LOOM_OVERSEER_STATE:-$CLAUDE_PROJECT_DIR/OVERSEER.md:$CLAUDE_PROJECT_DIR/OVERSEER_STATE.md}; do [ -f \"$f\" ] && { echo \"=== $f (re-read after compaction or resume)\"; cat \"$f\"; }; done; true"
+          }
+        ]
+      }
+    ]
+  }
+}

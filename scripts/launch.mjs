@@ -29,14 +29,21 @@ usage:
   loom-pi leads [add [--update] FILE | link LEAD-ID TRIAL... | reject LEAD-ID --reason TEXT | credits]
                               list leads and their status; add cards from a JSON array or JSONL file (prose
                               ideas with credits; code is refused); print CREDITS.md
-  loom-pi digest [--changed | --wait MIN [--every S]] [--memo FILE] [WORKSPACE...]
+  loom-pi digest [--changed | --wait [--heartbeat MIN] [--every S]] [--project NAME] [--memo NAME|FILE] [WORKSPACE...]
                               one line per workspace (session, champion, item, trials, jobs with its tracks', inbox,
                               block, and stall flags once a threshold is crossed: OVERDUE job, STALE-BLOCK, idle /
                               IDLE-NO-WORK, STUCK-TOOL, DIALOG in its pane) and the events since the last --changed digest; --changed prints only what moved, else "no changes"
                               (for an overseer's scheduled check: one call instead of reading panes); --wait blocks,
-                              looking every S seconds (60), until something moved or a post to "overseer" arrived in
-                              the project's mail ($LOOM_MAIL_PROJECT), or MIN minutes passed: an overseer runs it in
-                              the background and wakes only when it ends
+                              looking every S seconds (60), until something needs the overseer (a new or stepped-up
+                              flag, session down, new champion, question/stall/verdict/incident/release event, a new
+                              verdict.json, mail to "overseer" or $LOOM_MAIL_ROLE): it prints why, then every line;
+                              after --heartbeat MIN (180) with nothing, "nothing actionable in N h". --project NAME:
+                              the project's registered lanes and their tracks, and its mail. Each caller has its own
+                              memo (by $LOOM_MAIL_ROLE and mode) unless --memo names one
+  loom-pi overseer install-hooks DIR [--state FILE]...
+                              print (never write) the Claude Code SessionStart hook for DIR/.claude/settings.json that
+                              prints OVERSEER.md and OVERSEER_STATE.md (or the --state files, or $LOOM_OVERSEER_STATE)
+                              back into an overseer's context after a compaction or resume
   loom-pi tell [--now | --next | --after | --wake | --rule] TEXT
                               message the running agent without touching its pane: with its next wake-up while it
                               waits on a trial or job, else when its run ends (default, --wake: waking an idle agent
@@ -48,12 +55,15 @@ usage:
                               agent, idle/working/blocked and any draft; read prints the screen; ping types TEXT and
                               Enter unless a draft is there or the agent is blocked; an agent mid-turn is busy, not an
                               error (loom-pi tell reaches it on wake) (docs/terminal-mux.md)
-  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS]
+  loom-pi pane new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude [--compact-window N] [--state FILE]...] [-- ARGS]
                               start loom-pi DIR (or with --kind claude, Claude Code in DIR, e.g. the project's
                               overseer; ARGS go to claude) as a herdr agent named NAME, in a tab NAME of the caller's
                               herdr workspace (else LABEL; outside herdr, DIR's parent folder name); pi gets piModel
                               and thinking from DIR's loom-distro.json unless ARGS give them, and is refused with no
-                              model; the folder is trusted first; the agent is recorded for list/relaunch/restore
+                              model; the folder is trusted first; the agent is recorded for list/relaunch/restore;
+                              Claude gets CLAUDE_CODE_AUTO_COMPACT_WINDOW (--compact-window, else DIR's
+                              claudeAgent.autoCompactWindow, else 200000; 0: unset) and with --state
+                              LOOM_OVERSEER_STATE for its SessionStart hook (loom-pi overseer install-hooks)
   loom-pi pane wait TARGET [--until idle|working|blocked|done]... [--timeout MIN]
                               wait for a herdr agent's state (default: idle, done or blocked) instead of polling
   loom-pi pane list [PROJECT] [--json]
@@ -66,6 +76,12 @@ usage:
                               start a recorded agent again with its folder, model and name (restore: every recorded
                               agent of this project, or all, on their sessions); a live agent is never started twice,
                               an unnamed one of its kind in its folder is named again instead
+  loom-pi lease keep [--once] [--every MIN] [--project NAME] | install
+                              extend the leases of machines the fleet uses (gpuLocks.lockOnly, leases.machines, any
+                              lock held or waited for, over the registered lanes) when less than leases.marginMin
+                              (45) is left, with this workspace's leases.list and leases.extend commands; never takes,
+                              releases or renews a run-out lease; nothing configured: nothing done; install prints
+                              the systemd --user timer commands (runs nothing)
   loom-pi watchdog [--once] [--restart] [--every S] | install
                               from outside herdr (a systemd --user timer): herdr's server down, registered agents
                               (~/.cache/loom-harness/agents.json) missing, lanes whose pi exited in their pane; an
@@ -154,7 +170,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options", "overseer", "lease"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -429,7 +445,7 @@ function options(rest, valued, bare) {
   return out;
 }
 
-const PANE_USAGE = "usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN] | list [PROJECT] [--json] | close TARGET | rename TARGET NAME | move TARGET WORKSPACE | keys TARGET KEY... | answer TARGET yes|no|esc | relaunch NAME [--resume] | restore [PROJECT] [--all] (TARGET: agent name or pane id)";
+const PANE_USAGE = "usage: loom-pi pane state|read|ping TARGET [--json] [--lines N] [TEXT] | new NAME [DIR] [--herdr-workspace LABEL] [--kind loom-pi|claude [--compact-window N] [--state FILE]...] [-- ARGS] | wait TARGET [--until STATE]... [--timeout MIN] | list [PROJECT] [--json] | close TARGET | rename TARGET NAME | move TARGET WORKSPACE | keys TARGET KEY... | answer TARGET yes|no|esc | relaunch NAME [--resume] | restore [PROJECT] [--all] (TARGET: agent name or pane id)";
 
 /** Trust a folder for the agent about to start there: its trust prompt would block the start (pi) or fail it (Claude). */
 async function trustFor(kind, dir) {
@@ -444,14 +460,14 @@ async function trustFor(kind, dir) {
 }
 
 /** Start a recorded agent in herdr, name it, and record where it went. Returns whether it got its name. */
-async function launchAgent({ name, dir, kind, label, workspaceId, args, sessionId }) {
+async function launchAgent({ name, dir, kind, label, workspaceId, args, sessionId, env = {} }) {
   const hl = await import("../lib/herdrlaunch.ts");
   const agents = await import("../lib/agents.ts");
   await trustFor(kind, dir);
-  const r = hl.startInHerdr({ name, dir, label, workspaceId, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: args, kind });
+  const r = hl.startInHerdr({ name, dir, label, workspaceId, loomPi: path.join(ROOT, "bin", "loom-pi"), piArgs: args, kind, env });
   const recorded = kind === "claude" ? args.filter((a, i) => !(a === "--session-id" || args[i - 1] === "--session-id")) : args;
-  agents.recordAgent(agents.registryFile(), { name, kind, project: r.label, dir, args: recorded, env: { LOOM_MAIL_ROLE: name, LOOM_MAIL_PROJECT: r.label }, ...(sessionId ? { sessionId } : {}), pane: r.pane, seenAt: new Date().toISOString() });
-  console.log(`${name}: started in herdr workspace ${r.label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}${kind === "loom-pi" ? `, ${args.join(" ")}` : ""}`);
+  agents.recordAgent(agents.registryFile(), { name, kind, project: r.label, dir, args: recorded, env: { ...env, LOOM_MAIL_ROLE: name, LOOM_MAIL_PROJECT: r.label }, ...(sessionId ? { sessionId } : {}), pane: r.pane, seenAt: new Date().toISOString() });
+  console.log(`${name}: started in herdr workspace ${r.label} (${r.workspace}${r.created ? ", created" : ""}), pane ${r.pane}${kind === "loom-pi" ? `, ${args.join(" ")}` : ""}${Object.keys(env).length ? `, ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(" ")}` : ""}`);
   if (r.named || (await hl.nameAgent({ pane: r.pane, name }))) {
     console.log(`${name}: named; reach it with loom-pi pane state|ping|wait ${name}${kind === "loom-pi" ? `, mail role ${name}` : ""}`);
     return true;
@@ -478,13 +494,90 @@ async function bringBack(mux, agents, e, view, resume) {
   }
   const hl = await import("../lib/herdrlaunch.ts");
   const { args, sessionId } = hl.agentArgs({ kind: e.kind, args: agents.relaunchArgs(e, resume), dir: e.dir });
-  return launchAgent({ name: e.name, dir: e.dir, kind: e.kind, label: e.project, args, sessionId: sessionId ?? (resume ? e.sessionId : undefined) });
+  // Its own environment again (a Claude agent's compact window and state files); the mail variables are set anew.
+  // A Claude agent recorded before it had a compact window gets its folder's (or the default) now.
+  let env = Object.fromEntries(Object.entries(e.env ?? {}).filter(([k]) => !k.startsWith("LOOM_MAIL_")));
+  if (e.kind === "claude" && !("CLAUDE_CODE_AUTO_COMPACT_WINDOW" in env)) {
+    const { loadConfig } = await import("../lib/config.ts");
+    const configured = fs.existsSync(path.join(e.dir, "loom-distro.json")) ? loadConfig(e.dir).claudeAgent.autoCompactWindow : undefined;
+    env = { ...hl.claudeEnv({ configured, dir: e.dir }), ...env };
+  }
+  return launchAgent({ name: e.name, dir: e.dir, kind: e.kind, label: e.project, args, sessionId: sessionId ?? (resume ? e.sessionId : undefined), env });
+}
+
+/**
+ * loom-pi lease keep [--once] [--every MIN] [--project NAME] | install: extend the leases of machines the fleet uses
+ * before they run out (lib/leases.ts), with this workspace's `leases` commands; nothing configured: nothing done.
+ */
+async function doLease(opts, cwd) {
+  const [sub, ...more] = opts.rest;
+  if (sub === "install") {
+    const t = path.join(ROOT, "templates", "systemd");
+    const u = "~/.config/systemd/user";
+    return void console.log(
+      [
+        "# loom-pi lease install: run these yourself (nothing was installed); the unit runs in this folder, whose loom-distro.json has `leases`",
+        `sed "s|@ROOT@|${ROOT}|g; s|@NODE_BIN@|${path.dirname(process.execPath)}|g; s|@DIR@|${cwd}|g" ${t}/loom-lease-keeper.service > ${u}/loom-lease-keeper.service`,
+        `cp ${t}/loom-lease-keeper.timer ${u}/loom-lease-keeper.timer`,
+        "systemctl --user daemon-reload",
+        "systemctl --user enable --now loom-lease-keeper.timer",
+        "journalctl --user -u loom-lease-keeper.service -n 20   # what it did",
+      ].join("\n"),
+    );
+  }
+  if (sub !== "keep") throw new Error("usage: loom-pi lease keep [--once] [--every MIN] [--project NAME] | install");
+  const o = options(more, ["--every", "--project"], ["--once"]);
+  const { loadConfig } = await import("../lib/config.ts");
+  const lz = await import("../lib/leases.ts");
+  const agents = await import("../lib/agents.ts");
+  const { spawn } = await import("node:child_process");
+  const run = (cmd) =>
+    new Promise((resolve) => {
+      const c = spawn("sh", ["-c", cmd], { stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 });
+      let stdout = "";
+      let stderr = "";
+      c.stdout.on("data", (d) => (stdout += d));
+      c.stderr.on("data", (d) => (stderr += d));
+      c.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+      c.on("error", (e) => resolve({ code: 127, stdout, stderr: e.message }));
+    });
+  const pass = async () => {
+    const own = loadConfig(findWorkspace(cwd));
+    const project = o["--project"]?.[0];
+    const cfgs = [own];
+    for (const e of agents.readRegistry(agents.registryFile()).filter((x) => x.kind === "loom-pi" && (!project || x.project === project))) {
+      try {
+        const c = loadConfig(e.dir);
+        cfgs.push(c, ...Object.values(c.tracks ?? {}).flatMap((d) => {
+          try {
+            return [loadConfig(d)];
+          } catch {
+            return [];
+          }
+        }));
+      } catch {
+        // a lane folder that is gone uses no machine
+      }
+    }
+    const r = await lz.keepLeases({ leases: own.leases, fleet: lz.fleetMachines(cfgs), run });
+    console.log(`${new Date().toISOString().slice(0, 16)} ${r.lines.join("\n  ")}`);
+    return r;
+  };
+  if (o["--once"]) {
+    if ((await pass()).failed.length) process.exitCode = 1;
+    return;
+  }
+  const every = Number(o["--every"]?.[0] ?? 10) * 60_000;
+  for (;;) {
+    await pass();
+    await new Promise((r) => setTimeout(r, every));
+  }
 }
 
 async function doPane(opts, cwd) {
   const mux = await import("../lib/mux.ts");
   const agents = await import("../lib/agents.ts");
-  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind"], ["--json", "--resume", "--all"]);
+  const o = options(opts.rest, ["--lines", "--herdr-workspace", "--until", "--timeout", "--kind", "--compact-window", "--state"], ["--json", "--resume", "--all"]);
   const [sub, target, ...text] = o._;
   const noTarget = ["list", "restore"];
   if (!["state", "read", "ping", "new", "wait", "list", "close", "rename", "move", "keys", "answer", "relaunch", "restore"].includes(sub) || (!target && !noTarget.includes(sub))) throw new Error(PANE_USAGE);
@@ -497,11 +590,15 @@ async function doPane(opts, cwd) {
     const dir = findWorkspace(path.resolve(cwd, text[0] ?? "."));
     const kind = o["--kind"]?.[0] ?? "loom-pi";
     if (!["loom-pi", "claude"].includes(kind)) throw new Error("--kind is loom-pi (default) or claude");
+    if (kind !== "claude" && (o["--compact-window"] || o["--state"])) throw new Error("--compact-window and --state are for --kind claude");
     const cfg = kind === "loom-pi" ? loadConfig(dir) : undefined;
     const { args, sessionId } = hl.agentArgs({ kind, args: opts.piArgs, piModel: cfg?.piModel, thinking: cfg?.thinking, dir });
+    // A Claude agent's folder need not be a loom workspace (overseers share ~/Projects/loom): its config only when there.
+    const configured = kind === "claude" && fs.existsSync(path.join(dir, "loom-distro.json")) ? loadConfig(dir).claudeAgent.autoCompactWindow : undefined;
+    const env = kind === "claude" ? hl.claudeEnv({ flag: o["--compact-window"]?.[0], configured, state: o["--state"], dir }) : {};
     const label = o["--herdr-workspace"]?.[0];
     const workspaceId = label ? undefined : process.env.HERDR_WORKSPACE_ID;
-    if (!(await launchAgent({ name: target, dir, kind, label: label ?? path.basename(path.dirname(dir)), workspaceId, args, sessionId }))) process.exitCode = 1;
+    if (!(await launchAgent({ name: target, dir, kind, label: label ?? path.basename(path.dirname(dir)), workspaceId, args, sessionId, env }))) process.exitCode = 1;
     return;
   }
   if (sub === "list") {
@@ -935,37 +1032,75 @@ export async function main(argv) {
   if (opts.cmd === "digest") {
     const { loadConfig } = await import("../lib/config.ts");
     const dg = await import("../lib/digest.ts");
-    const o = options(opts.rest, ["--memo", "--wait", "--every"], ["--changed"]);
-    const memoFile = o["--memo"]?.[0] ?? path.join(os.homedir(), ".cache", "loom-harness", "digest.json");
-    const look = async (changed) => {
+    // --wait takes an optional number: the old `--wait MIN` is the heartbeat.
+    const rest = [...opts.rest];
+    const wi = rest.indexOf("--wait");
+    const waitMin = wi >= 0 && /^\d+(\.\d+)?$/.test(rest[wi + 1] ?? "") ? Number(rest.splice(wi + 1, 1)[0]) : undefined;
+    const o = options(rest, ["--memo", "--every", "--heartbeat", "--project"], ["--changed", "--wait"]);
+    const wait = !!o["--wait"];
+    const project = o["--project"]?.[0];
+    const memoFile = dg.memoPath(path.join(os.homedir(), ".cache", "loom-harness"), { memo: o["--memo"]?.[0], role: process.env.LOOM_MAIL_ROLE, mode: wait ? "wait" : "changed" });
+    const dirs = o._.map((d) => path.resolve(cwd, d));
+    if (project) {
+      const agents = await import("../lib/agents.ts");
+      const tracksOf = (d) => {
+        try {
+          return Object.values(loadConfig(findWorkspace(d)).tracks ?? {});
+        } catch {
+          return [];
+        }
+      };
+      const found = dg.projectWorkspaces(agents.readRegistry(agents.registryFile()), project, tracksOf);
+      if (!found.length && !dirs.length) throw new Error(`no registered loom-pi agents in project ${project} (loom-pi pane list ${project}); name the workspaces instead`);
+      dirs.push(...found);
+    }
+    // A workspace that no longer loads (a lane folder removed) is named, not fatal.
+    const cfgs = [];
+    for (const d of [...new Set(dirs.length ? dirs : [cwd])]) {
+      try {
+        cfgs.push(loadConfig(findWorkspace(d)));
+      } catch (e) {
+        console.error(`digest: skipping ${d}: ${e.message}`);
+      }
+    }
+    if (!cfgs.length) throw new Error("no workspace to look at: name workspaces or --project NAME");
+    const paneStatus = async (p) => (await import("../lib/mux.ts")).paneStatus(p);
+    if (!wait) {
+      const changed = !!o["--changed"];
       const memo = dg.readMemo(memoFile);
-      const cfgs = (o._.length ? o._ : [cwd]).map((d) => loadConfig(findWorkspace(path.resolve(cwd, d))));
       // A dialog in a lane's pane (lib/mux.ts paneStatus), where its session said which pane it is in.
-      const panes = await dg.paneStates(cfgs, async (p) => (await import("../lib/mux.ts")).paneStatus(p));
+      const panes = await dg.paneStates(cfgs, paneStatus);
       const ds = cfgs.map((c) => dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex, Date.now(), { ...dg.digestOptions(c), pane: panes[c.workspace] }));
       const r = dg.formatDigest(ds, memo, changed);
       // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.
       if (changed) dg.writeMemo(memoFile, r.memo);
-      return { text: r.text, moved: r.text.split("\n").length > 1 || !r.text.startsWith("no changes") };
-    };
-    if (!o["--wait"]) return void console.log((await look(!!o["--changed"])).text);
+      return void console.log(r.text);
+    }
     const { mailRoot } = await import("../lib/mail.ts");
-    const postsFile = path.join(mailRoot(), "posts.jsonl");
-    const memo = dg.readMemo(memoFile);
-    let postIndex = memo[`posts:${postsFile}`]?.eventIndex ?? dg.newPosts(postsFile, "overseer", 0).index;
-    const r = await dg.waitForChange(
-      async () => {
-        const p = dg.newPosts(postsFile, "overseer", postIndex);
-        const d = await look(true);
-        if (p.index !== postIndex) {
-          postIndex = p.index;
-          dg.writeMemo(memoFile, { ...dg.readMemo(memoFile), [`posts:${postsFile}`]: { line: "", eventIndex: postIndex } });
-        }
-        return d.moved || p.lines.length ? [...(d.moved ? [d.text] : []), ...p.lines].join("\n") : undefined;
-      },
-      { everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, maxMs: Number(o["--wait"][0]) * 60_000 },
-    );
+    const root = mailRoot(project ? { ...process.env, LOOM_MAIL_PROJECT: project } : process.env);
+    const roles = ["overseer", ...(process.env.LOOM_MAIL_ROLE ? [process.env.LOOM_MAIL_ROLE] : [])];
+    const r = await dg.waitDigest({ cfgs, memoFile, mail: { root, roles }, heartbeatMs: Number(o["--heartbeat"]?.[0] ?? waitMin ?? 180) * 60_000, everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, paneStatus });
     return void console.log(r.text);
+  }
+  if (opts.cmd === "lease") return doLease(opts, cwd);
+  if (opts.cmd === "overseer") {
+    // loom-pi overseer install-hooks DIR [--state FILE]...: print the Claude Code hook that re-reads the state (lib/overseerstate.ts).
+    const [sub, ...more] = opts.rest;
+    if (sub !== "install-hooks") throw new Error("usage: loom-pi overseer install-hooks DIR [--state FILE]...");
+    const o = options(more, ["--state"], []);
+    const dir = path.resolve(cwd, o._[0] ?? ".");
+    const files = o["--state"] ?? ["OVERSEER.md", "OVERSEER_STATE.md"];
+    const { installHooksText } = await import("../lib/overseerstate.ts");
+    let existing;
+    try {
+      existing = fs.readFileSync(path.join(dir, ".claude", "settings.json"), "utf-8");
+    } catch {
+      existing = undefined;
+    }
+    console.log(installHooksText(dir, files, existing).join("\n"));
+    for (const f of files.map((f) => path.resolve(dir, f)).filter((f) => path.basename(f).endsWith("STATE.md") && !fs.existsSync(f)))
+      console.log(`# ${f} does not exist yet: start it from ${path.join(ROOT, "templates", "overseer", "OVERSEER_STATE.md")}`);
+    return;
   }
   if (opts.cmd === "status") {
     const { loadConfig } = await import("../lib/config.ts");

@@ -96,7 +96,19 @@ raises one `stalled` (docs/supervision.md).
 `loom-pi digest` (lib/digest.ts) includes a main's track jobs and threshold-bucketed stall flags (OVERDUE job,
 STALE-BLOCK, idle / IDLE-NO-WORK, STUCK-TOOL; `supervise.digest`) read from the job stores, blocked.json and the
 session heartbeat (lib/pause.ts Beat: idleSince, the longest tool call, the pane), and DIALOG from the lane's pane
-(lib/mux.ts paneStatus, injected through digest.ts paneStates); `--wait` wakes on any of them.
+(lib/mux.ts paneStatus, injected through digest.ts paneStates). `--wait` (digest.ts waitDigest) wakes only on what
+needs the overseer (wakeReasons): a flag the waiter has not seen (new, or stepped up 1x/4x/16x; a cleared flag re-arms),
+the session going down, a new champion, an event of a type in `supervise.digest.wakeEvents` (question, stalled, kept,
+fast-track, result, async-result, ready-for-release, incident, champion-failed, release-failed, promote-main-failed,
+unpublishable), a new `verdict.json` / `NAME.verdict.json` under `supervise.digest.verdictDirs` of the state directory
+(jobs, results, submit; two levels deep; its `verdict` and `summary` are printed), mail to `overseer` or the caller's
+`$LOOM_MAIL_ROLE`. Not on job-list or inbox-count changes, compactions or other routine events, which the wake counts
+per type. It prints `wake: <reasons>`, every workspace's line, the waking events and verdicts; after `--heartbeat MIN`
+(180; the old `--wait MIN`) with nothing, one line "nothing actionable in N h". `supervise.digest.wakeOn: "any"` restores
+the old any-change rule per workspace. Each waiter has its own memo (`memoPath`: `digest-<role>-<wait|changed>.json`
+under ~/.cache/loom-harness, or `--memo NAME|FILE`); a workspace a waiter has not seen starts from now (its standing
+flags still wake). `--project NAME` takes the project's registered loom-pi agents (lib/agents.ts) and their tracks
+(projectWorkspaces), and the project's mail root.
 The stuck detector (lib/stuck.ts, `supervise.stuck`, on): repeated failing calls, repeated looks and block cycles get
 one steer naming the loop, then one `stalled` if it goes on.
 Never park (lib/neverpark.ts, `supervise.neverPark`, on; `supervise.doneWhen`): an end with nothing queued, running
@@ -525,6 +537,22 @@ caller's herdr workspace, Claude with its folder pre-trusted and its own session
 `~/.cache/loom-harness/agents.json` (lib/agents.ts). `pane list|close|rename|move|keys|answer|relaunch|restore` work
 from that registry and herdr's `agent.list`, reconciled on every read; relaunch and restore never start a live agent
 twice and name an unnamed one again instead. Overseers' cheat sheet: claude/skills/loom-overseer/SKILL.md.
+Overseer state (lib/overseerstate.ts, templates/overseer/): a Claude Code overseer keeps OVERSEER_STATE.md (user rules,
+goals, lanes, decisions, open questions, merge state, machines, one-off next checks; template
+templates/overseer/OVERSEER_STATE.md). A SessionStart hook with matcher `compact|resume` (Claude Code's sources:
+startup, resume, clear, compact, fork; a hook's stdout enters the context) prints each file of `$LOOM_OVERSEER_STATE`
+(colon-separated), else the folder's OVERSEER.md and OVERSEER_STATE.md. `loom-pi overseer install-hooks DIR [--state
+FILE]...` prints the fragment for DIR/.claude/settings.json and, when that file exists, the merged result (an earlier
+harness hook replaced, everything else kept); it writes nothing. Snippet: templates/overseer/claude-hooks.json.
+`loom-pi pane new --kind claude` puts `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (lib/herdrlaunch.ts claudeEnv; `--compact-window`,
+else `claudeAgent.autoCompactWindow` of the folder's loom-distro.json when it has one, else 200000; 0 unset) and with
+`--state FILE`... `LOOM_OVERSEER_STATE` into the agent's tab environment and its registry entry; relaunch/restore give
+them again and add the default window to a Claude entry recorded without one. Claude Code 2.1.308 (read from its
+binary): the variable is a token count (digits, or a k/M suffix), 100k to 1M (below: treated as 100k; above: warned
+and ignored); it takes precedence over the `autoCompactWindow` setting and `/autocompact`; the window used is
+min(model context window, value), and compaction fires at that window less a summary buffer
+(`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` lowers it further). It needs no other variable; `DISABLE_AUTO_COMPACT` or
+`DISABLE_COMPACT` would turn auto-compaction off.
 
 ## What the worker sees
 
@@ -633,6 +661,17 @@ Both forms of `loom-pi init` also write the workspace's `.pi/settings.json` (mer
 Lane extension isolation (`lane`: {globalExtensions, deny, allow}; lib/laneisolation.ts): a lane started with `loom-pi DIR` loads the harness and only those of the user's global pi packages (~/.pi/agent/settings.json "packages") that cannot stall or override it. Default `"deny-interactive"` with deny `["pi-cached-compaction", "pi-distro:extensions/memory.ts"]` (an entry is "PKG" or "PKG:path/in/package"; PKG the npm name or the local package's folder name; a `deny` given replaces the list, `allow` takes entries back out): before every start the launcher merges one `{"source", "autoload": false, "extensions": [...]}` entry per denied package into the workspace's `.pi/settings.json`, pi's own delta filter over the user's entry (the user's filters for that package stay), and records the entries it wrote in `.loom-distro/lane-pi-settings.json`; it never changes an entry it did not write (a package someone else already filters there is left as it is), and other keys stay. `"all"` removes the harness's entries again; `"none"` starts pi with `-ne` (no discovered, configured or built-in extension) plus `-e` for each `allow` path. Why: pi-distro's memory capture asked "Remember this (shared with Claude Code)?" in a select dialog after settled turns and froze lanes 23 times in 16 workspaces (2026-12-01..10) until an overseer sent keys; pi-cached-compaction replaced the harness's handoff (120 incident events). The settings file belongs to the workspace, so a plain `pi` someone starts in a lane directory gets the same filter; sessions elsewhere are unaffected. `loom-pi doctor` warns "lane extensions" when a lane would still load a known compaction or interactive-dialog extension (lib/laneisolation.ts KNOWN_CONFLICTS: "all", an `allow` entry, or someone's project entry that leaves it on), and the launcher prints the same warning at start.
 Foreign dialogs (`dismissDialogs`: {enabled, afterS, rules: [{match, answer}]}; default on, 20 s, pi-distro's memory capture -> "No"; lib/dialogs.ts, extensions/dialogs.ts): every extension reads the same ctx.ui object, so the harness wraps its select and confirm in place (again after each session start, run and turn, in case pi replaced it). A dialog whose title matches a rule's regular expression is closed through its AbortSignal after afterS and answered with the rule's answer (a select's option, a confirm's boolean), with one `incident` event; a person's answer before then stands. A pattern matching every title is refused, a select rule whose answer is not one of the options does nothing, and the harness's own questions go through loom_ask_user, never a dialog. afterS is under supervise.dialogAfterS (30), so an answered dialog never raises the "waiting on a dialog" question.
 Memory admission for local jobs (`jobs.admission`: {enabled, minMemAvailableGiB 16, maxTmpUsedPct 50, pruneTmpH 24, tmpDir "/tmp"}; default on; lib/admission.ts): before a local `job_start` (not box jobs) the harness reads MemAvailable from /proc/meminfo and the fill of the RAM-backed tmpDir; under either limit the job is refused with the user's five biggest entries in tmpDir (du -sxk) and one `infra` event (at most every 10 min). At most hourly it also removes the entries of the workspace's own `.loom-distro/tmp` (the lanes' TMPDIR) in which nothing changed for pruneTmpH hours; /tmp itself is never cleaned. Unreadable sources never refuse. Why: on 2026-12-08 40 GB of stale agent scratch in tmpfs /tmp (/tmp/dev36_shoot 16 GB, ...) left no room, systemd-oomd killed the terminal scope, and herdr with every agent of three projects went with it.
+The lease keeper (`loom-pi lease keep [--once] [--every MIN] [--project NAME] | install`; lib/leases.ts,
+templates/systemd/loom-lease-keeper.*): with the `leases` commands of the workspace it runs in (`list` prints the
+leases held, `MACHINE EXPIRES` per line, ISO, UTC without a zone, or a JSON array of {machine, expires}, or any format
+`listPattern` reads with named groups machine and expires; `extend` takes {machine} and {hours}), it extends each lease
+on a fleet machine with less than `marginMin` (45) left by `extendHours` (2). Fleet machines: `gpuLocks.lockOnly`,
+`leases.machines` and every lock name held or waited for, over this workspace and the registered loom-pi lanes (and
+their tracks; `--project` narrows them). A lease machine matches a fleet name when equal or ending in it after a
+separator (`rack1-box-a` is `box-a`). It never takes, releases or extends a lease that has run out; with nothing
+configured it runs no command. `--once` exits 1 when a list or extend failed (the journal shows it); `install` prints
+the systemd --user timer commands (every 10 min) and runs nothing.
+
 The fleet watchdog (`loom-pi watchdog [--once] [--restart] [--every S] | install`; scripts/watchdog.mjs, lib/watchdog.ts, templates/systemd/): from outside herdr, it reads the agent registry (~/.cache/loom-harness/agents.json: name, kind, project, dir, args; absent means nothing registered) and herdr's agent.list and pane.list over the socket, and reports herdr's server down, a registered agent missing, and a lane whose pi exited in its still-open pane. Each problem is reported once until it clears (memo ~/.cache/loom-harness/watchdog.json): an incident event in the lane's workspace (herdr down: in every registered lane's) and a ping to `<project>-overseer` (best effort; never when herdr is down or the overseer is the one missing). `--restart` starts a dead lane (kind loom-pi) again with its registered arguments and `--continue`, in its open pane or a new tab of its project's workspace, at most 3 times an hour per lane; overseers are only reported. `install` prints the systemd --user commands (the timer every 2 min, herdr's server in its own unit with OOMScoreAdjust=-500) and runs nothing.
 Config inheritance (`"extends": "../loom-distro.json"`; lib/config.ts readConfigRaw): a workspace's loom-distro.json may name another one, a path relative to the file that names it; the parent's keys merge under the child's, object by object, the nearer file winning and arrays replaced whole (a lane's `boxes` replaces the project's list). Chains are allowed; a cycle or a missing or unreadable parent is refused with the chain named (loadConfig and the launcher throw instead of falling back to defaults). So a project keeps piModel, thinking, compaction, locks, boxes and the rest in one file and a new lane starts with them (A5: compaction thresholds, default models and HF pushes drifted across new lanes, 2026-12-07..09). Relative paths in an inherited file resolve from the workspace that loads it, so a shared `locks.root` belongs in the parent as an absolute or `~` path. The fresh re-reads of `boxes` and `trial.localTimed` (lib/runnerfair.ts, lib/pause.ts) follow the chain too.
 `loom-pi box-setup [BOX...]` (lib/boxsetup.ts): this workspace's subtree on the boxes: creates the mapped workspace dir, ships and verifies the inputs of the box's commands, and checks that the model files cfg.json names (*.gguf) exist at their mapped paths, printing the rsync for missing ones (it does not copy models itself).
