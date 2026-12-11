@@ -20,6 +20,14 @@ import { DEFAULT_DISMISS_RULES, type DismissCfg } from "./dialogs.ts";
 import { type AdmissionCfg, DEFAULT_ADMISSION } from "./admission.ts";
 
 /**
+ * The event types that wake `digest --wait` (supervise.digest.wakeEvents): a question, a stall, a verdict (kept,
+ * fast-track, a trial not kept, an async result), something that must not happen, a release ready or failing. Not
+ * compactions, launches, rankings, scouts or other routine progress: on any change the watcher woke the overseer 3
+ * times in its first minute at ~800k context (2026-12-11), and the overseer put `sleep 900` in front of it.
+ */
+export const DEFAULT_DIGEST_WAKE_EVENTS = ["question", "stalled", "kept", "fast-track", "result", "async-result", "ready-for-release", "incident", "champion-failed", "release-failed", "promote-main-failed", "unpublishable"];
+
+/**
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
  * during a timed stage (rig-2 debugging was blocked through a 34-minute guard stage).
  */
@@ -672,8 +680,11 @@ export interface LoomConfig {
      * The digest's stall flags (lib/digest.ts DigestThresholds, minutes; 0: off): a job past max(jobOverdueFactor x
      * its median, jobOverdueMin), the agent idle with nothing running (idleWakeMin: a wake-up for digest --wait;
      * idleMin: IDLE-NO-WORK), one tool call past toolMin. blockStaleMin is the block threshold.
+     * wakeOn ("actionable"): what wakes `digest --wait` in this workspace: a new flag, the session going down, a new
+     * champion, an event of a type in wakeEvents (lib/digest.ts DEFAULT_WAKE_EVENTS), a new verdict file under
+     * verdictDirs (relative to the state directory); "any" is the old rule, any change of the line or any event.
      */
-    digest: { jobOverdueMin: number; jobOverdueFactor: number; idleWakeMin: number; idleMin: number; toolMin: number };
+    digest: { jobOverdueMin: number; jobOverdueFactor: number; idleWakeMin: number; idleMin: number; toolMin: number; wakeOn: "actionable" | "any"; wakeEvents: string[]; verdictDirs: string[] };
     /** Start `loom-pi scout` on a plateau or when the hottest kernel changes (needs scout.model). */
     autoScout: boolean;
     scoutEveryMin: number;
@@ -1241,7 +1252,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       transientBackoff: { enabled: false, firstMin: 7, minMin: 5, maxMin: 10, ...(raw.supervise?.transientBackoff ?? {}) },
       neverPark: { enabled: true, backlog: true, backlogFile: "BACKLOG.md", hotspot: true, remeasure: false, ...(raw.supervise?.neverPark ?? {}) },
       stuck: { enabled: true, errorRepeats: 3, lookRepeats: 4, blockCycles: 3, blockWindowMin: 10, ...(raw.supervise?.stuck ?? {}) },
-      digest: { jobOverdueMin: 30, jobOverdueFactor: 2, idleWakeMin: 2, idleMin: 15, toolMin: 15, ...(raw.supervise?.digest ?? {}) },
+      digest: { jobOverdueMin: 30, jobOverdueFactor: 2, idleWakeMin: 2, idleMin: 15, toolMin: 15, wakeOn: "actionable", wakeEvents: [...DEFAULT_DIGEST_WAKE_EVENTS], verdictDirs: ["jobs", "results", "submit"], ...(raw.supervise?.digest ?? {}) },
     },
     // A local agent keeps its KV resident and pays a long prefill after any restart, so it compacts earlier.
     compaction: {

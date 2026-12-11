@@ -29,14 +29,17 @@ usage:
   loom-pi leads [add [--update] FILE | link LEAD-ID TRIAL... | reject LEAD-ID --reason TEXT | credits]
                               list leads and their status; add cards from a JSON array or JSONL file (prose
                               ideas with credits; code is refused); print CREDITS.md
-  loom-pi digest [--changed | --wait MIN [--every S]] [--memo FILE] [WORKSPACE...]
+  loom-pi digest [--changed | --wait [--heartbeat MIN] [--every S]] [--project NAME] [--memo NAME|FILE] [WORKSPACE...]
                               one line per workspace (session, champion, item, trials, jobs with its tracks', inbox,
                               block, and stall flags once a threshold is crossed: OVERDUE job, STALE-BLOCK, idle /
                               IDLE-NO-WORK, STUCK-TOOL, DIALOG in its pane) and the events since the last --changed digest; --changed prints only what moved, else "no changes"
                               (for an overseer's scheduled check: one call instead of reading panes); --wait blocks,
-                              looking every S seconds (60), until something moved or a post to "overseer" arrived in
-                              the project's mail ($LOOM_MAIL_PROJECT), or MIN minutes passed: an overseer runs it in
-                              the background and wakes only when it ends
+                              looking every S seconds (60), until something needs the overseer (a new or stepped-up
+                              flag, session down, new champion, question/stall/verdict/incident/release event, a new
+                              verdict.json, mail to "overseer" or $LOOM_MAIL_ROLE): it prints why, then every line;
+                              after --heartbeat MIN (180) with nothing, "nothing actionable in N h". --project NAME:
+                              the project's registered lanes and their tracks, and its mail. Each caller has its own
+                              memo (by $LOOM_MAIL_ROLE and mode) unless --memo names one
   loom-pi tell [--now | --next | --after | --wake | --rule] TEXT
                               message the running agent without touching its pane: with its next wake-up while it
                               waits on a trial or job, else when its run ends (default, --wake: waking an idle agent
@@ -935,36 +938,53 @@ export async function main(argv) {
   if (opts.cmd === "digest") {
     const { loadConfig } = await import("../lib/config.ts");
     const dg = await import("../lib/digest.ts");
-    const o = options(opts.rest, ["--memo", "--wait", "--every"], ["--changed"]);
-    const memoFile = o["--memo"]?.[0] ?? path.join(os.homedir(), ".cache", "loom-harness", "digest.json");
-    const look = async (changed) => {
+    // --wait takes an optional number: the old `--wait MIN` is the heartbeat.
+    const rest = [...opts.rest];
+    const wi = rest.indexOf("--wait");
+    const waitMin = wi >= 0 && /^\d+(\.\d+)?$/.test(rest[wi + 1] ?? "") ? Number(rest.splice(wi + 1, 1)[0]) : undefined;
+    const o = options(rest, ["--memo", "--every", "--heartbeat", "--project"], ["--changed", "--wait"]);
+    const wait = !!o["--wait"];
+    const project = o["--project"]?.[0];
+    const memoFile = dg.memoPath(path.join(os.homedir(), ".cache", "loom-harness"), { memo: o["--memo"]?.[0], role: process.env.LOOM_MAIL_ROLE, mode: wait ? "wait" : "changed" });
+    const dirs = o._.map((d) => path.resolve(cwd, d));
+    if (project) {
+      const agents = await import("../lib/agents.ts");
+      const tracksOf = (d) => {
+        try {
+          return Object.values(loadConfig(findWorkspace(d)).tracks ?? {});
+        } catch {
+          return [];
+        }
+      };
+      const found = dg.projectWorkspaces(agents.readRegistry(agents.registryFile()), project, tracksOf);
+      if (!found.length && !dirs.length) throw new Error(`no registered loom-pi agents in project ${project} (loom-pi pane list ${project}); name the workspaces instead`);
+      dirs.push(...found);
+    }
+    // A workspace that no longer loads (a lane folder removed) is named, not fatal.
+    const cfgs = [];
+    for (const d of [...new Set(dirs.length ? dirs : [cwd])]) {
+      try {
+        cfgs.push(loadConfig(findWorkspace(d)));
+      } catch (e) {
+        console.error(`digest: skipping ${d}: ${e.message}`);
+      }
+    }
+    const paneStatus = async (p) => (await import("../lib/mux.ts")).paneStatus(p);
+    if (!wait) {
+      const changed = !!o["--changed"];
       const memo = dg.readMemo(memoFile);
-      const cfgs = (o._.length ? o._ : [cwd]).map((d) => loadConfig(findWorkspace(path.resolve(cwd, d))));
       // A dialog in a lane's pane (lib/mux.ts paneStatus), where its session said which pane it is in.
-      const panes = await dg.paneStates(cfgs, async (p) => (await import("../lib/mux.ts")).paneStatus(p));
+      const panes = await dg.paneStates(cfgs, paneStatus);
       const ds = cfgs.map((c) => dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex, Date.now(), { ...dg.digestOptions(c), pane: panes[c.workspace] }));
       const r = dg.formatDigest(ds, memo, changed);
       // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.
       if (changed) dg.writeMemo(memoFile, r.memo);
-      return { text: r.text, moved: r.text.split("\n").length > 1 || !r.text.startsWith("no changes") };
-    };
-    if (!o["--wait"]) return void console.log((await look(!!o["--changed"])).text);
+      return void console.log(r.text);
+    }
     const { mailRoot } = await import("../lib/mail.ts");
-    const postsFile = path.join(mailRoot(), "posts.jsonl");
-    const memo = dg.readMemo(memoFile);
-    let postIndex = memo[`posts:${postsFile}`]?.eventIndex ?? dg.newPosts(postsFile, "overseer", 0).index;
-    const r = await dg.waitForChange(
-      async () => {
-        const p = dg.newPosts(postsFile, "overseer", postIndex);
-        const d = await look(true);
-        if (p.index !== postIndex) {
-          postIndex = p.index;
-          dg.writeMemo(memoFile, { ...dg.readMemo(memoFile), [`posts:${postsFile}`]: { line: "", eventIndex: postIndex } });
-        }
-        return d.moved || p.lines.length ? [...(d.moved ? [d.text] : []), ...p.lines].join("\n") : undefined;
-      },
-      { everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, maxMs: Number(o["--wait"][0]) * 60_000 },
-    );
+    const root = mailRoot(project ? { ...process.env, LOOM_MAIL_PROJECT: project } : process.env);
+    const roles = ["overseer", ...(process.env.LOOM_MAIL_ROLE ? [process.env.LOOM_MAIL_ROLE] : [])];
+    const r = await dg.waitDigest({ cfgs, memoFile, mail: { root, roles }, heartbeatMs: Number(o["--heartbeat"]?.[0] ?? waitMin ?? 180) * 60_000, everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, paneStatus });
     return void console.log(r.text);
   }
   if (opts.cmd === "status") {

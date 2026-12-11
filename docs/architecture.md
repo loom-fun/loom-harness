@@ -96,7 +96,19 @@ raises one `stalled` (docs/supervision.md).
 `loom-pi digest` (lib/digest.ts) includes a main's track jobs and threshold-bucketed stall flags (OVERDUE job,
 STALE-BLOCK, idle / IDLE-NO-WORK, STUCK-TOOL; `supervise.digest`) read from the job stores, blocked.json and the
 session heartbeat (lib/pause.ts Beat: idleSince, the longest tool call, the pane), and DIALOG from the lane's pane
-(lib/mux.ts paneStatus, injected through digest.ts paneStates); `--wait` wakes on any of them.
+(lib/mux.ts paneStatus, injected through digest.ts paneStates). `--wait` (digest.ts waitDigest) wakes only on what
+needs the overseer (wakeReasons): a flag the waiter has not seen (new, or stepped up 1x/4x/16x; a cleared flag re-arms),
+the session going down, a new champion, an event of a type in `supervise.digest.wakeEvents` (question, stalled, kept,
+fast-track, result, async-result, ready-for-release, incident, champion-failed, release-failed, promote-main-failed,
+unpublishable), a new `verdict.json` / `NAME.verdict.json` under `supervise.digest.verdictDirs` of the state directory
+(jobs, results, submit; two levels deep; its `verdict` and `summary` are printed), mail to `overseer` or the caller's
+`$LOOM_MAIL_ROLE`. Not on job-list or inbox-count changes, compactions or other routine events, which the wake counts
+per type. It prints `wake: <reasons>`, every workspace's line, the waking events and verdicts; after `--heartbeat MIN`
+(180; the old `--wait MIN`) with nothing, one line "nothing actionable in N h". `supervise.digest.wakeOn: "any"` restores
+the old any-change rule per workspace. Each waiter has its own memo (`memoPath`: `digest-<role>-<wait|changed>.json`
+under ~/.cache/loom-harness, or `--memo NAME|FILE`); a workspace a waiter has not seen starts from now (its standing
+flags still wake). `--project NAME` takes the project's registered loom-pi agents (lib/agents.ts) and their tracks
+(projectWorkspaces), and the project's mail root.
 The stuck detector (lib/stuck.ts, `supervise.stuck`, on): repeated failing calls, repeated looks and block cycles get
 one steer naming the loop, then one `stalled` if it goes on.
 Never park (lib/neverpark.ts, `supervise.neverPark`, on; `supervise.doneWhen`): an end with nothing queued, running

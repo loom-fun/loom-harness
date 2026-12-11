@@ -8,7 +8,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { bucket, formatDigest, newPosts, paneStates, waitForChange, workspaceDigest } from "../lib/digest.ts";
+import { bucket, formatDigest, memoPath, newPosts, paneStates, projectWorkspaces, waitDigest, waitForChange, wakeReasons, workspaceDigest } from "../lib/digest.ts";
+import { send } from "../lib/mail.ts";
 import { resolveConfig } from "../lib/config.ts";
 import { emitEvent } from "../lib/events.ts";
 import { post } from "../lib/inbox.ts";
@@ -78,16 +79,21 @@ test("newPosts: the project's posts to a role after a line, and where the next l
   assert.deepEqual(newPosts(path.join(tmp("posts-"), "none.jsonl"), "overseer", 0), { lines: [], index: 0 });
 });
 
-test("loom-pi digest --wait returns at once with what moved, and with the heartbeat when nothing does", () => {
+test("loom-pi digest --wait sleeps through routine changes and returns at once on an actionable one", () => {
+  // The old --wait woke on any change (a compaction, a job starting, the inbox count): 3 wakes in its first minute.
   const a = ws("lane-w");
   const memo = path.join(tmp("dgm-"), "digest.json");
   const env = { ...process.env, LOOM_MAIL_ROOT: tmp("mail-") };
   const run = (...extra: string[]) => spawnSync("node", ["--disable-warning=ExperimentalWarning", `${ROOT}/scripts/launch.mjs`, "digest", "--memo", memo, ...extra, a.workspace], { encoding: "utf-8", env });
-  const r1 = run("--wait", "1", "--every", "1");
+  const r0 = run("--wait", "--heartbeat", "0");
+  assert.equal(r0.status, 0, r0.stderr);
+  assert.equal(r0.stdout.trim(), "nothing actionable in 0 min (1 workspace)");
+  emitEvent(a, "compacted", "context 180k -> 40k");
+  assert.equal(run("--wait", "0").stdout.trim(), "nothing actionable in 0 min (1 workspace, 1 routine event)", "the old --wait MIN form is the heartbeat");
+  emitEvent(a, "question", "merge c36fix into main?");
+  const r1 = run("--wait", "--heartbeat", "1", "--every", "1");
   assert.equal(r1.status, 0, r1.stderr);
-  assert.match(r1.stdout, /^lane-w: session down/);
-  const r2 = run("--wait", "0");
-  assert.equal(r2.stdout.trim(), "no changes in 0 min (heartbeat)");
+  assert.match(r1.stdout, /^wake: lane-w: question\nlane-w: session down; .*\n  \d\d:\d\d question: merge c36fix into main\?\n$/);
 });
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -220,5 +226,181 @@ test("loom-pi digest --wait wakes when a lane goes idle with nothing running (it
   beat(a.stateDir, Date.now(), { idleSince: Date.now() - 3 * MIN });
   const r = run("--wait", "1", "--every", "1");
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^lane-v: session up; idle, nothing running; champion none/);
+  assert.match(r.stdout, /^wake: lane-v: idle, nothing running\nlane-v: session up; idle, nothing running; champion none/);
+});
+
+/** A fake clock for waitDigest: sleeps move time, and `at` runs a change once time reaches it. */
+function clock(start: number, changes: Array<[number, () => void]> = []) {
+  let t = start;
+  const due = [...changes];
+  const run = () => {
+    while (due.length && due[0][0] <= t) due.shift()![1]();
+  };
+  return {
+    now: () => (run(), t),
+    sleep: async (ms: number) => void (t += ms),
+    get t() {
+      return t;
+    },
+  };
+}
+
+const waitOn = (cfgs: any[], memoFile: string, c: ReturnType<typeof clock>, extra: Record<string, unknown> = {}) =>
+  waitDigest({ cfgs, memoFile, heartbeatMs: 180 * MIN, everyMs: MIN, now: c.now, sleep: c.sleep, ...extra });
+
+test("waitDigest: routine changes (a job starting, an inbox note, a compaction) never wake; the heartbeat says so in one line", async () => {
+  const a = ws("lane-r");
+  const memo = path.join(tmp("dgm-"), "m.json");
+  const c = clock(T0, [
+    [T0 + 5 * MIN, () => job(a.stateDir, "build", T0 + 5 * MIN)],
+    [T0 + 6 * MIN, () => post(a.stateDir, "a note", { when: "wake" })],
+    [T0 + 7 * MIN, () => emitEvent(a, "compacted", "180k -> 40k")],
+    [T0 + 15 * MIN, () => fs.writeFileSync(path.join(a.stateDir, "jobs", "build.exit"), "0\n")],
+  ]);
+  const r = await waitOn([a], memo, c);
+  assert.deepEqual(r, { text: "nothing actionable in 3 h (1 workspace, 1 routine event)", woke: false });
+  assert.equal(c.t, T0 + 180 * MIN);
+  // The beat consumed what it saw: the next heartbeat has nothing routine to count.
+  assert.equal((await waitOn([a], memo, clock(T0 + 181 * MIN))).text, "nothing actionable in 3 h (1 workspace)");
+});
+
+test("waitDigest: a question wakes at the next look, with why on the first line, every line, and routine events counted", async () => {
+  const a = ws("lane-q");
+  const b = ws("lane-s");
+  const memo = path.join(tmp("dgm-"), "m.json");
+  const c = clock(T0, [
+    [T0 + 2 * MIN, () => emitEvent(b, "compacted", "x")],
+    [T0 + 3 * MIN, () => emitEvent(a, "question", "rebase onto the new champion?")],
+  ]);
+  const r = await waitOn([a, b], memo, c);
+  assert.equal(c.t, T0 + 3 * MIN);
+  assert.match(r.text, /^wake: lane-q: question\nlane-q: session down; [^\n]*\n  \d\d:\d\d question: rebase onto the new champion\?\nlane-s: session down; [^\n]*\n  \(\+1 routine: compacted 1\)$/);
+  assert.equal((await waitOn([a, b], memo, clock(T0 + 4 * MIN))).woke, false, "reported once");
+});
+
+test("waitDigest: a stall flag wakes when it first appears and when it steps up 4x, not while it stays", async () => {
+  const a = ws("lane-o");
+  const memo = path.join(tmp("dgm-"), "m.json");
+  job(a.stateDir, "bench", T0);
+  const c = clock(T0);
+  const r1 = await waitOn([a], memo, c);
+  assert.equal(c.t, T0 + 30 * MIN);
+  assert.match(r1.text, /^wake: lane-o: OVERDUE job bench \(>30m\)\n/);
+  const c2 = clock(T0 + 31 * MIN);
+  const r2 = await waitOn([a], memo, c2);
+  assert.equal(c2.t, T0 + 120 * MIN, "nothing until 4x");
+  assert.match(r2.text, /^wake: lane-o: OVERDUE job bench \(>2h\)\n/);
+});
+
+test("waitDigest: a flag that clears and comes back wakes again; a new waiter wakes on flags already standing", async () => {
+  const a = ws("lane-i");
+  const memo = path.join(tmp("dgm-"), "m.json");
+  const idle = (since: number) => () => beat(a.stateDir, Date.now(), { idleSince: since });
+  // The heartbeat file's ts is checked against the real clock (sessionAlive); idleSince against the injected one.
+  idle(T0 - 10 * MIN)();
+  const r1 = await waitOn([a], memo, clock(T0));
+  assert.match(r1.text, /^wake: lane-i: idle, nothing running\n/, "standing flag, first look of this waiter");
+  const c = clock(T0 + MIN, [
+    [T0 + 2 * MIN, () => beat(a.stateDir, Date.now(), {})],
+    [T0 + 4 * MIN, idle(T0 + MIN)],
+  ]);
+  const r2 = await waitOn([a], memo, c);
+  assert.equal(c.t, T0 + 4 * MIN);
+  assert.match(r2.text, /^wake: lane-i: idle, nothing running\n/);
+});
+
+test("waitDigest: each waiter has its own memo, so a cron and a watcher never hide changes from each other", async () => {
+  const a = ws("lane-m");
+  const cron = path.join(tmp("dgm-"), "cron.json");
+  const watcher = path.join(tmp("dgm-"), "watch.json");
+  await waitOn([a], cron, clock(T0), { heartbeatMs: 0 });
+  await waitOn([a], watcher, clock(T0), { heartbeatMs: 0 });
+  emitEvent(a, "kept", "t12 kept: dec_tps +3.1%");
+  assert.match((await waitOn([a], cron, clock(T0))).text, /^wake: lane-m: kept\n/);
+  assert.match((await waitOn([a], watcher, clock(T0))).text, /^wake: lane-m: kept\n/, "the cron's wake did not consume it");
+  assert.equal(memoPath("/c", { role: "qwen4-overseer", mode: "wait" }), "/c/digest-qwen4-overseer-wait.json");
+  assert.equal(memoPath("/c", { mode: "changed" }), "/c/digest-user-changed.json");
+  assert.equal(memoPath("/c", { memo: "cron", mode: "wait" }), "/c/digest-cron.json");
+  assert.equal(memoPath("/c", { memo: "/tmp/x.json", mode: "wait" }), "/tmp/x.json");
+});
+
+test("waitDigest: mail to the overseer (or its own role) wakes; mail to a lane does not; old mail is not news", async () => {
+  const a = ws("lane-p");
+  const root = tmp("mail-");
+  const memo = path.join(tmp("dgm-"), "m.json");
+  send({ from: "ds-port", to: "overseer", text: "old news" }, root, new Date(T0 - MIN));
+  const mail = { root, roles: ["overseer", "qwen4-overseer"] };
+  const c = clock(T0, [
+    [T0 + 2 * MIN, () => send({ from: "ds-port", to: "ds-perf", text: "rebase" }, root, new Date(T0 + 2 * MIN))],
+    [T0 + 5 * MIN, () => send({ from: "ds-port", to: "qwen4-overseer", text: "[blocker] dualrig down" }, root, new Date(T0 + 5 * MIN))],
+  ]);
+  const r = await waitOn([a], memo, c, { mail });
+  assert.equal(c.t, T0 + 5 * MIN);
+  assert.match(r.text, /^wake: 1 mail to overseer\/qwen4-overseer\nlane-p: [^\n]*\nmail 12-10 10:05 ds-port -> qwen4-overseer: \[blocker\] dualrig down$/);
+  assert.equal((await waitOn([a], memo, clock(T0 + 6 * MIN), { mail, heartbeatMs: 0 })).woke, false);
+});
+
+test("waitDigest: a new verdict file wakes with its one line; verdicts already there when the waiter started do not", async () => {
+  const a = ws("lane-v");
+  const memo = path.join(tmp("dgm-"), "m.json");
+  const vdir = path.join(a.stateDir, "results", "t40");
+  fs.mkdirSync(vdir, { recursive: true });
+  fs.writeFileSync(path.join(vdir, "verdict.json"), JSON.stringify({ verdict: "reject", summary: "old" }));
+  fs.utimesSync(path.join(vdir, "verdict.json"), (T0 - 60 * MIN) / 1000, (T0 - 60 * MIN) / 1000);
+  assert.equal((await waitOn([a], memo, clock(T0), { heartbeatMs: 0 })).woke, false);
+  const c = clock(T0, [
+    [
+      T0 + 3 * MIN,
+      () => {
+        fs.writeFileSync(path.join(a.stateDir, "jobs", "ab-t41.verdict.json"), JSON.stringify({ verdict: "keep", summary: "dec_tps +2.4% [1.1, 3.6], gates 3/3" }));
+      },
+    ],
+  ]);
+  fs.mkdirSync(path.join(a.stateDir, "jobs"), { recursive: true });
+  const r = await waitOn([a], memo, c);
+  assert.match(r.text, /^wake: lane-v: 1 new verdict\n[^\n]*\n  verdict jobs\/ab-t41\.verdict\.json: keep dec_tps \+2\.4% \[1\.1, 3\.6\], gates 3\/3$/);
+});
+
+test("wakeReasons: a session going down and a new champion wake; first sight wakes only on flags; wakeOn any is the old rule", async () => {
+  const d = (o: Record<string, unknown>) => ({ workspace: "/w/lane-x", line: "l", events: [], eventIndex: 0, eventTypes: [], flags: [], alive: true, champion: "c1", ...o });
+  assert.deepEqual(wakeReasons(d({ alive: false }), { line: "l", eventIndex: 0, alive: true, champion: "c1", flags: [] }, []), ["lane-x: session down"]);
+  assert.deepEqual(wakeReasons(d({ alive: true }), { line: "l", eventIndex: 0, alive: false, champion: "c1", flags: [] }, []), [], "coming up is not news");
+  assert.deepEqual(wakeReasons(d({ champion: "t12" }), { line: "l", eventIndex: 0, alive: true, champion: "c1", flags: [] }, []), ["lane-x: new champion t12"]);
+  assert.deepEqual(wakeReasons(d({ alive: false, flags: ["STALE-BLOCK (>30m)"] }), undefined, []), ["lane-x: STALE-BLOCK (>30m)"]);
+  assert.deepEqual(wakeReasons(d({ eventTypes: ["compacted", "result", "result"] }), { line: "l", eventIndex: 0, alive: true, champion: "c1", flags: [] }, ["result"]), ["lane-x: result"]);
+  // supervise.digest.wakeOn "any": a moved line wakes, as before.
+  const any = ws("lane-any");
+  fs.writeFileSync(path.join(any.workspace, "loom-distro.json"), JSON.stringify({ workspace: ".", supervise: { digest: { wakeOn: "any" } } }));
+  const cfg = resolveConfig({ workspace: ".", supervise: { digest: { wakeOn: "any" } } } as any, { cwd: any.workspace });
+  const memo = path.join(tmp("dgm-"), "m.json");
+  await waitOn([cfg], memo, clock(T0), { heartbeatMs: 0 });
+  const c = clock(T0, [[T0 + 2 * MIN, () => post(cfg.stateDir, "note", { when: "wake" })]]);
+  assert.match((await waitOn([cfg], memo, c)).text, /^wake: lane-any: changed\n/);
+});
+
+test("projectWorkspaces: a project's registered pi agents and their tracks, once each; other projects and Claude agents left out", () => {
+  const reg = [
+    { kind: "loom-pi", project: "p1", dir: "/w/main" },
+    { kind: "loom-pi", project: "p1", dir: "/w/lane-a" },
+    { kind: "claude", project: "p1", dir: "/w" },
+    { kind: "loom-pi", project: "p2", dir: "/w/other" },
+  ];
+  assert.deepEqual(projectWorkspaces(reg, "p1", (d) => (d === "/w/main" ? ["/w/lane-a", "/w/lane-b"] : [])), ["/w/main", "/w/lane-a", "/w/lane-b"]);
+});
+
+test("loom-pi digest --wait --project NAME covers the project's registered lanes, from the agent registry", () => {
+  const a = ws("lane-1");
+  const b = ws("lane-2");
+  const reg = path.join(tmp("reg-"), "agents.json");
+  fs.writeFileSync(reg, JSON.stringify({ agents: [{ name: "l1", kind: "loom-pi", project: "proj", dir: a.workspace, args: [], env: {} }, { name: "l2", kind: "loom-pi", project: "proj", dir: b.workspace, args: [], env: {} }] }));
+  const memo = path.join(tmp("dgm-"), "digest.json");
+  const env = { ...process.env, LOOM_MAIL_ROOT: tmp("mail-"), LOOM_AGENTS_FILE: reg };
+  const run = () => spawnSync("node", ["--disable-warning=ExperimentalWarning", `${ROOT}/scripts/launch.mjs`, "digest", "--wait", "--heartbeat", "1", "--every", "1", "--memo", memo, "--project", "proj"], { encoding: "utf-8", env, cwd: tmp("cwd-") });
+  emitEvent(b, "kept", "t3 kept");
+  // First look: the waiter starts from now, so the kept event before it is not news.
+  fs.mkdirSync(path.join(a.stateDir), { recursive: true });
+  fs.writeFileSync(path.join(a.stateDir, "blocked.json"), JSON.stringify({ on: "approval", text: "merge?", since: new Date().toISOString() }));
+  const r = run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^wake: lane-1: approval: merge\?\nlane-1: [^\n]*\nlane-2: [^\n]*\n$/);
 });
