@@ -45,8 +45,10 @@ export interface SubmitOutcome {
   /** No A/A calibration for the machine: the floor is the recipe's keep.noiseFloorPct. */
   uncalibrated: boolean;
   champion: { label: string; commit: string };
-  /** The commit measured (the frozen one, or its rebase onto the champion). */
+  /** The commit measured (the frozen one, or its rebase onto the champion), the HEAD it was frozen on, and its env. */
   commit: string;
+  head?: string;
+  env?: Record<string, string>;
   recipe: string;
   /** box, or box:device. */
   measuredOn: string;
@@ -128,7 +130,7 @@ export async function conclude(d: ConcludeDeps, item: QueueItem, o: SubmitOutcom
   const row = ledger.append({
     kind: "variant",
     label: trial,
-    env: frozen.env,
+    env: o.env ?? frozen.env,
     ...(frozen.envDiff ? { envDiff: frozen.envDiff } : {}),
     conditions: { hash: frozen.hash, box, ...(device ? { device } : {}), recipe: o.recipe, measuredOn: o.measuredOn, ...(o.uncalibrated ? { uncalibrated: true } : {}) },
     ...(Object.keys(metrics).length ? { metrics } : {}),
@@ -167,9 +169,9 @@ export async function conclude(d: ConcludeDeps, item: QueueItem, o: SubmitOutcom
   }
   if (o.status === "kept") {
     const gains = Object.entries(o.decided?.comparisons ?? {}).map(([k, c]) => `${k} ${fmtPct(c.deltaPct)}`).join(", ");
-    const commit = await git.adopt(o.commit, frozen.head, `champion ${trial}: ${input.lever} (loom_submit ${o.recipe} on ${o.measuredOn}${gains ? `: ${gains}` : ""})`).catch(() => o.commit);
+    const commit = await git.adopt(o.commit, o.head ?? frozen.head, `champion ${trial}: ${input.lever} (loom_submit ${o.recipe} on ${o.measuredOn}${gains ? `: ${gains}` : ""})`).catch(() => o.commit);
     updateState(cfg.stateDir, (s) => {
-      s.champion = { label: trial, hash: frozen.hash, commit, env: frozen.env, metrics, ts, measuredOn: o.measuredOn };
+      s.champion = { label: trial, hash: frozen.hash, commit, env: o.env ?? frozen.env, metrics, ts, measuredOn: o.measuredOn };
     });
     emitEvent(cfg, "kept", `${trial} ${input.lever}: ${gains} (loom_submit ${o.recipe} on ${o.measuredOn})`, { trial, lever: input.lever, recipe: o.recipe });
     const best = Object.values(o.decided?.comparisons ?? {}).reduce((m, c) => Math.max(m, c.verdict === "better" ? Math.abs(c.deltaPct) : 0), 0);

@@ -53,7 +53,8 @@ export interface StepResult {
   holdS: number;
 }
 
-export type SpawnFn = (cmd: string, args: string[], opts?: { input?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string; onData?: (s: string) => void }) => Promise<{ code: number; stdout: string; stderr: string }>;
+/** timedOut: killed at timeoutMs (code is then 124, like timeout(1); a remote command's own 124 has timedOut unset). */
+export type SpawnFn = (cmd: string, args: string[], opts?: { input?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string; onData?: (s: string) => void }) => Promise<{ code: number; stdout: string; stderr: string; timedOut?: boolean }>;
 
 export interface TransportDeps {
   /** Injected for tests: runs a process and returns its exit code and output. */
@@ -127,7 +128,7 @@ export const spawnCollect: SpawnFn = (cmd, args, opts = {}) => {
         });
         child.on("close", (code) => {
           clearTimeout(timer);
-          resolve({ code: timedOut ? 124 : (code ?? 255), stdout, stderr });
+          resolve({ code: timedOut ? 124 : (code ?? 255), stdout, stderr, ...(timedOut ? { timedOut } : {}) });
         });
       }),
   );

@@ -74,7 +74,8 @@ export async function runBoxStep(cfg: LoomConfig, boxName: string, req: br.BoxRu
     const [bin, args] = br.sshArgv(box, remote);
     for (let i = 1; ; i++) {
       const r = await spawn(bin, args, { timeoutMs: 15 * 60_000 });
-      const code = r.code === 124 ? 255 : r.code;
+      // A hung ssh is a lost connection (as spawnSync's timeout was); the wait script's own 124 means "still running".
+      const code = r.timedOut ? 255 : r.code;
       if (code !== 255 || i >= tries) {
         if (!quiet && r.stdout) out(r.stdout);
         if (r.stderr) out(r.stderr);

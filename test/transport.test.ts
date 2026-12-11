@@ -58,13 +58,15 @@ test("safeRun: a step goes through box-run's path (preflight, device lock, detac
   fs.mkdirSync(path.join(locks, "jobs"), { recursive: true });
   fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/bash\nfor last; do :; done\nexec bash -c "$last"\n`);
   fs.writeFileSync(path.join(bin, "bg"), `#!/bin/bash\ntag=$1; shift; while [ "$1" != "--" ]; do shift; done; shift\nJ=${locks}/jobs; ( "$@" > $J/$tag.out 2>&1; rc=$?; cat $J/$tag.out > $J/$tag.log; echo $rc > $J/$tag.rc ) &\necho "$! $J/$tag.log"\n`);
-  fs.writeFileSync(path.join(bin, "wait"), `#!/bin/bash\nJ=${locks}/jobs; for i in $(seq 1 20); do [ -e $J/$1.rc ] && { cat $J/$1.log; exit $(cat $J/$1.rc); }; sleep 0.1; done; exit 124\n`);
+  // The first wait of a run says "still running" (124): the transport waits again, it is not a lost connection.
+  fs.writeFileSync(path.join(bin, "wait"), `#!/bin/bash\nJ=${locks}/jobs; [ -e $J/$1.waited ] || { touch $J/$1.waited; exit 124; }; for i in $(seq 1 20); do [ -e $J/$1.rc ] && { cat $J/$1.log; exit $(cat $J/$1.rc); }; sleep 0.1; done; exit 124\n`);
   fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ".", boxes: [{ name: "box1", host: "u@box", sshBin: "bash", sshArgs: [path.join(bin, "ssh")], devices: ["d0", "d1"], safeRun: { bg: `bash ${path.join(bin, "bg")}`, wait: `bash ${path.join(bin, "wait")}`, locks } }] }));
   const cfg = loadConfig(ws);
   fs.writeFileSync(path.join(remote, "bench.sh"), `echo 'LOOM_PAIR {"order":"AB","champion":{"m_tps":1},"candidate":{"m_tps":2}}'\necho '{"x": 1}' > ${remote}/res.json\n`);
   const r = await getTransport("safeRun").run(cfg, { box: "box1", device: "d1", tag: "t2-bench", stage: "bench", who: "lane", cmd: `bash ${remote}/bench.sh`, results: [`${remote}/res.json`] });
   assert.equal(r.rc, 0, r.tail);
   assert.match(r.tail, /preflight: ok[\s\S]*LOOM_PAIR[\s\S]*t2-bench: done/);
+  assert.doesNotMatch(r.tail, /ssh to box1 failed/, "still running is not a dropped connection");
   assert.equal(JSON.parse(fs.readFileSync(r.files[`${remote}/res.json`], "utf-8")).x, 1);
   const row = readBoxRuns(cfg.stateDir).at(-1)!;
   assert.deepEqual([row.box, row.devices, row.stage], ["box1", ["d1"], "bench"]);

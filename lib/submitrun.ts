@@ -123,7 +123,7 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   // The champion: state.json's, else the commit the candidate was frozen on (the first submission in a workspace).
   const champState = readState(cfg.stateDir).champion;
   const champion = champState?.commit ? { label: champState.label, commit: champState.commit } : frozen.head ? { label: `HEAD ${frozen.head.slice(0, 8)}`, commit: frozen.head } : undefined;
-  const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, retries, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit });
+  const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, retries, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit, ...(frozen.head ? { head: frozen.head } : {}), env: frozen.env });
   if (!champion) return out({ status: "unmeasured", cls: "infra", why: "no champion and no parent commit to compare with" });
   // A candidate frozen on an older champion is brought onto the current one (loom_try's rule), or the lane fixes it.
   if (champState?.commit && frozen.base?.commit !== champState.commit) {
