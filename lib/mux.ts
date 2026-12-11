@@ -213,3 +213,130 @@ export async function paneStatus(target: string, o: PingOpts = {}): Promise<Pane
   const state: AgentState = ["idle", "working", "blocked", "done"].includes(status) ? status : "unknown";
   return { pane, ...(agent ? { agent } : {}), state, draft: paneDraft(read?.text ?? "") };
 }
+
+// ---- Overseer verbs (loom-pi pane list|close|rename|move|keys|answer): herdr only, one target syntax (name | pane id).
+
+/** herdr's rule for agent names (herdr --skill): lowercase, unique among live agents. */
+export const AGENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** Live agents, workspaces and tabs, for loom-pi pane list and the agent registry (lib/agents.ts). */
+export async function herdrView(o: PingOpts = {}): Promise<{ agents: any[]; workspaces: any[]; tabs: any[] }> {
+  const socket = o.socket ?? herdrSocket();
+  const [a, w, t] = await Promise.all([herdrCall("agent.list", {}, socket), herdrCall("workspace.list", {}, socket), herdrCall("tab.list", {}, socket)]);
+  return { agents: a.agents ?? [], workspaces: w.workspaces ?? [], tabs: t.tabs ?? [] };
+}
+
+/** Close an agent's pane (its tab goes with its last pane). Returns the pane id. */
+export async function closePane(target: string, o: PingOpts = {}): Promise<string> {
+  const socket = o.socket ?? herdrSocket();
+  const pane = await herdrPane(target, socket);
+  await herdrCall("pane.close", { pane_id: pane }, socket);
+  return pane;
+}
+
+/** Name the agent in a pane and label its tab the same, when the tab holds only that pane. Returns the pane id. */
+export async function renameAgent(target: string, name: string, o: PingOpts = {}): Promise<string> {
+  if (!AGENT_NAME.test(name)) throw new Error(`agent name must match [a-z][a-z0-9_-]{0,31} (herdr's rule): ${name}`);
+  const socket = o.socket ?? herdrSocket();
+  const pane = await herdrPane(target, socket);
+  await herdrCall("agent.rename", { target: pane, name }, socket);
+  const { pane: info } = await herdrCall("pane.get", { pane_id: pane }, socket);
+  const tab = ((await herdrCall("tab.list", {}, socket)).tabs ?? []).find((t: any) => t.tab_id === info?.tab_id);
+  if (tab && tab.pane_count === 1 && tab.label !== name) await herdrCall("tab.rename", { tab_id: tab.tab_id, label: name }, socket);
+  return pane;
+}
+
+/**
+ * Move an agent's pane into its own tab of the workspace labelled (or with id) `workspace`, a new workspace when none
+ * is, then make sure it still has its name (a move left tabs labelled 5, 1, 2 and an agent unnamed, 12-09/12-10).
+ */
+export async function movePane(target: string, workspace: string, o: PingOpts = {}): Promise<{ pane: string; workspace: string; created: boolean }> {
+  const socket = o.socket ?? herdrSocket();
+  const pane = await herdrPane(target, socket);
+  const agents = (await herdrCall("agent.list", {}, socket)).agents ?? [];
+  const name: string | undefined = agents.find((a: any) => a.pane_id === pane)?.name ?? undefined;
+  const all = (await herdrCall("workspace.list", {}, socket)).workspaces ?? [];
+  const ws = all.find((w: any) => w.label === workspace) ?? all.find((w: any) => w.workspace_id === workspace);
+  const destination = ws ? { type: "new_tab", workspace_id: ws.workspace_id, ...(name ? { label: name } : {}) } : { type: "new_workspace", label: workspace, ...(name ? { tab_label: name } : {}) };
+  const { move_result: r } = await herdrCall("pane.move", { pane_id: pane, destination, focus: false }, socket);
+  const moved: string = r?.pane?.pane_id ?? pane;
+  if (name) {
+    const after = ((await herdrCall("agent.list", {}, socket)).agents ?? []).find((a: any) => a.pane_id === moved);
+    if (after?.name !== name) await herdrCall("agent.rename", { target: moved, name }, socket);
+  }
+  return { pane: moved, workspace: ws?.label ?? workspace, created: !ws };
+}
+
+const TMUX_KEYS: Record<string, string> = { Enter: "enter", "C-m": "enter", Escape: "esc", Esc: "esc", "C-[": "esc", Tab: "tab", BSpace: "backspace", BackSpace: "backspace", Space: "space", Up: "up", Down: "down", Left: "left", Right: "right", Home: "home", End: "end", PageUp: "pageup", PPage: "pageup", PageDown: "pagedown", NPage: "pagedown", DC: "delete", Delete: "delete", IC: "insert" };
+
+/** tmux key spellings in herdr's (C-x -> ctrl+x, M-x -> alt+x, Enter -> enter, Escape -> esc); others unchanged. */
+export function herdrKeys(keys: string[]): string[] {
+  return keys.map((k) => {
+    if (Object.hasOwn(TMUX_KEYS, k)) return TMUX_KEYS[k];
+    const m = /^([CMS])-(.+)$/.exec(k);
+    if (m) return `${{ C: "ctrl", M: "alt", S: "shift" }[m[1]]}+${m[2].length === 1 ? m[2].toLowerCase() : herdrKeys([m[2]])[0]}`;
+    return k;
+  });
+}
+
+/** Press keys in an agent's pane (tmux spellings accepted). Returns the pane id and the keys sent. */
+export async function sendKeys(target: string, keys: string[], o: PingOpts = {}): Promise<{ pane: string; keys: string[] }> {
+  const socket = o.socket ?? herdrSocket();
+  const pane = await herdrPane(target, socket);
+  const k = herdrKeys(keys);
+  await herdrCall("pane.send_keys", { pane_id: pane, keys: k }, socket);
+  return { pane, keys: k };
+}
+
+/**
+ * The options of the select dialog on a pi or Claude screen and where its cursor is: the lines lined up with the
+ * cursor line (pi `→ Trust`, Claude `❯ 1. Yes`). Undefined when no dialog with two or more options is on screen.
+ */
+export function dialogOptions(screen: string): { options: string[]; cursor: number } | undefined {
+  const lines = screen.split("\n");
+  let ci = -1;
+  let m: RegExpExecArray | null = null;
+  for (let i = lines.length - 1; i >= 0 && ci < 0; i--) if ((m = /^(\s*)[→❯›]( +)\S/.exec(lines[i]))) ci = i;
+  if (ci < 0 || !m) return undefined;
+  const col = m[1].length + 1 + m[2].length;
+  const isOption = (l: string) => l.length > col && /^\s*$/.test(l.slice(0, col)) && /\S/.test(l[col]) && !/^[─↑]/.test(l.slice(col));
+  // A wrapped option or its description sits deeper: skipped, it neither counts nor ends the list.
+  const deeper = (l: string) => /^\s*$/.test(l.slice(0, col + 1)) && /\S/.test(l);
+  const text = (l: string) => l.trim().replace(/^[→❯›]\s*/, "").replace(/^\d+\.\s+/, "");
+  const up: string[] = [];
+  for (let i = ci - 1; i >= 0; i--) {
+    if (isOption(lines[i])) up.unshift(text(lines[i]));
+    else if (!deeper(lines[i])) break;
+  }
+  const down: string[] = [];
+  for (let i = ci + 1; i < lines.length; i++) {
+    if (isOption(lines[i])) down.push(text(lines[i]));
+    else if (!deeper(lines[i])) break;
+  }
+  const options = [...up, text(lines[ci]), ...down];
+  return options.length >= 2 ? { options, cursor: up.length } : undefined;
+}
+
+const YES = /^(yes|trust|allow|accept|approve|ok|confirm|continue|proceed)\b/i;
+const NO = /^(no|don'?t|do not|deny|reject|decline)\b/i;
+
+/** The keys that answer the dialog on `screen` yes, no or esc (cursor to the first matching option, then enter). */
+export function dialogKeys(screen: string, choice: "yes" | "no" | "esc"): { keys: string[]; option: string } {
+  const d = dialogOptions(screen);
+  if (!d) throw new Error("no select dialog on screen (loom-pi pane read TARGET shows what is there)");
+  if (choice === "esc") return { keys: ["esc"], option: "esc" };
+  const i = d.options.findIndex((t) => (choice === "yes" ? YES : NO).test(t));
+  if (i < 0) throw new Error(`no ${choice} option in the dialog (${d.options.join(" | ")}); use loom-pi pane keys TARGET down enter`);
+  const delta = i - d.cursor;
+  return { keys: [...Array(Math.abs(delta)).fill(delta > 0 ? "down" : "up"), "enter"], option: d.options[i] };
+}
+
+/** Answer the select dialog in an agent's pane. Returns the pane, the option chosen ("esc" for esc) and the keys sent. */
+export async function answerDialog(target: string, choice: "yes" | "no" | "esc", o: PingOpts = {}): Promise<{ pane: string; option: string; keys: string[] }> {
+  const socket = o.socket ?? herdrSocket();
+  const pane = await herdrPane(target, socket);
+  const screen = (await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket)).read?.text ?? "";
+  const r = dialogKeys(screen, choice);
+  await herdrCall("pane.send_keys", { pane_id: pane, keys: r.keys }, socket);
+  return { pane, ...r };
+}
