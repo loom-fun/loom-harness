@@ -25,8 +25,9 @@ per-candidate copies each, and copy-and-edit mistakes were the biggest cause of 
   tool, each greedy and sampled (`t1_p0.95_k20`), and `c4_steady.py` 4 streams greedy and sampled;
 - a foreign GPU process guard (back off 5 minutes at a time, up to 45; then exit 96) and an 8 s cooldown per leg.
 
-Metric names in the `LOOM_PAIR` lines: `decode_tps_{short,2k,32k,code,math,tool}` (greedy), the same with `_s`
-(sampled), `c4_agg_tps[_s]`, `prefill_tps_{1k,2k,8k,16k,32k}`. The recipe's primary metrics are short, 2k and code
+Metric names in the `LOOM_PAIR` lines: `decode_tps_{short,2k,32k,code,math,tool}` (greedy), the same with
+`_sampled`, `c4_agg_tps[_sampled]`, `prefill_tps_{1k,2k,8k,16k,32k}` (not `_s`: the harness reads a trailing `_s` as
+seconds, lower is better). The recipe's primary metrics are short, 2k and code
 decode; every other metric still vetoes a keep when it drops more than `keep.maxRegressPct`.
 
 The Linux recipe runs 2 pairs per look (looks 2 then 4: the verdict needs at least 3 pairs to resolve anything, so a

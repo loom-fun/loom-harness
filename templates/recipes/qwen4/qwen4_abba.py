@@ -30,10 +30,10 @@ import urllib.request
 FOREIGN = {"loom-serve", "loom-serve.exe", "loom-benchmark", "llama-server", "llama-server.exe", "llama-bench", "llama-bench.exe"}
 # (file tag, script, extra perf.py arguments, metric suffix); "c4" runs c4_steady.py instead of perf.py.
 SUITES = {
-    "prose": [("prose_g", "f4", [], ""), ("prose_s", "f4", ["--sampling", "{sampling}"], "_s")],
-    "long": [("long_g", "f4", ["--long"], ""), ("long_s", "f4", ["--long", "--sampling", "{sampling}"], "_s")],
-    "struct": [("struct_g", "st", ["--structured-only"], ""), ("struct_s", "st", ["--structured-only", "--sampling", "{sampling}"], "_s")],
-    "c4": [("c4_g", "c4", [], ""), ("c4_s", "c4", ["--sampling", "{sampling}"], "_s")],
+    "prose": [("prose_g", "f4", [], ""), ("prose_s", "f4", ["--sampling", "{sampling}"], "_sampled")],
+    "long": [("long_g", "f4", ["--long"], ""), ("long_s", "f4", ["--long", "--sampling", "{sampling}"], "_sampled")],
+    "struct": [("struct_g", "st", ["--structured-only"], ""), ("struct_s", "st", ["--structured-only", "--sampling", "{sampling}"], "_sampled")],
+    "c4": [("c4_g", "c4", [], ""), ("c4_s", "c4", ["--sampling", "{sampling}"], "_sampled")],
 }
 SHORT_PREFILL = (1000, 2000)
 LONG_PREFILL = (8000, 16000, 32000)
@@ -82,8 +82,9 @@ def size_name(n):
 
 
 def leg_metrics(out_dir, leg, suites):
-    """The metrics of one leg from its per-run logs, named decode_tps_{short,2k,32k,code,math,tool}[_s],
-    prefill_tps_{1k,2k,8k,16k,32k}, c4_agg_tps[_s]."""
+    """The metrics of one leg from its per-run logs, named decode_tps_{short,2k,32k,code,math,tool}[_sampled],
+    prefill_tps_{1k,2k,8k,16k,32k}, c4_agg_tps[_sampled]. Not "_s": the harness reads a trailing _s as seconds
+    (lower is better)."""
     m = {}
     for suite in suites:
         for tag, kind, _extra, sfx in SUITES[suite]:

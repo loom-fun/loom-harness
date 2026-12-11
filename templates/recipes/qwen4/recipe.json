@@ -12,8 +12,8 @@
         "looks": [2, 4],
         "metrics": [
           "decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool",
-          "decode_tps_short_s", "decode_tps_2k_s", "decode_tps_32k_s", "decode_tps_code_s", "decode_tps_math_s", "decode_tps_tool_s",
-          "c4_agg_tps", "c4_agg_tps_s", "prefill_tps_1k", "prefill_tps_2k", "prefill_tps_8k", "prefill_tps_16k", "prefill_tps_32k"
+          "decode_tps_short_sampled", "decode_tps_2k_sampled", "decode_tps_32k_sampled", "decode_tps_code_sampled", "decode_tps_math_sampled", "decode_tps_tool_sampled",
+          "c4_agg_tps", "c4_agg_tps_sampled", "prefill_tps_1k", "prefill_tps_2k", "prefill_tps_8k", "prefill_tps_16k", "prefill_tps_32k"
         ],
         "primary": ["decode_tps_short", "decode_tps_2k", "decode_tps_code"],
         "lowerIsBetter": []
@@ -40,8 +40,8 @@
         "looks": [3, 6],
         "metrics": [
           "decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool",
-          "decode_tps_short_s", "decode_tps_2k_s", "decode_tps_32k_s", "decode_tps_code_s", "decode_tps_math_s", "decode_tps_tool_s",
-          "c4_agg_tps", "c4_agg_tps_s", "prefill_tps_1k", "prefill_tps_2k", "prefill_tps_8k", "prefill_tps_16k", "prefill_tps_32k"
+          "decode_tps_short_sampled", "decode_tps_2k_sampled", "decode_tps_32k_sampled", "decode_tps_code_sampled", "decode_tps_math_sampled", "decode_tps_tool_sampled",
+          "c4_agg_tps", "c4_agg_tps_sampled", "prefill_tps_1k", "prefill_tps_2k", "prefill_tps_8k", "prefill_tps_16k", "prefill_tps_32k"
         ],
         "primary": ["decode_tps_short", "decode_tps_2k", "decode_tps_code"],
         "lowerIsBetter": []

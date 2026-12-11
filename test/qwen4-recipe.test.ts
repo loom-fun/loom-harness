@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { resolveConfig } from "../lib/config.ts";
+import { higherIsBetter } from "../lib/stats.ts";
 import { tmp } from "./helpers.ts";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -73,10 +74,11 @@ test("bench adapter: recorded perf.py outputs become one LOOM_PAIR per pair, in 
   const b2 = JSON.parse(fs.readFileSync(path.join(FIX, "B2_struct_s.jsonl"), "utf-8"));
   assert.equal(pairs[0].champion.decode_tps_short, a1.decode_tps);
   assert.equal(pairs[0].champion.prefill_tps_2k, a1.prefill[1].prefill_tps);
-  assert.equal(pairs[1].candidate.decode_tps_code_s, b2.decode_tps_code);
+  assert.equal(pairs[1].candidate.decode_tps_code_sampled, b2.decode_tps_code);
   const keys = Object.keys(pairs[0].champion).sort();
-  for (const k of ["decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool", "decode_tps_short_s", "decode_tps_32k_s", "c4_agg_tps", "c4_agg_tps_s", "prefill_tps_1k", "prefill_tps_8k", "prefill_tps_32k"]) assert.ok(keys.includes(k), k);
+  for (const k of ["decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool", "decode_tps_short_sampled", "decode_tps_32k_sampled", "c4_agg_tps", "c4_agg_tps_sampled", "prefill_tps_1k", "prefill_tps_8k", "prefill_tps_32k"]) assert.ok(keys.includes(k), k);
   assert.deepEqual(Object.keys(pairs[0].candidate).sort(), keys, "both arms report the same metrics");
+  assert.ok(keys.every((k) => higherIsBetter(k)), "every metric reads as higher is better (no trailing _s, _ms)");
   const metrics = recipeFile.recipes.default.bench.metrics;
   assert.ok(keys.every((k) => metrics.includes(k)), "the recipe lists every metric the adapter prints");
   const summary = JSON.parse(fs.readFileSync(path.join(out, "summary.json"), "utf-8"));
