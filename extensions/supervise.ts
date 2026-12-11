@@ -46,7 +46,8 @@ import { type TrialExpectations, type TrialRun, trialExpectations, trialStalls }
 import { KEEP_FED, TRANSIENT_ORIENT, TRANSIENT_RESUME, TRANSIENT_RETRY, backingOffUntil, backoffMs, readTransient, transientWindowMs, requestHarnessSummary, writeTransient, type Running, decideEnd, overdue, reloadDue, reloadPending, takeReload, takeResume } from "../lib/supervise.ts";
 import { activeItem, finishItem, formatQueue, itemText, items, nextOpen, queueVersion, startItem } from "../lib/workqueue.ts";
 import { type StuckCall, detectLoop, stuckCall } from "../lib/stuck.ts";
-import { doneLine, nextGoal } from "../lib/neverpark.ts";
+import { doneLine, nextGoal, takeBacklog } from "../lib/neverpark.ts";
+import { formatArtifact, landed, parseArtifact, places } from "../lib/lanewait.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 const PROGRESS_TOOLS = new Set(["edit", "write", "clone_block", "replace_range", "loom_try", "loom_note", "loom_revert", "loom_finish"]);
@@ -96,6 +97,7 @@ export default function (piBase: ExtensionAPI) {
   /** A loom_ask_user question the user has not answered: no auto-continue until they reply (typed input or an inbox message). */
   let questionOpen = false;
   let lastHaltCheck = 0;
+  let lastArtifactCheck = 0;
   let haltCheckInFlight = false;
   let progress = 0;
   let lastMark: string | undefined;
@@ -331,6 +333,17 @@ export default function (piBase: ExtensionAPI) {
           traceEmit("supervise", { phase: "halt-cleared", box: blocked.box });
           send("loom-continue", `The HALT on ${blocked.box} is cleared. You were waiting for it to: ${blocked.text.slice(0, 600)}`, "followUp");
         });
+      }
+    }
+    // A block on a lane with an expected artifact (lib/lanewait.ts): look every 30 s; when it lands, wake the agent.
+    if (blocked?.on === "lane" && blocked.artifact && Date.now() - lastArtifactCheck >= 30_000) {
+      lastArtifactCheck = Date.now();
+      const where = landed(parseArtifact(blocked.artifact), Date.parse(blocked.since), places(cfg, blocked.from));
+      if (where) {
+        endBlock(cfg.stateDir, true);
+        traceEmit("supervise", { phase: "artifact-landed", artifact: blocked.artifact, where });
+        send("loom-continue", `What you were waiting for from ${blocked.from ?? "the other lane"} landed: ${where}. You were waiting for it to: ${blocked.text.slice(0, 600)}`, "followUp");
+        return;
       }
     }
     // A block that has gone on too long is a real stall: raised once (routine blocks are only a quiet blocked event).
@@ -828,27 +841,41 @@ export default function (piBase: ExtensionAPI) {
     name: "loom_block",
     label: "Blocked",
     description:
-      "Say you cannot go on and what you wait for, instead of writing it in a note and idling: on approval (a decision from the user or overseer: it is raised like loom_ask_user), halt (a HALT on a box: you are woken when it is cleared), lane (another lane or main must deliver something: its next message wakes you), or other. The supervisor stops nudging you; anything that wakes you ends the block. Do independent work if there is any, then end your turn.",
+      "Say you cannot go on and what you wait for, instead of writing it in a note and idling: on approval (a decision from the user or overseer: it is raised like loom_ask_user), halt (a HALT on a box: you are woken when it is cleared), lane (another lane or main must deliver something: its next message wakes you, and so does the artifact you name landing), or other. The supervisor stops nudging you; anything that wakes you ends the block. Do independent work if there is any, then end your turn.",
     parameters: Type.Object({
       on: StringEnum(["approval", "halt", "lane", "other"] as const),
       text: Type.String({ description: "What you wait for and what you will do once it arrives; for approval, the options and your recommendation" }),
       box: Type.Optional(Type.String({ description: "on halt: the box whose HALT you wait on" })),
       from: Type.Optional(Type.String({ description: "on lane: the lane or main you wait on" })),
+      artifact: Type.Optional(Type.String({ description: "on lane: what you wait for, so you are woken when it lands: job:NAME (a job of that lane), commit:SHA, or file:PATH-OR-GLOB (a result file, relative to that lane's workspace or absolute)" })),
     }),
     async execute(_id, p: any, _s, _u, ctx: any) {
       const c = cfg ?? loadConfig(ctx?.cwd ?? process.cwd());
       if (p.on === "halt" && !c.boxes.find((b) => b.name === p.box && b.safeRun)) return text(`on halt needs box: one of ${c.boxes.filter((b) => b.safeRun).map((b) => b.name).join(", ") || "(no box with a safeRun runner)"}`);
       // Once per block: a re-block after a wake-up with nothing done in between is the same block (lib/block.ts).
-      const { fresh } = recordBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from }, cfg ? mark() : "");
+      const artifact = p.on === "lane" && p.artifact ? formatArtifact(parseArtifact(String(p.artifact))) : undefined;
+      const { fresh } = recordBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from, artifact }, cfg ? mark() : "");
       if (p.on === "approval") {
         askedUser = true;
         questionOpen = true;
         if (fresh) emitEvent(c, "question", String(p.text));
       } else if (fresh) emitEvent(c, "blocked", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
-      const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message` : "when the answer arrives";
-      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. Do independent work if there is any, then end your turn.`);
+      const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message${artifact ? ` or ${artifact} lands` : ""}` : "when the answer arrives";
+      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. ${p.on === "approval" ? "" : whileYouWait(c, fresh)}Do independent work if there is any, then end your turn.`);
     },
   });
+
+  /**
+   * Never park while blocked (lib/neverpark.ts): an open queue item, else (once per block) the next backlog item taken
+   * into the queue, as a suggestion for the wait.
+   */
+  const whileYouWait = (c: LoomConfig, fresh: boolean): string => {
+    const open = nextOpen(items(c.stateDir));
+    if (open) return `While you wait: ${open.id} ${open.title} is open in your queue (loom_queue start ${open.id}), if it does not depend on what you wait for. `;
+    if (!fresh || !c.supervise.neverPark.enabled || !c.supervise.neverPark.backlog) return "";
+    const it = takeBacklog(c, laneNames(c));
+    return it ? `While you wait: the next backlog item is now in your queue as ${it.id}: ${it.title} (loom_queue start ${it.id}), if it does not depend on what you wait for. ` : "";
+  };
 
   pi.registerTool({
     name: "loom_ask_user",

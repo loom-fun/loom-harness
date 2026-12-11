@@ -19,6 +19,8 @@ export interface Block {
   box?: string;
   /** lane: the lane or main it waits on. */
   from?: string;
+  /** lane: what it waits for (lib/lanewait.ts: job:NAME, commit:SHA, file:PATH-OR-GLOB); its landing wakes the lane. */
+  artifact?: string;
   since: string;
   /** The agent's progress mark when the block began: a re-block after a wake-up with no progress is the same block. */
   mark?: string;
@@ -56,7 +58,7 @@ export function writeBlock(stateDir: string, b: Block | undefined): void {
  * mark moved): then it is a new block, raised once. Otherwise the block goes on with its first time and text: one
  * lane re-blocked 529 times in 89 h, each a stalled event that woke whoever watched (2,400 of 2,543 since 11-30).
  */
-export function recordBlock(stateDir: string, b: Pick<Block, "on" | "text" | "box" | "from">, mark: string, now = new Date()): { block: Block; fresh: boolean } {
+export function recordBlock(stateDir: string, b: Pick<Block, "on" | "text" | "box" | "from" | "artifact">, mark: string, now = new Date()): { block: Block; fresh: boolean } {
   const cur = readBlock(stateDir);
   let prev: Block | undefined = cur;
   if (!prev) {
@@ -70,8 +72,8 @@ export function recordBlock(stateDir: string, b: Pick<Block, "on" | "text" | "bo
   // A new approval question is a new block even with nothing done in between.
   const same = !!prev && blockKey(prev) === blockKey(b) && (b.on !== "approval" || b.text === prev.text);
   const block: Block = same
-    ? { ...prev!, ...(b.text !== prev!.text ? { lastText: b.text } : {}), calls: (prev!.calls ?? 1) + 1 }
-    : { on: b.on, text: b.text, ...(b.box ? { box: b.box } : {}), ...(b.from ? { from: b.from } : {}), since: now.toISOString(), mark, calls: 1 };
+    ? { ...prev!, ...(b.text !== prev!.text ? { lastText: b.text } : {}), ...(b.artifact ? { artifact: b.artifact } : {}), calls: (prev!.calls ?? 1) + 1 }
+    : { on: b.on, text: b.text, ...(b.box ? { box: b.box } : {}), ...(b.from ? { from: b.from } : {}), ...(b.artifact ? { artifact: b.artifact } : {}), since: now.toISOString(), mark, calls: 1 };
   writeBlock(stateDir, block);
   fs.rmSync(lastFile(stateDir), { force: true });
   return { block, fresh: !same };
@@ -90,4 +92,4 @@ export function endBlock(stateDir: string, resolved = false): void {
 }
 
 /** One line for status and the digest. */
-export const formatBlock = (b: Block) => `blocked on ${b.on}${b.box ? ` (${b.box})` : ""}${b.from ? ` (${b.from})` : ""} since ${b.since.slice(5, 16).replace("T", " ")}: ${b.text.split("\n")[0].slice(0, 160)}`;
+export const formatBlock = (b: Block) => `blocked on ${b.on}${b.box ? ` (${b.box})` : ""}${b.from ? ` (${b.from}${b.artifact ? `: ${b.artifact}` : ""})` : ""} since ${b.since.slice(5, 16).replace("T", " ")}: ${b.text.split("\n")[0].slice(0, 160)}`;

@@ -101,6 +101,9 @@ one steer naming the loop, then one `stalled` if it goes on.
 Never park (lib/neverpark.ts, `supervise.neverPark`, on; `supervise.doneWhen`): an end with nothing queued, running
 or awaited takes the next goal (BACKLOG.md item into the queue, the profile's top hot spot, optionally a champion
 re-measure) before raising idle; a "DONE:" line under a doneWhen raises queue-empty instead (docs/supervision.md).
+Lane waits (lib/lanewait.ts): `loom_block on:"lane"` takes an `artifact` (job, commit, file or glob); its landing in
+the awaited lane (or here, or a track) wakes the waiter; the block's acknowledgement suggests an open queue item or the
+next backlog item for the wait.
 
 **Event-driven orchestrator** (lib/orchestrator.ts, `orchestrator.enabled`, default off; `loom-pi orchestrate`). Instead
 of a long-lived session woken by timers and messages, a job wakes on the events that need judgement (question, stalled,

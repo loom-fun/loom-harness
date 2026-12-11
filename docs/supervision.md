@@ -38,6 +38,14 @@ reads, two cron watchers polling every 10 minutes.
   time and text (blocked-last.json holds the block a wake-up ended). One lane re-blocked 529 times in 89 h, each call a
   `stalled` event (2,400 of 2,543 since 11-30), so `stalled` meant nothing. `stalled` is now for real stalls, and for a
   block older than `supervise.blockStaleMin` (30 min), raised once per block.
+- A lane waiting on another names what it waits for: `loom_block on:"lane" from:"native" artifact:"job:gate-63"`
+  (or `commit:SHA`, `file:PATH-OR-GLOB`; lib/lanewait.ts). Every 30 s the supervisor looks in the awaited lane's
+  workspace (a track, a configured sibling, a role's inbox workspace, or a lane directory beside this one), then its
+  own and its tracks': a job of that name that ended after the block began, a commit either repository has, a file or
+  glob match written after the block began. When it lands the block ends and the lane is woken with where it landed.
+  Mail from the awaited lane still wakes it as before. The acknowledgement of any block but an approval suggests
+  work for the wait: an open queue item, else the next backlog item (never park, below), taken into the queue once
+  per block. Blocked on another lane was 42.6 lane-hours (q6-hc 17 h on qwen4-q6).
 - Loops (lib/stuck.ts, after OpenHands' stuck_detector, `supervise.stuck`, on by default): the same call failing with
   the same error 3 times in a row (numbers in the error masked), the same look (read, status, log tail; not a
   job_status wait) 4 times in a row with nothing else done, or 3 loom_block calls within 10 min with nothing done in
