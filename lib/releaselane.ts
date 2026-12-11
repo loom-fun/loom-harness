@@ -11,6 +11,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { ReleaseLaneCfg } from "./config.ts";
 
 export type LaneState =
   | "CONFIRMED"
@@ -46,40 +47,11 @@ export const TOTAL_SLA_MIN = 125;
 /** CARD stage queues at 'release' priority (ahead of queued trials/other, never preempting a running session). */
 export const CARD_GPU_PRIORITY = "release" as const;
 
-export type ReleaseLaneId = "inkling2" | "qwen38";
+/** A release lane name (releaseLanes in loom-distro.json). */
+export type ReleaseLaneId = string;
 
-export interface LaneProfile {
-  lane: ReleaseLaneId;
-  workspaceDir: string;
-  llamaRef: string;
-  gateSteps: string[];
-  alertTarget: "supervisor_pane" | "qwen38_md";
-  alertFilePath?: string;
-  rig3MaxSessionMin: number;
-  cardSessionsRequired: number;
-}
-
-export const LANE_PROFILES: Record<ReleaseLaneId, LaneProfile> = {
-  inkling2: {
-    lane: "inkling2",
-    workspaceDir: path.join(os.homedir(), "Projects", "loom", "work", "inkling2"),
-    llamaRef: "b1394",
-    gateSteps: ["func:staging", "gates:staging:full", "determinism:staging:4:5"],
-    alertTarget: "supervisor_pane",
-    rig3MaxSessionMin: 90,
-    cardSessionsRequired: 3,
-  },
-  qwen38: {
-    lane: "qwen38",
-    workspaceDir: path.join(os.homedir(), "Projects", "loom", "work", "qwen38flash"),
-    llamaRef: "b1371",
-    gateSteps: ["func:staging", "gates:staging:full", "determinism:staging:4:5", "correctness:staging:prefix_reuse"],
-    alertTarget: "qwen38_md",
-    alertFilePath: path.join(os.homedir(), ".claude", "followups", "loom", "devlab-to-qwen38.md"),
-    rig3MaxSessionMin: 45, // Qwen rig3 sessions capped <= 45 min via normal loom-pi gpu lock
-    cardSessionsRequired: 3,
-  },
-};
+/** The configured release lanes (releaseLanes). */
+export type LaneProfiles = Record<ReleaseLaneId, ReleaseLaneCfg>;
 
 export interface LaneCandidate {
   id: string;
@@ -141,12 +113,7 @@ export function createEmptyLaneStore(champ?: LaneStore["currentChampion"]): Lane
   return {
     version: 1,
     paused: false,
-    currentChampion: champ ?? {
-      name: "B7-b400af9",
-      hfDevSha: "2cc3427c939484c912608fcfe880d1a88bf85834",
-      programsSha256: "7c4cb27969b1b105f8a1362b0a398c03ef5da7b0cd50a6c5b8261c4320822ef9",
-      commit: "b400af9",
-    },
+    currentChampion: champ ?? { name: "none", hfDevSha: "", programsSha256: "", commit: "" },
     candidates: [],
   };
 }
@@ -163,9 +130,10 @@ export function saveLaneStore(store: LaneStore, statePath = DEFAULT_LANE_STATE_P
   fs.renameSync(tmp, statePath);
 }
 
-/** Enqueue a newly confirmed candidate into the release lane (supports inkling2 & qwen38; hard-refuses main!). */
+/** Enqueue a newly confirmed candidate into a configured release lane (none named: the first; hard-refuses main!). */
 export function enqueueLaneCandidate(
   store: LaneStore,
+  lanes: LaneProfiles,
   input: {
     lane?: ReleaseLaneId;
     name: string;
@@ -182,7 +150,10 @@ export function enqueueLaneCandidate(
   if (branch !== "dev") {
     throw new Error(`REFUSED: release lane targets 'dev' only, never '${branch}'`);
   }
-  const lane: ReleaseLaneId = input.lane === "qwen38" ? "qwen38" : "inkling2";
+  const names = Object.keys(lanes);
+  if (!names.length) throw new Error("REFUSED: no release lanes configured (releaseLanes in loom-distro.json)");
+  const lane: ReleaseLaneId = input.lane ?? names[0];
+  if (!lanes[lane]) throw new Error(`REFUSED: unknown release lane "${lane}" (configured: ${names.join(", ")})`);
   const existing = store.candidates.find((c) => c.name === input.name && c.lane === lane && !TERMINAL_STATES.has(c.state));
   if (existing) return existing;
   const now = input.nowIso ?? new Date().toISOString();
@@ -202,24 +173,24 @@ export function enqueueLaneCandidate(
     createdAt: now,
     updatedAt: now,
     slaAlertedStates: [],
-    history: [{ ts: now, to: "CONFIRMED", note: `enqueued (${lane}, llama=${LANE_PROFILES[lane].llamaRef})` }],
+    history: [{ ts: now, to: "CONFIRMED", note: `enqueued (${lane}, llama=${lanes[lane].llamaRef})` }],
   };
   store.candidates.push(cand);
   return cand;
 }
 
-/** Route lane alerts cleanly by lane: qwen38 -> devlab-to-qwen38.md, inkling2 -> supervisor pane. */
+/** Route a lane's alert: appended to its alert.file when it has one, else to the supervisor's pane. */
 export function routeLaneAlert(
+  lanes: LaneProfiles,
   lane: ReleaseLaneId,
   message: string,
-  opts?: { qwenAlertPath?: string },
-): { target: "supervisor_pane" | "qwen38_md"; writtenPath?: string; message: string } {
-  const prof = LANE_PROFILES[lane];
-  if (prof.alertTarget === "qwen38_md") {
-    const outPath = opts?.qwenAlertPath || prof.alertFilePath!;
+  opts?: { alertPath?: string },
+): { target: "supervisor_pane" | "file"; writtenPath?: string; message: string } {
+  const outPath = opts?.alertPath || lanes[lane]?.alert.file;
+  if (outPath) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.appendFileSync(outPath, `- ${new Date().toISOString()} | [release-lane qwen38] ${message}\n`, "utf-8");
-    return { target: "qwen38_md", writtenPath: outPath, message };
+    fs.appendFileSync(outPath, `- ${new Date().toISOString()} | [release-lane ${lane}] ${message}\n`, "utf-8");
+    return { target: "file", writtenPath: outPath, message };
   }
   return { target: "supervisor_pane", message };
 }
@@ -462,10 +433,11 @@ export function checkLocalGpuCleanForLane(opts: {
 }
 
 /** Render a crisp one-screen status table for `node scripts/release-lane.mjs status`. */
-export function renderLaneStatusTable(store: LaneStore, nowMs = Date.now()): string {
+export function renderLaneStatusTable(store: LaneStore, nowMs = Date.now(), lanes: LaneProfiles = {}): string {
+  const laneList = Object.entries(lanes).map(([n, l]) => `${n}(${[l.llamaRef, l.maxSessionMin ? `<=${l.maxSessionMin}m` : ""].filter(Boolean).join(",")})`).join(" ") || "none configured";
   const lines = [
     `RELEASE LANE (champion=${store.currentChampion.name} hf_dev=${store.currentChampion.hfDevSha.slice(0, 12)} paused=${store.paused}${store.pauseReason ? ` [${store.pauseReason}]` : ""})`,
-    `control: last=${store.lastControlAt || "never"} pass=${store.lastControlPass ?? "n/a"} | SLA=${TOTAL_SLA_MIN}m active (CARD:${DEFAULT_STATE_SLA_MIN.CARD}m, cross-lane wait excluded) | lanes: inkling2(b1394) qwen38(b1371,<=45m)`,
+    `control: last=${store.lastControlAt || "never"} pass=${store.lastControlPass ?? "n/a"} | SLA=${TOTAL_SLA_MIN}m active (CARD:${DEFAULT_STATE_SLA_MIN.CARD}m, cross-lane wait excluded) | lanes: ${laneList}`,
     "",
     "Lane     | Candidate                      | State      | Src  | Act/Tot/Wait | Top Gain       | Detail",
     "---------+--------------------------------+------------+------+--------------+----------------+------------------------------------",
@@ -485,7 +457,7 @@ export function renderLaneStatusTable(store: LaneStore, nowMs = Date.now()): str
       ? `dev@${c.hfDevSha.slice(0, 12)} site=${c.siteCheckPass ? "PASS" : "FAIL"}`
       : ((c.waitingForGpuLock || c.waitingForOtherLane) ? `wait(${c.waitingForGpuLock || c.waitingForOtherLane})` : (c.failureReason || (c.activePid ? `pid=${c.activePid}` : "ready")));
     lines.push(
-      `${(c.lane || "inkling2").padEnd(8)} | ${c.name.slice(0, 30).padEnd(30)} | ${c.state.padEnd(10)} | ${c.source.padEnd(4)} | ${`${stMin.toFixed(0)}/${totMin.toFixed(0)}/${waitMin.toFixed(0)}m`.padEnd(12)} | ${gainStr.slice(0, 14).padEnd(14)} | ${detail.slice(0, 36)}`,
+      `${(c.lane || "-").padEnd(8)} | ${c.name.slice(0, 30).padEnd(30)} | ${c.state.padEnd(10)} | ${c.source.padEnd(4)} | ${`${stMin.toFixed(0)}/${totMin.toFixed(0)}/${waitMin.toFixed(0)}m`.padEnd(12)} | ${gainStr.slice(0, 14).padEnd(14)} | ${detail.slice(0, 36)}`,
     );
   }
   if (store.candidates.length === 0) {
