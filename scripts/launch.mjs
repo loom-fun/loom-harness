@@ -1084,13 +1084,13 @@ export async function main(argv) {
   }
   if (opts.cmd === "lease") return doLease(opts, cwd);
   if (opts.cmd === "overseer") {
-    // loom-pi overseer install-hooks DIR [--state FILE]...: print the Claude Code hook that re-reads the state (lib/overseer.ts).
+    // loom-pi overseer install-hooks DIR [--state FILE]...: print the Claude Code hook that re-reads the state (lib/overseerstate.ts).
     const [sub, ...more] = opts.rest;
     if (sub !== "install-hooks") throw new Error("usage: loom-pi overseer install-hooks DIR [--state FILE]...");
     const o = options(more, ["--state"], []);
     const dir = path.resolve(cwd, o._[0] ?? ".");
     const files = o["--state"] ?? ["OVERSEER.md", "OVERSEER_STATE.md"];
-    const { installHooksText } = await import("../lib/overseer.ts");
+    const { installHooksText } = await import("../lib/overseerstate.ts");
     let existing;
     try {
       existing = fs.readFileSync(path.join(dir, ".claude", "settings.json"), "utf-8");

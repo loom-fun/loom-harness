@@ -172,7 +172,7 @@ export function compactWindow(v: string | number): number {
 /**
  * The environment a Claude agent starts with (`loom-pi pane new --kind claude`): its auto-compact window
  * (--compact-window, else claudeAgent.autoCompactWindow, else 200000) and the state files its SessionStart hook prints
- * (--state, lib/overseer.ts), when given.
+ * (--state, lib/overseerstate.ts), when given.
  */
 export function claudeEnv(o: { flag?: string; configured?: number; state?: string[]; dir: string }): Record<string, string> {
   const n = compactWindow(o.flag ?? o.configured ?? 200_000);

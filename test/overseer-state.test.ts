@@ -1,14 +1,14 @@
-// The overseer's state across compaction (lib/overseer.ts): the SessionStart hook that prints OVERSEER_STATE.md back,
+// The overseer's state across compaction (lib/overseerstate.ts): the SessionStart hook that prints OVERSEER_STATE.md back,
 // and `loom-pi overseer install-hooks DIR`, which prints it and writes nothing. Files only.
 //
-//   node --test test/overseer.test.ts
+//   node --test test/overseer-state.test.ts
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { hookCommand, hookSnippet, mergeHooks } from "../lib/overseer.ts";
+import { hookCommand, hookSnippet, mergeHooks } from "../lib/overseerstate.ts";
 import { tmp } from "./helpers.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
