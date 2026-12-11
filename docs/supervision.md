@@ -33,6 +33,11 @@ reads, two cron watchers polling every 10 minutes.
   the lane; on lane the other lane's next message wakes it. No nudges while blocked; any wake-up ends the block;
   `loom-pi digest` shows it. In the qwen38dual lanes 95 idle stretches (78 h) ended only when someone typed into the
   pane.
+- A block is raised once, as a quiet `blocked` event (approval: a `question`), not on every call. A re-block after a
+  wake-up with no progress in between (no edit, trial, note or queue change) is the same block: it keeps its first
+  time and text (blocked-last.json holds the block a wake-up ended). One lane re-blocked 529 times in 89 h, each call a
+  `stalled` event (2,400 of 2,543 since 11-30), so `stalled` meant nothing. `stalled` is now for real stalls, and for a
+  block older than `supervise.blockStaleMin` (30 min), raised once per block.
 - Lanes and mains talk with `loom_post` (lib/mail.ts post): a request, a result, a blocker or a fact, at most 1,500
   characters (detail goes in a file it names), to some roles or all. It arrives as mail; non-urgent mail rides on the
   addressee's next wake-up, like `--wake`. Every post is logged in the mail root's posts.jsonl:

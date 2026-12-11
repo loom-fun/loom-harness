@@ -90,6 +90,10 @@ jittered 5-10 min first (lib/supervise.ts backoffMs; `retryAtMs` in transient.js
 that is timing out (qwen35 went retry, retry, compact, new session, retry in 4.5 min on 2026-11-26), and the harness's
 other nudges (continue, keep-fed, the compaction and reload resumes) wait until then too; a run that ends cancels it.
 
+Blocks (`loom_block`, lib/block.ts): one quiet `blocked` event per block, not per call; a re-block after a wake-up with
+no progress is the same block (its first time and text kept); a block older than `supervise.blockStaleMin` (30 min)
+raises one `stalled` (docs/supervision.md).
+
 **Event-driven orchestrator** (lib/orchestrator.ts, `orchestrator.enabled`, default off; `loom-pi orchestrate`). Instead
 of a long-lived session woken by timers and messages, a job wakes on the events that need judgement (question, stalled,
 stopped, kept, fix, queue-empty, ready-for-release, champion-failed, decision) and on an audit timer, at most

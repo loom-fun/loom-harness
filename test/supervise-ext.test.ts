@@ -131,6 +131,58 @@ test("loom_block on approval: raised like a question, no nudges while blocked, a
   assert.ok(!fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")), "the wake-up ends the block");
 });
 
+test("loom_block on lane: one quiet blocked event per block, not a stalled alarm per call; a re-block with no progress is the same block", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.parse("2026-12-10T10:00:00Z") });
+  try {
+    const h = harness({ supervise: { blockStaleMin: 30 } });
+    await h.fire("session_start");
+    const block = (text: string) => h.tools.loom_block.execute("b", { on: "lane", from: "native", text }, undefined, undefined, h.ctx);
+    await block("waits on native's gate for B1");
+    await block("still waiting on native's gate");
+    assert.deepEqual(h.events(), ["blocked"], "one event for the block, none per call, never stalled");
+    // A wake-up (mail from another lane) ends the block; re-blocking with nothing done in between continues it.
+    await h.fire("agent_start");
+    assert.ok(!fs.existsSync(path.join(h.cfg.stateDir, "blocked.json")));
+    mock.timers.setTime(Date.parse("2026-12-10T10:10:00Z"));
+    await block("native has not posted yet");
+    assert.deepEqual(h.events(), ["blocked"]);
+    const b = JSON.parse(fs.readFileSync(path.join(h.cfg.stateDir, "blocked.json"), "utf-8"));
+    assert.equal(b.since, "2026-12-10T10:00:00.000Z", "the block keeps its first time");
+    assert.equal(b.text, "waits on native's gate for B1");
+    assert.equal(b.calls, 3);
+    // Past blockStaleMin it is a real stall: raised once.
+    mock.timers.setTime(Date.parse("2026-12-10T10:31:00Z"));
+    await tick();
+    await tick();
+    assert.deepEqual(h.events(), ["blocked", "stalled"]);
+    assert.match(readEvents(h.cfg.stateDir).at(-1)!.text, /blocked on lane \(native\) since 12-10 10:00: waits on native's gate for B1 \(over 30 min\)/);
+    // Progress after a wake-up makes the next block a new one.
+    await h.fire("agent_start");
+    await h.fire("tool_execution_start", { toolCallId: "e1", toolName: "edit", args: { path: "a.py" } });
+    await h.fire("tool_execution_end", { toolCallId: "e1", toolName: "edit" });
+    await block("waits on native's next gate");
+    assert.deepEqual(h.events(), ["blocked", "stalled", "blocked"]);
+    // Another lane is another block.
+    await block("waits on kernels too");
+    await h.tools.loom_block.execute("c", { on: "lane", from: "kernels", text: "waits on kernels" }, undefined, undefined, h.ctx);
+    assert.deepEqual(h.events(), ["blocked", "stalled", "blocked", "blocked"]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("loom_block on approval: the same question again raises nothing new; a different one is asked", async () => {
+  const h = harness();
+  await h.fire("session_start");
+  const ask = (text: string) => h.tools.loom_block.execute("a", { on: "approval", text }, undefined, undefined, h.ctx);
+  await ask("Merge #63? Recommend yes.");
+  await h.fire("agent_start");
+  await ask("Merge #63? Recommend yes.");
+  assert.deepEqual(h.events(), ["question"]);
+  await ask("Push dev 12? Recommend yes.");
+  assert.deepEqual(h.events(), ["question", "question"]);
+});
+
 test("loom_block on halt: the box's HALT is watched, and its clearing wakes the agent", async () => {
   const remote = tmp("halt-");
   fs.writeFileSync(path.join(remote, "ssh"), `for last; do :; done\nexec bash -c "$last"\n`);

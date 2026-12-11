@@ -637,6 +637,11 @@ export interface LoomConfig {
     stallCeilingMin: number;
     /** A blocking dialog in the pane unanswered for this many seconds raises a question. */
     dialogAfterS: number;
+    /**
+     * A loom_block (lane, halt, other) older than this many minutes raises one stalled event and is flagged in the
+     * digest; younger, a block is a quiet `blocked` event, once per block (0: never stalled for its age).
+     */
+    blockStaleMin: number;
     /** Start `loom-pi scout` on a plateau or when the hottest kernel changes (needs scout.model). */
     autoScout: boolean;
     scoutEveryMin: number;
@@ -1127,6 +1132,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       stallNoProgressMin: 30,
       stallCeilingMin: 240,
       dialogAfterS: 30,
+      blockStaleMin: 30,
       autoScout: false,
       scoutEveryMin: 120,
       scoutEveryH: 6,

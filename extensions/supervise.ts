@@ -22,7 +22,7 @@ import { type LoomEvent, emitEvent, eventCursor, formatEvent, readEvents } from 
 import { withFeature } from "../lib/features.ts";
 import { formatMessage, post, standingRules, take, wakeDue } from "../lib/inbox.ts";
 import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
-import { readBlock, writeBlock } from "../lib/block.ts";
+import { endBlock, formatBlock, readBlock, recordBlock, writeBlock } from "../lib/block.ts";
 import { execFile } from "node:child_process";
 import { highValue, leadLocked, rankCandidates } from "../lib/creativity.ts";
 import { checkGuardInputs } from "../lib/doctor.ts";
@@ -306,11 +306,17 @@ export default function (piBase: ExtensionAPI) {
           haltCheckInFlight = false;
           // Exit 1: no HALT. A failed connection (255) or a timeout says nothing.
           if (err?.code !== 1 || !readBlock(c.stateDir)) return;
-          writeBlock(c.stateDir, undefined);
+          endBlock(c.stateDir, true);
           traceEmit("supervise", { phase: "halt-cleared", box: blocked.box });
           send("loom-continue", `The HALT on ${blocked.box} is cleared. You were waiting for it to: ${blocked.text.slice(0, 600)}`, "followUp");
         });
       }
+    }
+    // A block that has gone on too long is a real stall: raised once (routine blocks are only a quiet blocked event).
+    const staleMin = cfg.supervise.blockStaleMin;
+    if (blocked && blocked.on !== "approval" && staleMin > 0 && !blocked.staleReported && Date.now() - Date.parse(blocked.since) >= staleMin * 60_000) {
+      writeBlock(cfg.stateDir, { ...blocked, staleReported: true });
+      emitEvent(cfg, "stalled", `${formatBlock(blocked)} (over ${staleMin} min)`);
     }
     // "wake" messages ride on the agent's next wake-up while it waits on a trial or job (lib/inbox.ts wakeDue).
     const busy = ctxRef?.isIdle?.() === false || !!ctxRef?.hasPendingMessages?.();
@@ -477,7 +483,7 @@ export default function (piBase: ExtensionAPI) {
 
   pi.on("agent_start", () => {
     // Whatever woke the agent (an answer, mail, a job's end, a cleared halt) ends a block (loom_block).
-    if (cfg && readBlock(cfg.stateDir)) writeBlock(cfg.stateDir, undefined);
+    if (cfg) endBlock(cfg.stateDir);
     askedUser = false;
     idleBecause = undefined;
     idleSinceMs = undefined;
@@ -750,12 +756,13 @@ export default function (piBase: ExtensionAPI) {
     async execute(_id, p: any, _s, _u, ctx: any) {
       const c = cfg ?? loadConfig(ctx?.cwd ?? process.cwd());
       if (p.on === "halt" && !c.boxes.find((b) => b.name === p.box && b.safeRun)) return text(`on halt needs box: one of ${c.boxes.filter((b) => b.safeRun).map((b) => b.name).join(", ") || "(no box with a safeRun runner)"}`);
-      writeBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from, since: new Date().toISOString() });
+      // Once per block: a re-block after a wake-up with nothing done in between is the same block (lib/block.ts).
+      const { fresh } = recordBlock(c.stateDir, { on: p.on, text: String(p.text), box: p.box, from: p.from }, cfg ? mark() : "");
       if (p.on === "approval") {
         askedUser = true;
         questionOpen = true;
-        emitEvent(c, "question", String(p.text));
-      } else emitEvent(c, "stalled", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
+        if (fresh) emitEvent(c, "question", String(p.text));
+      } else if (fresh) emitEvent(c, "blocked", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
       const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message` : "when the answer arrives";
       return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. Do independent work if there is any, then end your turn.`);
     },
