@@ -36,6 +36,14 @@ export interface BoxRunRequest {
   results?: string[];
   /** Regex for the rows of that table. */
   keys?: string;
+  /** The lever this run measures (the name a loom_note kind lever uses), for box-runs.jsonl (lib/boxruns.ts). */
+  lever?: string;
+  /** What the run is: screen, gate, guard, profile, release, fill or other (default). */
+  stage?: string;
+  /** The job's meta file (job_start): its phases are stamped there as they happen. */
+  jobMeta?: string;
+  /** The job's log, for the record. */
+  log?: string;
 }
 
 export const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

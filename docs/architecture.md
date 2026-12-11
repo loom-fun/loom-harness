@@ -325,6 +325,20 @@ and a python script's arguments: when the script uses argparse it runs once with
 and types before it reaches `--help`, and a script without argparse is never run by the check. Paths with `$VAR` or
 globs are not checked. Why: 460 runs failed after waiting, e.g. 136 min then `venv03-sqtt/bin/python3: No such file`,
 70 min then a missing perf.py, 82 min then `invalid choice: 'code'` (neon C2).
+**The box-run record** (lib/boxruns.ts; always on). Every box-run ends with one row in `.loom-distro/box-runs.jsonl`:
+tag, box, devices, who, `lever` and `stage` (job_start's optional `lever` and `stage`: screen, gate, guard, profile,
+release, other; fill for background fill), priority, exit code and verdict, `phases` (ISO times), `waitS` (queued to
+acquired), `gpuS` (acquired to released), the result globs and the job log. box-run stamps `queued`, `acquired` and
+`released` itself, into the job's meta as they happen too (`phases` in jobs/NAME.meta); a run adds its own phases by
+printing `LOOM_PHASE NAME EPOCH_S` (or an ISO time), e.g. `echo "LOOM_PHASE server-ready $(date +%s)"`, with the names
+`server-ready`, `measure-start` and `measure-end` (read from the log when the run ends; a marker without a time is
+listed in `marked`). Preflight refusals are rows too (no `acquired`). A separate file, not experiments.jsonl: that
+ledger's rows are trial-runner trials and notes (lib/ledger.ts), a run is not a trial; a `loom_note kind: lever` links to
+runs by the same lever name. `loom-pi gpu usage [--hours 24] [WS...]` adds the rows of this and the named workspaces up
+per box: busy % (union of holds), runs and failures, wait and hold hours, empty-queue minutes (no run held or queued),
+and hold spent before `server-ready`/`measure-start` (boot, load, warm-up) where marked. Why: since 11-30 no lane wrote
+a trial row, so stage, GPU time, lock wait and verdict were only in prose, and the boot share of a hold could not be
+measured (opus P9, P4 step 1).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

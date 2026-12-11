@@ -55,7 +55,46 @@ function ssh(remote, { tries = 1, quiet = false } = {}) {
   }
 }
 
+// The run's phases (lib/boxruns.ts): queued, acquired, released here; the run's own LOOM_PHASE markers from its log.
+const { appendBoxRun, phaseMarkers, STAGES } = await import("../lib/boxruns.ts");
+const phases = {};
+let marked = [];
+let runOut = "";
+let lock;
+let screenRow;
+// Into the job's meta too (where a run is: queued, acquired, ...), when job_start passed its path.
+const writeMeta = () => {
+  if (!req.jobMeta) return;
+  try {
+    const m = JSON.parse(fs.readFileSync(req.jobMeta, "utf-8"));
+    fs.writeFileSync(req.jobMeta, JSON.stringify({ ...m, phases: { ...m.phases, ...phases } }));
+  } catch {
+    // no meta (run by hand)
+  }
+};
+const stamp = (name) => {
+  phases[name] = new Date().toISOString();
+  writeMeta();
+};
 const finish = (rc, extra = "") => {
+  if (lock && !phases.released) {
+    lock.release();
+    stamp("released");
+  }
+  const own = phaseMarkers(runOut);
+  Object.assign(phases, own.phases);
+  marked = own.marked;
+  if (Object.keys(own.phases).length) writeMeta();
+  const span = (a, b) => (phases[a] && phases[b] ? Math.max(0, Math.round((Date.parse(phases[b]) - Date.parse(phases[a])) / 1000)) : 0);
+  try {
+    appendBoxRun(cfg.stateDir, {
+      ts: new Date().toISOString(), tag: req.tag, box: boxName, ...(devices ? { devices } : {}), who: req.who, ...(req.lever ? { lever: req.lever } : {}),
+      stage: STAGES.includes(req.stage) ? req.stage : "other", priority: req.priority, exit: rc, verdict: br.describeExit(rc), phases, ...(marked.length ? { marked } : {}),
+      waitS: span("queued", "acquired"), gpuS: span("acquired", "released"), ...(req.results?.length ? { results: req.results } : {}), ...(req.log ? { log: req.log } : {}), ...(screenRow ? { screen: screenRow } : {}),
+    });
+  } catch (e) {
+    say(`could not record the run in box-runs.jsonl: ${e.message}`);
+  }
   say(`${req.tag}: ${br.describeExit(rc)}${extra}`);
   process.exit(rc);
 };
@@ -72,7 +111,7 @@ if (req.dryRun) {
 // 2. The box's queue: the harness GPU lock for this box (or its device), by priority (loom-pi gpu status BOX shows it).
 // A short run (boxRun.shortS) goes ahead of longer ones of its priority; a lane's queued runs are capped per device.
 const short = !!req.timeoutS && req.timeoutS <= cfg.boxRun.shortS;
-let lock;
+stamp("queued");
 try {
   lock = await acquire(
     cfg.stateDir,
@@ -85,6 +124,7 @@ try {
   say(e.message);
   finish(7, "; queue it again when one of them has started");
 }
+stamp("acquired");
 let rc = 1;
 try {
   // 3. A detached run, then wait for it; a dropped connection does not lose it.
@@ -101,11 +141,13 @@ try {
       break;
     }
     process.stdout.write(w.out);
+    runOut = w.out;
     rc = w.code;
     break;
   }
 } finally {
   lock.release();
+  stamp("released");
 }
 
 // The run's result files as a table, last in the output, so the job's end message carries it (lib/results.ts).

@@ -84,13 +84,14 @@ usage:
                               --once runs one round now; otherwise starts the scheduled loop (job supervise-research)
   loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority P] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait S]
               [--hold-min N] | acquire GPU --purpose TEXT [lock options] | unlock|release GPU ID | run GPU [lock options] -- CMD...
-              | halt-clear BOX --reason TEXT
+              | halt-clear BOX --reason TEXT | usage [--hours N] [WS...]
                               one lock per GPU (lib/gpulock.ts; GPU:DEV for a box's device): waiters by priority
                               (trial, quality, replay, other) then first come; lock follows --pid (default: the calling
                               shell), or with --hold-min outlives it for N minutes; acquire waits for its turn and then
                               holds it N (--hold-min, default 240) minutes or until release (lock-only machines such as
                               gpuLocks.lockOnly: run it as a job, its end says you hold it); run holds it for CMD;
-                              halt-clear: a box runner's HALT, after a health check (lib/boxrun.ts)
+                              halt-clear: a box runner's HALT, after a health check (lib/boxrun.ts); usage: per box
+                              from box-runs.jsonl, busy %, wait/hold hours, empty-queue minutes (lib/boxruns.ts)
   loom-pi lint PKG [--vs PKG | --all]
                               the static lint of a built package (lib/lint.ts): concurrent write/read hazards and
                               approximate math; findings new vs --vs (default: the champion's package), or --all;
@@ -899,6 +900,17 @@ export async function main(argv) {
     if (sub === "status") {
       assertGpuEnabled(cfg, base);
       return void console.log(G.formatGpuLocks(cfg.stateDir, gpu ? [gpu] : names, Date.now(), (g) => boxDevices(cfg, g)).join("\n"));
+    }
+    if (sub === "usage") {
+      // Per box from box-runs.jsonl (lib/boxruns.ts): busy %, wait and hold, empty-queue minutes; WS... adds other
+      // workspaces sharing the boxes (their rows are their own).
+      const B = await import("../lib/boxruns.ts");
+      const o = options(opts.rest.slice(1), ["--hours"], []);
+      const hours = Number(o["--hours"]?.[0] ?? 24);
+      const dirs = [cfg.stateDir, ...o._.map((w) => loadConfig(path.resolve(cwd, w)).stateDir)];
+      const rows = [...new Set(dirs)].flatMap((d) => B.readBoxRuns(d));
+      const to = Date.now();
+      return void console.log(B.formatBoxUsage(B.boxUsage(rows, to - hours * 3_600_000, to), hours).join("\n"));
     }
     if (sub === "halt-clear") {
       // A person's call (lib/boxrun.ts): show the halt, check the box's health, then move HALT aside with who and why.

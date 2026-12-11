@@ -29,6 +29,8 @@ export interface JobMeta {
   gpu?: boolean;
   /** Its process tag (lib/proctag.ts). */
   tag?: string;
+  /** A box-run's phases so far (queued, acquired, released, the run's own markers; lib/boxruns.ts). */
+  phases?: Record<string, string>;
 }
 
 export type JobState = "running" | "done" | "failed" | "lost" | "unknown";

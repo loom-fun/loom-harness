@@ -225,3 +225,40 @@ test("deep preflight steps: cd carries to relative paths; dynamic paths and an u
   ]);
   assert.deepEqual(preflightSteps("cd $D && python3 x.py && bash /abs/y.sh $ARG; python3 -m pytest"), [{ kind: "cd" }, { kind: "script", path: "/abs/y.sh" }]);
 });
+
+test("the record: every run appends a row to box-runs.jsonl with its phases, lever, stage, wait and GPU seconds; its job meta gets the phases", () => {
+  const { ws, remote } = world();
+  fs.writeFileSync(path.join(remote, "gate.sh"), 'echo "LOOM_PHASE server-ready 1765400000"\necho "LOOM_PHASE measure-start 2025-12-10T21:00:00Z"\necho LOOM_PHASE measure-end\necho dec=1\n');
+  const meta = path.join(ws, "job.meta");
+  fs.writeFileSync(meta, JSON.stringify({ name: "g", cmd: "x", startedAt: new Date().toISOString() }));
+  assert.equal(run(ws, { cmd: `bash ${remote}/gate.sh`, lever: "hc_fused_cdu_le16", stage: "gate", jobMeta: meta, results: ["/x/*.json"] }).status, 0);
+  assert.equal(run(ws, { cmd: `bash ${remote}/missing.sh`, stage: "nonsense" }).status, 3);
+  const rows = fs.readFileSync(path.join(ws, ".loom-distro", "box-runs.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(rows.length, 2);
+  const [ok, pre] = rows;
+  assert.deepEqual([ok.tag, ok.box, ok.lever, ok.stage, ok.exit, ok.verdict, ok.results], ["t1", "dualrig", "hc_fused_cdu_le16", "gate", 0, "done", ["/x/*.json"]]);
+  assert.deepEqual(Object.keys(ok.phases).sort(), ["acquired", "measure-start", "queued", "released", "server-ready"]);
+  assert.equal(ok.phases["server-ready"], new Date(1765400000 * 1000).toISOString());
+  assert.deepEqual(ok.marked, ["measure-end"], "a marker without a time is listed, not timed");
+  assert.ok(ok.waitS >= 0 && ok.gpuS >= 0);
+  assert.deepEqual([pre.stage, pre.exit, pre.gpuS, pre.phases.acquired], ["other", 3, 0, undefined], "a preflight refusal is recorded, never acquired");
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(meta, "utf-8")).phases).sort(), ["acquired", "measure-start", "queued", "released", "server-ready"]);
+});
+
+test("box usage: busy %, wait/hold and empty-queue minutes per box over a window, across workspaces", async () => {
+  const { boxUsage, formatBoxUsage } = await import("../lib/boxruns.ts");
+  const t0 = Date.parse("2026-12-10T00:00:00Z");
+  const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+  const row = (box: string, q: number, a: number | undefined, r: number, exit = 0, ready?: number) => ({
+    ts: at(r), tag: "x", box, who: "w", stage: "other" as const, priority: "trial", exit, verdict: "", waitS: a === undefined ? 0 : (a - q) * 60, gpuS: a === undefined ? 0 : (r - a) * 60,
+    phases: { queued: at(q), ...(a !== undefined ? { acquired: at(a) } : {}), released: at(r), ...(ready !== undefined ? { "server-ready": at(ready) } : {}) },
+  });
+  // dualrig over 0..120 min: held 10-40 (one run waited 5 min from 5) and 30-60 on another device (overlap 30-40), queue
+  // empty 0-5 and 60-120; a preflight refusal at 90 has no hold.
+  const rows = [row("dualrig", 5, 10, 40, 0, 15), row("dualrig", 30, 30, 60, 1), row("dualrig", 90, undefined, 90, 3), row("rig3", 0, 0, 120)];
+  const u = boxUsage(rows, t0, t0 + 120 * 60_000);
+  const g = u.find((x) => x.box === "dualrig")!;
+  assert.deepEqual([g.runs, g.failed, g.busyPct, g.waitH, g.holdH, g.emptyMin, g.bootH], [3, 2, 41.7, 0.08, 1, 65, 0.08]);
+  assert.equal(u.find((x) => x.box === "rig3")!.busyPct, 100);
+  assert.match(formatBoxUsage(u, 2).join("\n"), /dualrig: busy 41\.7%, 3 runs \(2 failed\), wait 0\.08 h \/ hold 1 h \(0\.1x\), empty queue 65 min, boot before ready 0\.08 h/);
+});
