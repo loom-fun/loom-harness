@@ -167,6 +167,14 @@ export interface TryInput {
   exact?: boolean;
   /** Set by the harness for a stack trial: the parked entries it measures together (lib/stack.ts). */
   stack?: string[];
+  /** A loom_submit candidate (docs/submit.md): the recipe it runs. Such items are scripts/submit-run.mjs's, never trial-run's. */
+  recipe?: string;
+  /** loom_submit: the lever's family, for doors and rules. */
+  family?: string;
+  /** loom_submit: free notes kept with the result. */
+  notes?: string;
+  /** loom_submit: the most bench pairs to run (the recipe's looks up to it, then it). */
+  pairs?: number;
 }
 
 export interface StageRecord {

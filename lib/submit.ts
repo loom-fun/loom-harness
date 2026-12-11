@@ -16,10 +16,10 @@ import { enqueue, inFlight } from "./queue.ts";
 import { emitEvent } from "./events.ts";
 import { holdsWork, pausedText } from "./pause.ts";
 import { streakBlock } from "./streak.ts";
-import { type TryInput, findRepeat, focusError, freeze, preTrialRefusal, trialHash, withChampionEnv } from "./trial.ts";
+import { type Frozen, type TryInput, findRepeat, focusError, freeze, preTrialRefusal, trialHash, withChampionEnv } from "./trial.ts";
 import { syncLeverGoals } from "./levergoals.ts";
 import { parkUnderMde } from "./stack.ts";
-import { readState } from "./state.ts";
+import { readState, updateState } from "./state.ts";
 import { championEnv, formatEnvDiff } from "./envmerge.ts";
 import { findPriorAttempts, formatPriorAttempts } from "./closeddoors.ts";
 import { formatQueueDepth, queueDepthPerGpu } from "./fleetrunner.ts";
@@ -134,5 +134,78 @@ export async function submitTrial(d: SubmitDeps, input: TryInput): Promise<Submi
     kind: "queued",
     trial: frozen.trial,
     text: `${frozen.trial} ${input.lever}: ${ahead ? `queued behind ${flight[flight.length - 1].frozen.trial}` : "started"} with the source as it is now, ${frozen.envDiff ? formatEnvDiff(frozen.envDiff, championEnv(d.ledger, readState(d.cfg.stateDir).champion)) : "env as given"}. The result will arrive as a message.${eta}${waitNote} (${depthLine}).${priorNote ? `\n${priorNote}` : ""}\n${WHILE_YOU_WAIT}`,
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* loom_submit (docs/submit.md): the same front, a recipe instead of the trial runner          */
+
+/** At most this many loom_submit candidates in flight (one running, the rest queued back to back). */
+export const SUBMIT_MAX_IN_FLIGHT = 4;
+
+export interface SubmitRecipeDeps {
+  cfg: LoomConfig;
+  ledger: Ledger;
+  git: Git;
+  run: import("./exec.ts").Runner;
+  startRunner: () => void;
+  now?: () => number;
+}
+
+/**
+ * Queue a candidate for its recipe: loom_try's refusals (pause, idea and lead rules, the same-failure streak), a
+ * repeat of a measured candidate, a no-op, then freeze (the work tree as a snapshot, or the given commit) and enqueue
+ * for scripts/submit-run.mjs. Never measures anything itself.
+ */
+export async function submitRecipe(d: SubmitRecipeDeps, input: TryInput & { recipe: string }, commit?: string): Promise<Submitted> {
+  const { parseRecipe, calibrationKey } = await import("./recipe.ts");
+  const parsed = parseRecipe(d.cfg, input.recipe);
+  if ("errors" in parsed) return { kind: "refused", text: `Not submitted: ${parsed.errors.join("; ")}.` };
+  input = withChampionEnv(d.cfg.stateDir, d.ledger, input) as TryInput & { recipe: string };
+  const paused = holdsWork(d.cfg.stateDir);
+  if (paused) return { kind: "refused", text: `Not submitted: ${pausedText(paused)}. Nothing was changed; end your turn.` };
+  const pre = preTrialRefusal(d.ledger, d.cfg, input);
+  if (pre) return { kind: "refused", text: `Not submitted: ${pre}. Nothing was changed.` };
+  const blocked = streakBlock(d.ledger, d.cfg.rules.streak);
+  if (blocked) {
+    emitEvent(d.cfg, "plateau", blocked.slice(0, 400));
+    return { kind: "refused", text: blocked };
+  }
+  const flight = inFlight(d.cfg.stateDir);
+  const mine = flight.filter((i) => !!i.input.recipe);
+  if (mine.length >= SUBMIT_MAX_IN_FLIGHT) return { kind: "full", text: `${mine.length} candidates are already in flight (${mine.map((i) => `${i.frozen.trial} ${i.input.lever}`).join("; ")}). Their verdicts arrive as messages; prepare the next change meanwhile.` };
+  const champ = readState(d.cfg.stateDir).champion;
+  const salt = JSON.stringify([...Object.entries(input.env ?? {}).sort(), ["(recipe)", input.recipe]]);
+  let hash: string;
+  if (commit) {
+    const tree = await d.run("git", ["rev-parse", "--verify", "-q", `${commit}^{tree}`], { cwd: d.cfg.workspace });
+    if (tree.code !== 0) return { kind: "refused", text: `Not submitted: ${commit} is not a commit in ${d.cfg.workspace}.` };
+    hash = (await import("node:crypto")).createHash("sha256").update(`${tree.stdout.trim()}\0${salt}`).digest("hex");
+  } else {
+    const noEnvChange = Object.keys(input.envDiff?.set ?? {}).length === 0 && (input.envDiff?.removed ?? []).length === 0;
+    if (champ?.commit && noEnvChange && !(await d.git.differing(champ.commit)).length) return { kind: "refused", text: `No-op: the source in scope and the env knobs are identical to champion ${champ.label}. Nothing was queued.` };
+    hash = await d.git.sourceHash(salt);
+  }
+  const repeat = findRepeat(d.ledger, hash, flight.map((i) => ({ trial: i.frozen.trial, hash: i.frozen.hash })), champ?.label);
+  if (repeat) return { kind: "repeat", text: `Repeat: this exact source, env and recipe was ${repeat}. Change something before submitting again.` };
+  let frozen: Frozen;
+  if (commit) {
+    const st = updateState(d.cfg.stateDir, (s) => {
+      s.trialSeq = (s.trialSeq ?? 0) + 1;
+    });
+    const trial = `t${st.trialSeq}`;
+    const full = (await d.run("git", ["rev-parse", "--verify", "-q", `${commit}^{commit}`], { cwd: d.cfg.workspace })).stdout.trim();
+    await d.git.setRef(`refs/loom-distro/trials/${trial}`, full);
+    const head = await d.git.parent(full);
+    frozen = { trial, hash, commit: full, ...(head ? { head } : {}), env: input.env ?? {}, ...(input.envDiff ? { envDiff: input.envDiff } : {}), submittedAt: new Date((d.now ?? Date.now)()).toISOString(), ...(st.champion ? { base: { label: st.champion.label, commit: st.champion.commit } } : {}) };
+  } else frozen = await freeze(d, input, hash, d.now ?? Date.now);
+  enqueue(d.cfg.stateDir, { frozen, input });
+  d.startRunner();
+  const prior = d.cfg.closedDoors.enabled ? formatPriorAttempts(findPriorAttempts(d.cfg, { lever: input.lever, knobs: frozen.envDiff?.set, text: `${input.lever} ${input.family ?? ""} ${input.hypothesis ?? ""}` })) : "";
+  const ahead = mine.length;
+  return {
+    kind: "queued",
+    trial: frozen.trial,
+    text: `${frozen.trial} ${input.lever}: queued for recipe ${input.recipe} on ${calibrationKey(parsed.recipe)}${ahead ? `, behind ${ahead}` : ""} (${commit ? `commit ${frozen.commit.slice(0, 10)}` : "the work tree as it is now"}). The verdict arrives as a message; infra failures are retried without you. Keep the next candidate coming: 2-3 queued keeps the machine busy.${prior ? `\n${prior}` : ""}`,
   };
 }

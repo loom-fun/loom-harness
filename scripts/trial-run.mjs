@@ -203,7 +203,7 @@ const dropGpu = () => {
 };
 // Fair placement (lib/runnerfair.ts): an idle runner lingers for trial.runnerLingerMin, and the one idle longest takes
 // the next trial.
-const mine = () => queued(cfg.stateDir).filter((it) => eligible(local, it.input, gpuName));
+const mine = () => queued(cfg.stateDir).filter((it) => !it.input.recipe && eligible(local, it.input, gpuName));
 const lingerMs = (cfg.trial.runnerLingerMin ?? 0) * 60_000;
 const stop = () => holdsWork(cfg.stateDir) || stale() || dirty() || boxDisabledOnDisk();
 const next = async () => {
@@ -233,7 +233,8 @@ const next = async () => {
       dropGpu();
     }
   }
-  const item = stale() ? undefined : takeNext(cfg.stateDir, process.pid, (it) => eligible(local, it.input, gpuName));
+  // A loom_submit candidate (input.recipe) is submit-run.mjs's, never this runner's.
+  const item = stale() ? undefined : takeNext(cfg.stateDir, process.pid, (it) => !it.input.recipe && eligible(local, it.input, gpuName));
   return item;
 };
 // A box runner first checks that the box can run what a winning trial needs there (commands.boxPreflight): an
@@ -297,7 +298,7 @@ for (;;) {
     }
     // Keep the local spread-gate worker alive while a remote box has an active trial so it picks up postGate()
     // in parallel instead of exiting before the box finishes build/perf.
-    if (!boxName && local.trial.spread?.enabled && cfg.commands.gate && !stop() && liveRunning(cfg.stateDir).length > 0) {
+    if (!boxName && local.trial.spread?.enabled && cfg.commands.gate && !stop() && liveRunning(cfg.stateDir).some((i) => !i.input.recipe)) {
       idleSince = Date.now();
       await new Promise((r) => setTimeout(r, 5000));
       continue;
