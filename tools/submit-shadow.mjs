@@ -7,7 +7,7 @@
 //        [--title TEXT] [--json] WORKSPACE...
 //
 // --converters: a module exporting `converters` (lib/shadow.ts Converter), e.g.
-// templates/recipes/qwen4/shadow-converters.mjs. --recipe: a JSON file with `recipes` (or a loom-distro.json), and the
+// templates/recipes/qwen4/shadow-converters.mjs. --recipe: a JSON file with `submit.recipes` (or a loom-distro.json), and the
 // recipe key (default: "default") whose bench.primary and keep rule are replayed.
 
 import * as fs from "node:fs";
@@ -37,9 +37,10 @@ if (!convFiles.length || !recipeArg || !workspaces.length) {
 const converters = [];
 for (const f of convFiles) converters.push(...(await import(pathToFileURL(path.resolve(f)).href)).converters);
 const [recipePath, key = "default"] = recipeArg.split(/:(?=[^\\/]+$)/);
-const recipe = JSON.parse(fs.readFileSync(recipePath, "utf-8")).recipes?.[key];
+const recipeJson = JSON.parse(fs.readFileSync(recipePath, "utf-8"));
+const recipe = (recipeJson.submit?.recipes ?? recipeJson.recipes)?.[key];
 if (!recipe) {
-  console.error(`no recipes.${key} in ${recipePath}`);
+  console.error(`no submit.recipes.${key} in ${recipePath}`);
   process.exit(2);
 }
 const rule = ruleFromRecipe(recipe);

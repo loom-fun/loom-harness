@@ -1,61 +1,129 @@
 {
-  "_doc": "qwen4 loom_submit recipes (docs/submit.md; README.md next to this file). Copy the \"recipes\" block into the workspace's loom-distro.json, set \"box\" to your machines, and fill the placeholders that are not loom_submit's own ({remoteRoot}, {skillsRoot}, {paramSrc}, {tokenizer}, {probeScript}, {loomServe}, {stageSsh}, {stageShip}, {stageExec}, {remoteSrc}) from the box's vars (boxes[].vars, or cli.machines[box].vars for a cli machine).",
-  "recipes": {
-    "default": {
-      "transport": "boxjob",
-      "box": "box-a",
-      "stage": "bash submit/qwen4/stage.sh ssh --ssh '{stageSsh}' --commit {commit} --dest {candDir} --param-src {paramSrc} --tokenizer {tokenizer}",
-      "candDir": "{remoteRoot}/submit/{lane}/{commit}",
-      "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",
-      "bench": {
-        "cmd": "{python} {championDir}/submit/qwen4_abba.py --champion {championDir} --candidate {candDir} --out {out} --pairs {pairs} --offset {offset} --python {python} --loom-serve {venv}/bin/loom-serve --skills-root {skillsRoot} --pool-backing fixed {candEnv}",
-        "looks": [2, 4],
-        "metrics": [
-          "decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool",
-          "decode_tps_short_sampled", "decode_tps_2k_sampled", "decode_tps_32k_sampled", "decode_tps_code_sampled", "decode_tps_math_sampled", "decode_tps_tool_sampled",
-          "c4_agg_tps", "c4_agg_tps_sampled", "prefill_tps_1k", "prefill_tps_2k", "prefill_tps_8k", "prefill_tps_16k", "prefill_tps_32k"
+  "_doc": "qwen4 loom_submit recipes (docs/submit.md; README.md next to this file). Copy the \"submit\" block into the workspace's loom-distro.json, set \"box\" to your machines, and fill the placeholders that are not loom_submit's own ({remoteRoot}, {skillsRoot}, {paramSrc}, {tokenizer}, {probeScript}, {loomServe}, {stageSsh}, {stageShip}, {stageExec}, {remoteSrc}) from the box's vars (boxes[].vars, or cli.machines[box].vars for a cli machine).",
+  "submit": {
+    "recipes": {
+      "default": {
+        "transport": "boxjob",
+        "box": "box-a",
+        "stage": "bash submit/qwen4/stage.sh ssh --ssh '{stageSsh}' --commit {commit} --dest {candDir} --param-src {paramSrc} --tokenizer {tokenizer}",
+        "candDir": "{remoteRoot}/submit/{lane}/{commit}",
+        "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",
+        "bench": {
+          "cmd": "{python} {championDir}/submit/qwen4_abba.py --champion {championDir} --candidate {candDir} --out {out} --pairs {pairs} --offset {offset} --python {python} --loom-serve {venv}/bin/loom-serve --skills-root {skillsRoot} --pool-backing fixed {candEnv}",
+          "looks": [
+            2,
+            4
+          ],
+          "metrics": [
+            "decode_tps_short",
+            "decode_tps_2k",
+            "decode_tps_32k",
+            "decode_tps_code",
+            "decode_tps_math",
+            "decode_tps_tool",
+            "decode_tps_short_sampled",
+            "decode_tps_2k_sampled",
+            "decode_tps_32k_sampled",
+            "decode_tps_code_sampled",
+            "decode_tps_math_sampled",
+            "decode_tps_tool_sampled",
+            "c4_agg_tps",
+            "c4_agg_tps_sampled",
+            "prefill_tps_1k",
+            "prefill_tps_2k",
+            "prefill_tps_8k",
+            "prefill_tps_16k",
+            "prefill_tps_32k"
+          ],
+          "primary": [
+            "decode_tps_short",
+            "decode_tps_2k",
+            "decode_tps_code"
+          ],
+          "lowerIsBetter": []
+        },
+        "gates": [
+          {
+            "name": "full50",
+            "cmd": "{python} {championDir}/submit/qwen4_gate.py full50 --pkg {candDir} --scripts {championDir}/scripts --python {python} --loom-serve {venv}/bin/loom-serve --pool-backing fixed --probe-script {probeScript} --out {out}",
+            "timeoutS": 3600
+          }
         ],
-        "primary": ["decode_tps_short", "decode_tps_2k", "decode_tps_code"],
-        "lowerIsBetter": []
-      },
-      "gates": [
-        {
-          "name": "full50",
-          "cmd": "{python} {championDir}/submit/qwen4_gate.py full50 --pkg {candDir} --scripts {championDir}/scripts --python {python} --loom-serve {venv}/bin/loom-serve --pool-backing fixed --probe-script {probeScript} --out {out}",
-          "timeoutS": 3600
+        "keep": {
+          "noiseFloorPct": 0.5,
+          "maxRegressPct": 2,
+          "requireGates": [
+            "full50"
+          ]
+        },
+        "retries": 2,
+        "timeoutS": {
+          "stage": 900,
+          "check": 600,
+          "bench": 3600
         }
-      ],
-      "keep": { "noiseFloorPct": 0.5, "maxRegressPct": 2, "requireGates": ["full50"] },
-      "retries": 2,
-      "timeoutS": { "stage": 900, "check": 600, "bench": 3600 }
-    },
-    "windows": {
-      "transport": "cli",
-      "box": "win-1",
-      "stage": "bash submit/qwen4/stage.sh cli --ship '{stageShip}' --exec '{stageExec}' --src '{remoteSrc}' --commit {commit} --dest '{candDir}' --param-src '{paramSrc}' --tokenizer '{tokenizer}'",
-      "candDir": "{remoteRoot}\\submit\\{lane}\\{commit}",
-      "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",
-      "bench": {
-        "cmd": "& '{python}' '{championDir}\\submit\\qwen4_abba.py' --champion '{championDir}' --candidate '{candDir}' --out '{remoteRoot}\\out\\{trial}-{offset}' --pairs {pairs} --offset {offset} --python '{python}' --loom-serve '{loomServe}' --skills-root '{skillsRoot}' --pool-backing elastic {candEnv}",
-        "looks": [3, 6],
-        "metrics": [
-          "decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool",
-          "decode_tps_short_sampled", "decode_tps_2k_sampled", "decode_tps_32k_sampled", "decode_tps_code_sampled", "decode_tps_math_sampled", "decode_tps_tool_sampled",
-          "c4_agg_tps", "c4_agg_tps_sampled", "prefill_tps_1k", "prefill_tps_2k", "prefill_tps_8k", "prefill_tps_16k", "prefill_tps_32k"
+      },
+      "windows": {
+        "transport": "cli",
+        "box": "win-1",
+        "stage": "bash submit/qwen4/stage.sh cli --ship '{stageShip}' --exec '{stageExec}' --src '{remoteSrc}' --commit {commit} --dest '{candDir}' --param-src '{paramSrc}' --tokenizer '{tokenizer}'",
+        "candDir": "{remoteRoot}\\submit\\{lane}\\{commit}",
+        "check": "python3 submit/qwen4/qwen4_gate.py check_pkg --pkg pkg --scripts scripts",
+        "bench": {
+          "cmd": "& '{python}' '{championDir}\\submit\\qwen4_abba.py' --champion '{championDir}' --candidate '{candDir}' --out '{remoteRoot}\\out\\{trial}-{offset}' --pairs {pairs} --offset {offset} --python '{python}' --loom-serve '{loomServe}' --skills-root '{skillsRoot}' --pool-backing elastic {candEnv}",
+          "looks": [
+            3,
+            6
+          ],
+          "metrics": [
+            "decode_tps_short",
+            "decode_tps_2k",
+            "decode_tps_32k",
+            "decode_tps_code",
+            "decode_tps_math",
+            "decode_tps_tool",
+            "decode_tps_short_sampled",
+            "decode_tps_2k_sampled",
+            "decode_tps_32k_sampled",
+            "decode_tps_code_sampled",
+            "decode_tps_math_sampled",
+            "decode_tps_tool_sampled",
+            "c4_agg_tps",
+            "c4_agg_tps_sampled",
+            "prefill_tps_1k",
+            "prefill_tps_2k",
+            "prefill_tps_8k",
+            "prefill_tps_16k",
+            "prefill_tps_32k"
+          ],
+          "primary": [
+            "decode_tps_short",
+            "decode_tps_2k",
+            "decode_tps_code"
+          ],
+          "lowerIsBetter": []
+        },
+        "gates": [
+          {
+            "name": "full50",
+            "cmd": "& '{python}' '{championDir}\\submit\\qwen4_gate.py' full50 --pkg '{candDir}' --scripts '{championDir}\\scripts' --python '{python}' --loom-serve '{loomServe}' --pool-backing elastic --probe-script '{probeScript}' --out '{remoteRoot}\\out\\{trial}-gate'",
+            "timeoutS": 3600
+          }
         ],
-        "primary": ["decode_tps_short", "decode_tps_2k", "decode_tps_code"],
-        "lowerIsBetter": []
-      },
-      "gates": [
-        {
-          "name": "full50",
-          "cmd": "& '{python}' '{championDir}\\submit\\qwen4_gate.py' full50 --pkg '{candDir}' --scripts '{championDir}\\scripts' --python '{python}' --loom-serve '{loomServe}' --pool-backing elastic --probe-script '{probeScript}' --out '{remoteRoot}\\out\\{trial}-gate'",
-          "timeoutS": 3600
+        "keep": {
+          "noiseFloorPct": 0.5,
+          "maxRegressPct": 2,
+          "requireGates": [
+            "full50"
+          ]
+        },
+        "retries": 2,
+        "timeoutS": {
+          "stage": 1800,
+          "check": 600,
+          "bench": 5400
         }
-      ],
-      "keep": { "noiseFloorPct": 0.5, "maxRegressPct": 2, "requireGates": ["full50"] },
-      "retries": 2,
-      "timeoutS": { "stage": 1800, "check": 600, "bench": 5400 }
+      }
     }
   }
 }

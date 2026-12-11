@@ -400,7 +400,8 @@ The runner (lib/submitrun.ts) runs the recipe's steps as StepRequests through a 
 this machine under the local GPU lock; safeRun, the box-run path; boxjob, the box-job path with a script preflight; a
 CLI transport for machines driven by an external tool): stage on this machine (the champion once per commit and
 machine), build, check, a reject-only screen, the bench in looks with `{pairs}`/`{offset}` (lib/pairs.ts parses its
-`LOOM_PAIR` lines into decide()'s rounds; judgeLook keeps only when every primary metric is better), gates only for a
+`LOOM_PAIR` lines into decide()'s rounds; lib/submitverdict.ts judgeLook keeps only when every primary metric is
+better and vetoes only a confident regression), gates only for a
 keep (`LOOM_GATE` lines), a profile after a keep. A failed step goes through the failure table (lib/submitclass.ts):
 infra reruns the step up to `retries` (backoff `retryWaitS` x the retry), compile/runtime/test go to the lane with the
 first error and the tail, a halt is never retried; a failing bench, screen or gate is run once on the champion first
@@ -496,12 +497,12 @@ another project's.
 rule is replayed over the lane's own past A/B results without running anything and compared with what the lane decided
 by hand. Each `loom_note kind:lever` row names its evidence files; per-project converters (`--converters`, a module
 exporting `converters`: `pairs(json, file)`, `gate(json, file)`, `related(file)`; the qwen4 ones are in
-templates/recipes/qwen4/shadow-converters.mjs) turn a file into pairs or a gate result; the verdict is decide() plus the
-recipe's `keep` (every primary metric resolved better, nothing down more than `maxRegressPct`, required gates; a metric
-set without the recipe's primaries is judged on all its own metrics). The report counts agreement under that rule,
+templates/recipes/qwen4/shadow-converters.mjs) turn a file into pairs or a gate result; the verdict is loom_submit's own
+(lib/submitverdict.ts judgeLook at the last look: every primary metric resolved better, no confident regression beyond
+`maxRegressPct`, required gates; a metric set without the recipe's primaries is judged on all its own metrics; past
+files declare no metric direction, so names the trial runner reads as lower-is-better count as such). The report counts agreement under that rule,
 under decide() alone and under the lanes' rule of thumb (every pair up), and lists every disagreement and every lever the
-rule would have left inconclusive, with its numbers. `recipeVerdict` is a local reading of docs/submit.md's verdict; the
-replay should call loom_submit's own verdict function once it exists.
+rule would have left inconclusive, with its numbers.
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then

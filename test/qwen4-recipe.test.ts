@@ -32,7 +32,7 @@ const fixtureOut = () => {
 const OWN = new Set(["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv"]);
 
 test("recipe.json: both recipes are complete, their metrics and gates agree, and every placeholder is filled by someone", () => {
-  const { recipes } = recipeFile;
+  const { recipes } = recipeFile.submit;
   assert.deepEqual(Object.keys(recipes).sort(), ["default", "windows"]);
   const linux = example.boxes.map((b: any) => b.name);
   for (const [key, r] of Object.entries<any>(recipes)) {
@@ -79,7 +79,7 @@ test("bench adapter: recorded perf.py outputs become one LOOM_PAIR per pair, in 
   for (const k of ["decode_tps_short", "decode_tps_2k", "decode_tps_32k", "decode_tps_code", "decode_tps_math", "decode_tps_tool", "decode_tps_short_sampled", "decode_tps_32k_sampled", "c4_agg_tps", "c4_agg_tps_sampled", "prefill_tps_1k", "prefill_tps_8k", "prefill_tps_32k"]) assert.ok(keys.includes(k), k);
   assert.deepEqual(Object.keys(pairs[0].candidate).sort(), keys, "both arms report the same metrics");
   assert.ok(keys.every((k) => higherIsBetter(k)), "every metric reads as higher is better (no trailing _s, _ms)");
-  const metrics = recipeFile.recipes.default.bench.metrics;
+  const metrics = recipeFile.submit.recipes.default.bench.metrics;
   assert.ok(keys.every((k) => metrics.includes(k)), "the recipe lists every metric the adapter prints");
   const summary = JSON.parse(fs.readFileSync(path.join(out, "summary.json"), "utf-8"));
   assert.deepEqual(summary.rows.decode_tps_short.pair_pcts, [2.1, 2.11]);

@@ -17,7 +17,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONV = path.join(ROOT, "templates", "recipes", "qwen4", "shadow-converters.mjs");
 const RECIPE = path.join(ROOT, "templates", "recipes", "qwen4", "recipe.json");
 const { converters, normName, entryPairs } = await import(CONV);
-const rule = ruleFromRecipe(JSON.parse(fs.readFileSync(RECIPE, "utf-8")).recipes.windows);
+const rule = ruleFromRecipe(JSON.parse(fs.readFileSync(RECIPE, "utf-8")).submit.recipes.windows);
 
 /** The fixture workspace in a temp dir (its state dir is .loom-distro there), with RESULTS made an absolute path. */
 function workspace() {
@@ -46,7 +46,7 @@ test("keep needs every primary metric resolved better, nothing down past maxRegr
   assert.equal(recipeVerdict(pairs({ a: 2, b: 0.1 }), r, pass, { allPrimary: false }).verdict, "kept");
   const regress = recipeVerdict(pairs({ a: 2, b: 2, c_tps: -2.5 }), r, pass);
   assert.equal(regress.verdict, "rejected");
-  assert.match(regress.reason, /c_tps -2\.\d+% \(down more than 2%\)/);
+  assert.match(regress.reason, /c_tps down -2\.\d+% \[.*\], confidently more than keep\.maxRegressPct 2%/, "loom_submit's judgeLook: a confident regression");
   assert.match(recipeVerdict(pairs({ a: 2, b: 2 }), r, [{ name: "full50", pass: false, detail: "279/280" }]).reason, /gate full50 failed \(279\/280\)/);
   const noGate = recipeVerdict(pairs({ a: 2, b: 2 }), r, []);
   assert.equal(noGate.verdict, "kept");
@@ -108,12 +108,12 @@ test("the replay over a workspace: verdicts, counts and the report with every di
   assert.equal(by.abba2.strict!.verdict, "inconclusive");
   assert.equal(by.abba2.signs, "kept");
   assert.equal(by.pcts.strict!.verdict, "rejected");
-  assert.match(by.pcts.strict!.reason, /decode_tps_32k -3\.\d+%/);
+  assert.match(by.pcts.strict!.reason, /decode_tps_32k down -3\.\d+%/);
   assert.equal(by.legs.strict!.verdict, "rejected");
   assert.deepEqual(by.legs.gates, [{ name: "full50", pass: false }]);
   assert.deepEqual(Object.keys(by.legs.pairs[0].champion).sort(), ["c16", "c16_sampled"], "ready_s is not a metric");
   assert.equal(by.vision.strict!.verdict, "rejected");
-  assert.match(by.vision.strict!.reason, /1x448_ms -3\.\d+%/);
+  assert.match(by.vision.strict!.reason, /^worse: 1x448_ms \+3\.\d+%/, "a latency up is worse (raw delta, judged lower-is-better)");
   assert.equal(by.micro.pairs.length, 0);
   assert.deepEqual(shadowCounts(items), { levers: 7, replayed: 5, agree: 3, disagree: 1, recipeInconclusive: 1, laneUndecided: 0 });
   const report = shadowReport(items, { rule, title: "fixture" });

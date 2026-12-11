@@ -5,8 +5,8 @@
  *
  * The core is project-neutral: a lever row names its evidence files; per-project converters (pluggable, e.g.
  * templates/recipes/qwen4/shadow-converters.mjs) turn a result file into pairs or a gate result; the verdict is decide()
- * (lib/measure.ts) plus the recipe's keep rule. recipeVerdict is a local reading of the keep rule in docs/submit.md;
- * when loom_submit's own verdict function lands, the replay should call that instead.
+ * (lib/measure.ts) plus the recipe's keep rule: recipeVerdict calls loom_submit's own judgeLook (lib/submitverdict.ts)
+ * as at the last look, so the replay and the runner cannot disagree.
  */
 
 import * as fs from "node:fs";
@@ -15,6 +15,8 @@ import * as path from "node:path";
 import { resolveConfig } from "./config.ts";
 import { type Decided, decide, fmtPct } from "./measure.ts";
 import { higherIsBetter } from "./stats.ts";
+import type { Recipe } from "./recipe.ts";
+import { judgeLook } from "./submitverdict.ts";
 
 export interface Pair {
   order?: "AB" | "BA";
@@ -39,6 +41,8 @@ export interface Converter {
 
 export interface KeepRule {
   primary: string[];
+  /** bench.lowerIsBetter. The replay also reads names the trial runner reads as lower-is-better (_ms, ...): past files declare nothing. */
+  lowerIsBetter?: string[];
   noiseFloorPct: number;
   maxRegressPct: number;
   requireGates: string[];
@@ -62,6 +66,7 @@ export interface RecipeVerdict {
 export function ruleFromRecipe(recipe: any): KeepRule {
   return {
     primary: [...(recipe?.bench?.primary ?? [])],
+    lowerIsBetter: [...(recipe?.bench?.lowerIsBetter ?? [])],
     noiseFloorPct: recipe?.keep?.noiseFloorPct ?? 0.5,
     maxRegressPct: recipe?.keep?.maxRegressPct ?? 2,
     requireGates: [...(recipe?.keep?.requireGates ?? [])],
@@ -77,10 +82,10 @@ export function meanGainPct(pairs: Pair[], k: string): number {
 }
 
 /**
- * The recipe's verdict over pairs: reject on a failed required gate, on any metric down more than maxRegressPct, or
- * when decide() calls it worse or noise (a gain inside the floor); inconclusive when decide() cannot resolve it; keep
- * when decide() says better and (allPrimary, the recipe's rule) every primary metric is resolved better, not just one.
- * A keep whose required gates are not on record says so (gate "n/a").
+ * The recipe's verdict over pairs: reject on a failed required gate; otherwise loom_submit's judgeLook at the last look
+ * (keep when every primary metric is resolved better; reject a worse primary, a confident regression of any metric
+ * beyond maxRegressPct, or no gain; inconclusive when it cannot resolve). allPrimary false: decide()'s own rule (one
+ * primary better is enough), for comparison. A keep whose required gates are not on record says so (gate "n/a").
  */
 export function recipeVerdict(pairs: Pair[], rule: KeepRule, gates: GateResult[] = [], opts: { allPrimary?: boolean } = {}): RecipeVerdict {
   const allPrimary = opts.allPrimary ?? true;
@@ -89,22 +94,27 @@ export function recipeVerdict(pairs: Pair[], rule: KeepRule, gates: GateResult[]
   const fromRecipe = rule.primary.filter((k) => present.has(k));
   const primary = fromRecipe.length ? fromRecipe : [...present].sort();
   const cfg = resolveConfig({ noiseFloorPct: rule.noiseFloorPct, measure: { primary } }, { cwd: os.tmpdir() });
-  const decided = decide(pairs.map((p) => ({ champ: p.champion, trial: p.candidate })), cfg);
+  const rounds = pairs.map((p) => ({ champ: p.champion, trial: p.candidate }));
+  const lower = [...new Set([...(rule.lowerIsBetter ?? []), ...[...present].filter((k) => !higherIsBetter(k))])];
+  const recipe = { bench: { primary, lowerIsBetter: lower, looks: [Math.max(1, pairs.length)], metrics: [], cmd: "" }, keep: { noiseFloorPct: rule.noiseFloorPct, maxRegressPct: rule.maxRegressPct, requireGates: rule.requireGates } } as unknown as Recipe;
+  const lenient = decide(rounds, cfg, 0.95, {}, (k) => !lower.includes(k));
+  const j = allPrimary ? judgeLook(rounds, cfg, recipe, {}, true) : undefined;
+  const decided = j?.decided ?? lenient;
   const required = rule.requireGates.map((n) => gates.find((g) => g.name === n));
   const gate: RecipeVerdict["gate"] = required.some((g) => g && !g.pass) ? "fail" : required.every((g) => g?.pass) ? "pass" : "n/a";
   const base = { primary, primaryFrom: fromRecipe.length ? ("recipe" as const) : ("file" as const), gate, pairs: decided.pairs, decided };
   const failed = required.find((g) => g && !g.pass);
   if (failed) return { ...base, verdict: "rejected", reason: `gate ${failed.name} failed${failed.detail ? ` (${failed.detail})` : ""}` };
-  const regress = [...present].map((k) => [k, meanGainPct(pairs, k)] as const).filter(([, g]) => g < -rule.maxRegressPct).sort((a, b) => a[1] - b[1]);
-  if (regress.length) return { ...base, verdict: "rejected", reason: `${regress.map(([k, g]) => `${k} ${fmtPct(g)}`).join(", ")} (down more than ${rule.maxRegressPct}%)` };
-  if (decided.verdict === "worse") return { ...base, verdict: "rejected", reason: decided.reason };
-  if (decided.verdict === "inconclusive") return { ...base, verdict: "inconclusive", reason: decided.reason };
-  if (decided.verdict === "noise") return { ...base, verdict: "rejected", reason: `no gain: ${decided.reason}` };
-  if (allPrimary) {
-    const open = primary.filter((k) => decided.comparisons[k]?.verdict !== "better");
-    if (open.length) return { ...base, verdict: "rejected", reason: `not every primary metric gained: ${open.map((k) => `${k} ${fmtPct(decided.comparisons[k]?.deltaPct ?? NaN)}`).join(", ")} (${decided.reason} did)` };
+  const gatesNote = gate === "n/a" ? `; gates ${rule.requireGates.join(", ")} not on record` : "";
+  if (j) {
+    if (j.state === "keep") return { ...base, verdict: "kept", reason: j.why + gatesNote };
+    if (j.state === "inconclusive" || j.state === "continue") return { ...base, verdict: "inconclusive", reason: j.why };
+    return { ...base, verdict: "rejected", reason: j.why };
   }
-  return { ...base, verdict: "kept", reason: decided.reason + (gate === "n/a" ? `; gates ${rule.requireGates.join(", ")} not on record` : "") };
+  if (lenient.verdict === "worse") return { ...base, verdict: "rejected", reason: lenient.reason };
+  if (lenient.verdict === "inconclusive") return { ...base, verdict: "inconclusive", reason: lenient.reason };
+  if (lenient.verdict === "noise") return { ...base, verdict: "rejected", reason: `no gain: ${lenient.reason}` };
+  return { ...base, verdict: "kept", reason: lenient.reason + gatesNote };
 }
 
 export interface LeverRow {

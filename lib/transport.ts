@@ -87,6 +87,7 @@ export async function loadTransports(): Promise<void> {
   await import("./transport-local.ts");
   await import("./transport-saferun.ts");
   await import("./transport-boxjob.ts");
+  await import("./transport-cli.ts");
 }
 
 /** At most this much of a step's log is kept in a StepResult (the head is dropped: errors and summaries come last). */

@@ -91,3 +91,16 @@ test("the shipped example recipe parses", async () => {
   assert.ok("recipe" in r, JSON.stringify(r));
   assert.deepEqual([r.recipe.transport, r.recipe.keep.requireGates], ["local", ["exact"]]);
 });
+
+test("the qwen4 example recipes validate against the example workspace config (boxes and a CLI machine)", async () => {
+  const fs = await import("node:fs");
+  const dir = new URL("../templates/recipes/qwen4/", import.meta.url);
+  const recipes = JSON.parse(fs.readFileSync(new URL("recipe.json", dir), "utf-8"));
+  const ws = JSON.parse(fs.readFileSync(new URL("workspace-config.example.json", dir), "utf-8"));
+  const c = resolveConfig({ workspace: "/w", ...ws, ...recipes }, { cwd: "/w" });
+  for (const name of ["default", "windows"]) {
+    const r = parseRecipe(c as any, name);
+    assert.ok("recipe" in r, `${name}: ${JSON.stringify(r)}`);
+  }
+  assert.equal((parseRecipe(c as any, "windows") as any).recipe.transport, "cli");
+});
