@@ -19,6 +19,7 @@ import { FINISH_JOB } from "../lib/status.ts";
 import { inFlight } from "../lib/queue.ts";
 import { track as findTrack, tracks, workerJobs } from "../lib/tracks.ts";
 import { runTag } from "../lib/boxrun.ts";
+import { FILL_PREFIX, FillWatch, fillTick } from "../lib/boxfill.ts";
 import { workspaceTag } from "../lib/lockroot.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import * as fs from "node:fs";
@@ -38,6 +39,8 @@ export default function (piBase: ExtensionAPI) {
   let timer: NodeJS.Timeout | undefined;
   let watch: PollWatch | undefined;
   let coalescer = new JobCoalescer(0);
+  const fillWatch = new FillWatch();
+  let fillCheckedAt = 0;
   /** The worker's own jobs still running (not the harness's runners, supervisor jobs or autonomous release), its tracks' too. */
   /**
    * What else runs, on every job message: a woken agent asked job_status for it next (2,008 turns of only job_status,
@@ -61,7 +64,7 @@ export default function (piBase: ExtensionAPI) {
   pi.on("turn_end", () => {
     if (!watch) return;
     const waiting = [
-      ...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-")).map((j) => `job ${j.name}`),
+      ...store.list().filter((j) => j.state === "running" && !j.name.startsWith("loom-trials") && !j.name.startsWith("supervise-") && !j.name.startsWith("autorelease-") && !j.name.startsWith(FILL_PREFIX)).map((j) => `job ${j.name}`),
       ...inFlight(cfg.stateDir).map((i) => `trial ${i.frozen.trial}`),
       // A main's tracks run their jobs in the lanes' stores: without them a main polling a lane's job was never told.
       ...tracks(cfg).flatMap((t) => workerJobs(new JobStore(path.join(t.cfg.stateDir, "jobs"))).map((j) => `job ${t.name}/${j.name}`)),
@@ -89,10 +92,21 @@ export default function (piBase: ExtensionAPI) {
         if (s.name.startsWith("supervise-")) continue; // the supervisor's own scouts and overseer report through events
         if (s.name.startsWith("autorelease-")) continue; // the autonomous release reports through events; the worker is not asked
         if (s.name.startsWith("loom-champion-check")) continue; // reports through state and a champion-failed event
+        if (s.name.startsWith(FILL_PREFIX)) continue; // background fill: its row is in box-runs.jsonl, the worker is not woken
         // A companion's answer is the head of the log; a failure carries its error.
         // loom_finish's job ends with its whole summary (every stage, the first failure's detail): a longer tail.
         const body = s.name.startsWith("companion-") ? src.head(s.name, 3800) : src.tail(s.name, s.name === FINISH_JOB || s.cmd.includes("box-run.mjs") ? 3000 : 800);
         finished.push({ name: s.name, state: s.state, exitCode: s.exitCode, gpu: s.gpu, cmd: s.cmd, customType: s.name.startsWith("companion-") ? "loom-companion" : "loom-job", content: label + (s.name.startsWith("companion-") ? (s.state === "done" ? body : `Companion job ${s.name} ${s.state}: ${body}`) : `Job finished: ${formatJob(s)}\n${body}`) });
+      }
+      // boxRun.fill: an idle box's queue gets the next fill item (lib/boxfill.ts), checked every 30 s.
+      if (cfg.boxRun.fill.enabled && Date.now() - fillCheckedAt >= 30_000) {
+        fillCheckedAt = Date.now();
+        try {
+          for (const n of fillTick(cfg, fillWatch, (name, cmd) => store.start({ name, cmd, cwd: cfg.workspace, memoryMax: cfg.jobs.memoryMaxGB, systemdRun: true, gpu: true }), (pre) => store.list().some((j) => j.state === "running" && j.name.startsWith(pre))))
+            traceEmit("box_fill", { name: n });
+        } catch (e) {
+          traceEmit("box_fill_error", { error: String((e as Error).message).slice(0, 300) });
+        }
       }
       // One wake-up for clean CPU-job completions that land close together (jobs.coalesce); urgent ones go at once.
       for (const m of coalescer.step(Date.now(), finished, workerJobsRunning())) {
@@ -125,6 +139,9 @@ export default function (piBase: ExtensionAPI) {
       dryRun: Type.Optional(Type.Boolean({ description: "Box GPU work: run the command with the box's dry-run variable first (CPU only, GPUs hidden, no queue) and stop if it fails; for scripts that honor it" })),
       results: Type.Optional(Type.Array(Type.String(), { description: "Box GPU work: result files on the box (globs) to read when the run ends; their table (as loom_results) closes the job's message, e.g. the A/B legs of a gate" })),
       keys: Type.Optional(Type.String({ description: "With results: regex for the rows to show" })),
+      screen: Type.Optional(Type.String({ description: "Box GPU work: a short paired perf screen (1-2 A/B pairs) to run first under the same queue turn; it prints one line per pair `LOOM_SCREEN METRIC=DELTA_PCT ...` (positive is better) and, when no metric can reach the keep bar, the full run is not started (exit 8). It only rejects: a pass keeps nothing. Needs boxRun.screen" })),
+      lever: Type.Optional(Type.String({ description: "Box GPU work: the lever (idea) this run measures, as you name it in loom_note kind lever; recorded with the run's stage, GPU and wait time in box-runs.jsonl" })),
+      stage: Type.Optional(StringEnum(["screen", "gate", "guard", "profile", "release", "other"] as const, { description: "Box GPU work: what the run is, for the record (default other)" })),
       priority: Type.Optional(StringEnum(["release", "trial", "quality", "replay", "other"] as const, { description: "Box GPU work: its place in the box's queue (release > trial > quality > replay > other, then first come); loom-pi gpu status BOX shows the queue" })),
     }),
     async execute(_id, p: any, _s, _u, ctx: any) {
@@ -135,6 +152,7 @@ export default function (piBase: ExtensionAPI) {
         return text(String((e as Error).message), { status: "refused" });
       }
       let cmd = p.cmd;
+      let next = "";
       if (p.box) {
         if (!cfg?.jobs.box) return text(`box jobs are off (jobs.box in loom-distro.json); nothing was started`, { status: "refused" });
         const box = cfg.boxes.find((b) => b.name === p.box && b.enabled);
@@ -146,8 +164,11 @@ export default function (piBase: ExtensionAPI) {
           fs.mkdirSync(dir, { recursive: true });
           const tag = runTag(workspaceTag(w.cwd ?? cfg.workspace), p.name, Date.now().toString(36));
           const reqFile = path.join(dir, `${tag}.json`);
-          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, dryRun: !!p.dryRun, results: p.results, keys: p.keys, who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
+          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, dryRun: !!p.dryRun, results: p.results, keys: p.keys, lever: p.lever, stage: p.stage, ...(p.screen ? { screen: { cmd: p.screen } } : {}), jobMeta: path.join(w.store.dir, `${p.name}.meta`), log: path.join(w.store.dir, `${p.name}.log`), who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
           cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-run.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(reqFile)}`;
+          // boxRun.lookAhead: the GPU is busy with this one; the agent's turnaround after it is what idles it next.
+          if (cfg.boxRun.lookAhead)
+            next = `\nLook ahead: while it runs, prepare your next candidate now (edit, build, package, dry run, on this machine: never build on ${p.box} while it measures) and queue it with job_start box: ${p.box} right away, so it starts when this one ends instead of after your next turn${cfg.boxRun.maxQueuedPerLane > 0 ? ` (at most ${cfg.boxRun.maxQueuedPerLane} queued per lane)` : ""}. If this run's result changes the plan, job_stop the queued one.`;
         } else cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-job.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(p.cmd)}`;
       }
       // Local disk-space guard: refuse to start local jobs when /tmp tmpfs has < minTmpFreeGiB free (default 8 GiB),
@@ -180,7 +201,7 @@ export default function (piBase: ExtensionAPI) {
       traceEmit("job_start", { name: p.name, cmd: p.cmd.slice(0, 300), pid: m.pid, gpu: !!p.gpu, box: p.box, ...(w.track ? { track: w.track } : {}) });
       // The local agent's requests are held for a GPU job on this machine only.
       if (p.gpu && !p.box) gate.close(`job:${p.name}`, `GPU job ${p.name} running`);
-      return text(`${w.label}started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}`);
+      return text(`${w.label}started ${p.name} (pid ${m.pid})${p.box ? ` on box ${p.box} (it waits for the box's trial runner, then holds the box)` : ""}${locked ? " (it waits for the local GPU lock: trials and earlier GPU work go first)" : ""}; log: job_tail ${p.name}; you are told when it ends${p.gpu && !p.box ? "; your next request is held until it finishes (local agent)" : ""}${tmpWarn}${next}`);
     },
   });
 

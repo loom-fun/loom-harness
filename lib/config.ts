@@ -8,6 +8,7 @@
 
 import type { SpillCfg } from "./spill.ts";
 import type { NumericGateConfig } from "./numericgate.ts";
+import type { FillCfg } from "./boxfill.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -201,6 +202,12 @@ export interface BoxConfig {
    * command with it first, without the queue and with the GPUs hidden from ROCm, and stops there if it fails.
    */
   safeRun?: { bg: string; wait: string; locks: string; denyOnFault?: boolean; dryRunEnv?: string };
+  /**
+   * The box's GPUs as its runner names them (safe-run -d), e.g. ["igpu", "r9700"]: then each has its own lock (GPU:DEV
+   * in lib/gpulock.ts) and box-run takes only the device(s) a job asks for ("both", "all" or none: every one). Absent:
+   * one lock for the whole box, as before.
+   */
+  devices?: string[];
   enabled: boolean;
 }
 
@@ -763,7 +770,28 @@ export interface LoomConfig {
    * gpus: the lock names (default: local plus every configured box).
    */
   /** maxWaitMin: a waiter waiting longer goes ahead of higher priorities (lib/gpulock.ts; 0: off). */
-  gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[] };
+  /**
+   * lockOnly: machines without a box entry or a runner (the Windows win-rig-02..05) that lanes still queue for, through
+   * `loom-pi gpu acquire|release|status NAME`, instead of claiming them by broadcast mail (neon A4).
+   */
+  gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[]; lockOnly?: string[] };
+  /**
+   * job_start box: on a safeRun box (scripts/box-run.mjs). maxQueuedPerLane (2; 0 off): a lane's queued runs per box
+   * device, more are refused at once (exit 7) instead of flooding the queue. shortS (180): a run with timeoutS at or
+   * under it goes ahead of longer ones of its priority until they age (gpuLocks.maxWaitMin). deepPreflight (on): before
+   * queueing, also check cd targets, interpreters, sourced files, scripts a shell script names and a python script's
+   * arguments (lib/boxrun.ts deepPreflightScript); off: scripts exist and parse only. lookAhead (on): job_start box tells
+   * the agent to prepare and queue its next candidate while this one runs, and box-run's CPU-loading checks (argument
+   * check, dry run) wait for the run's own turn while another timing run holds the box. screen (off until the replay,
+   * tools/screen-replay.mjs, says it changes no verdict on the lanes' ledgers): a request's screen command runs first
+   * under the same lock and rejects (exit 8) when no metric's best pair + slackPct reaches barPct (lib/screen.ts).
+   */
+  /**
+   * fill (off): when a box's queue has been empty idleMin (2) minutes, the next of `items` ({name, box, cmd, device?,
+   * timeoutS?, results?}: champion re-measure, profiling sweeps, held-out confirmations) runs as job boxfill-NAME behind
+   * every other waiter, one item per empty spell (lib/boxfill.ts).
+   */
+  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean; lookAhead: boolean; screen: { enabled: boolean; barPct: number; slackPct: number }; fill: FillCfg };
   /**
    * Laptop <-> box traffic (home network data cap, user 2026-11-26; scripts/box-exec.mjs). delta: a new package or trial
    * tree is sent as an rsync delta against packages already on that box (and the last tree shipped there, kept as
@@ -1122,6 +1150,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
+    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) }, fill: { enabled: false, idleMin: 2, items: [], ...(raw.boxRun?.fill ?? {}) } },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },
@@ -1294,11 +1323,34 @@ export function assertGpuEnabled(cfg: Pick<LoomConfig, "boxes">, gpu: string | u
   }
 }
 
-/** The active GPU lock names (lib/gpulock.ts): gpuLocks.gpus (excluding disabled boxes), else local plus enabled boxes. */
+/**
+ * The active GPU lock names (lib/gpulock.ts): gpuLocks.gpus (excluding disabled boxes), else local plus enabled boxes;
+ * then gpuLocks.lockOnly (machines the harness cannot run on, only queue for).
+ */
 export function gpuNames(cfg: Pick<LoomConfig, "gpuLocks" | "boxes">): string[] {
   const disabled = new Set(cfg.boxes.filter((b) => !b.enabled).map((b) => b.name));
   const raw = cfg.gpuLocks.gpus?.length ? cfg.gpuLocks.gpus : ["local", ...cfg.boxes.map((b) => b.name)];
-  return raw.filter((name) => !disabled.has(name));
+  return [...new Set([...raw, ...(cfg.gpuLocks.lockOnly ?? [])])].filter((name) => !disabled.has(name));
+}
+
+/** A box's declared devices (boxes[].devices), sorted, or undefined (one lock for the whole box). */
+export function boxDevices(cfg: Pick<LoomConfig, "boxes">, gpu: string): string[] | undefined {
+  const d = cfg.boxes.find((b) => b.name === gpu)?.devices;
+  return d?.length ? [...new Set(d)].sort() : undefined;
+}
+
+/**
+ * The devices a job's runner device (-d) takes on a box: [dev] when the box declares it; every device for "both",
+ * "all" or none; undefined on a box without devices (the whole box). An unknown name is an error before any queue.
+ */
+export function lockDevices(cfg: Pick<LoomConfig, "boxes">, gpu: string, device?: string): string[] | undefined {
+  const devs = boxDevices(cfg, gpu);
+  if (!devs) return undefined;
+  if (!device || device === "both" || device === "all") return devs;
+  const want = [...new Set(device.split(/[+,]/).filter(Boolean))].sort();
+  const bad = want.filter((d) => !devs.includes(d));
+  if (bad.length) throw new Error(`box ${gpu} has no device ${bad.join(", ")}: its devices are ${devs.join(", ")} (or both)`);
+  return want;
 }
 
 export function fillTemplate(template: string, vars: Record<string, string>, platform = process.platform): string {

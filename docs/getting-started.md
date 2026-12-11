@@ -147,6 +147,19 @@ loom-pi gpu halt-clear dualrig --reason "reviewed dmesg; the faulting script is 
 
 It shows the HALT, checks the box's health and moves the HALT aside with your reason.
 
+Machines the harness cannot run on but lanes share (the Windows win-rig boxes) go in `gpuLocks.lockOnly`; lanes then
+queue for them instead of claiming them by mail:
+
+```sh
+loom-pi gpu acquire win-rig-04 --purpose "rung d head_q6" --who qwen4-prof --hold-min 180   # waits its turn (run it
+                                     # as a job: its end means the lane holds it); held until release or 180 min
+loom-pi gpu status win-rig-04       # holder and queue
+loom-pi gpu release win-rig-04 ID   # the id acquire printed
+```
+
+On a box with `devices` (e.g. dualrig `["igpu", "r9700"]`), `loom-pi gpu status dualrig` shows a line per device, and a
+job with `device: igpu` waits only for igpu work.
+
 ## 7. One main for several lanes
 
 A main agent can drive several lane clones as **tracks** instead of one agent per lane. In the main's

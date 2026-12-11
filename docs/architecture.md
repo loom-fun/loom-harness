@@ -332,6 +332,63 @@ gate is still the project's own script. Clearing a halt stays a person's call:
 `loom-pi gpu halt-clear BOX --reason TEXT` shows it, checks the box's health and moves HALT aside with the reason. Why:
 in the qwen38dual lanes 415 of 1,023 jobs were agent-written waits, there were 3,126 ssh status checks and a GPU queue
 kept by hand in HANDOFF.md, and 367 GPU jobs failed within a minute on a script or path error (/tmp/costan/perf-review.md).
+The deep preflight (`boxRun.deepPreflight`, default on; lib/boxrun.ts deepPreflightScript) checks more before the
+queue, still without a GPU or a lock: `cd` targets (relative paths after a cd resolve there; after a dynamic cd they are
+skipped), an interpreter or program given by path (`venv/bin/python3` exists and is executable), sourced files, the
+literal absolute (or `~/`) script paths a shell script runs (exist; .py compile, .sh pass `bash -n`; comments skipped),
+and a python script's arguments: when the script uses argparse it runs once with `--help` appended, GPUs hidden and a
+60 s cap, and an argparse error (exit 2) or an import or syntax error refuses the run (exit 6). argparse checks choices
+and types before it reaches `--help`, and a script without argparse is never run by the check. Paths with `$VAR` or
+globs are not checked. Why: 460 runs failed after waiting, e.g. 136 min then `venv03-sqtt/bin/python3: No such file`,
+70 min then a missing perf.py, 82 min then `invalid choice: 'code'` (neon C2).
+**The box-run record** (lib/boxruns.ts; always on). Every box-run ends with one row in `.loom-distro/box-runs.jsonl`:
+tag, box, devices, who, `lever` and `stage` (job_start's optional `lever` and `stage`: screen, gate, guard, profile,
+release, other; fill for background fill), priority, exit code and verdict, `phases` (ISO times), `waitS` (queued to
+acquired), `gpuS` (acquired to released), the result globs and the job log. box-run stamps `queued`, `acquired` and
+`released` itself, into the job's meta as they happen too (`phases` in jobs/NAME.meta); a run adds its own phases by
+printing `LOOM_PHASE NAME EPOCH_S` (or an ISO time), e.g. `echo "LOOM_PHASE server-ready $(date +%s)"`, with the names
+`server-ready`, `measure-start` and `measure-end` (read from the log when the run ends; a marker without a time is
+listed in `marked`). Preflight refusals are rows too (no `acquired`). A separate file, not experiments.jsonl: that
+ledger's rows are trial-runner trials and notes (lib/ledger.ts), a run is not a trial; a `loom_note kind: lever` links to
+runs by the same lever name. `loom-pi gpu usage [--hours 24] [WS...]` adds the rows of this and the named workspaces up
+per box: busy % (union of holds), runs and failures, wait and hold hours, empty-queue minutes (no run held or queued),
+and hold spent before `server-ready`/`measure-start` (boot, load, warm-up) where marked. Why: since 11-30 no lane wrote
+a trial row, so stage, GPU time, lock wait and verdict were only in prose, and the boot share of a hold could not be
+measured (opus P9, P4 step 1).
+**Look-ahead** (`boxRun.lookAhead`, default on). The message job_start box returns tells the agent to prepare its
+next candidate while this run measures (edit, build, package, dry run, on the laptop, never on the box) and to queue
+it with job_start box at once, so it starts when this one ends rather than after the agent's next turn (and to
+job_stop it if the result changes the plan). Measurement isolation: box-run's checks that load the box's CPU (the
+argument check, which runs the script's imports, and the dry run) never run beside another holder's timing run: when
+one holds the box at preflight time they wait for this run's own turn (under its lock, before the start), and on a box
+with devices they are skipped if another device is still measuring then. The static checks (test, `bash -n`,
+py_compile) still run before the queue. Why: 149 lane-hours went to 2-30 min turnaround gaps, and a shared GPU box
+raises measurement variance even when it looks idle (opus §1.3, P4).
+**Perf screen** (lib/screen.ts, `boxRun.screen: {enabled, barPct, slackPct}`, default off, 0 and 1). A box-run
+request may carry `screen` (job_start `screen`: a command): a short paired perf run of 1-2 A/B pairs that runs first,
+in the same queue turn, printing one line per pair `LOOM_SCREEN METRIC=DELTA_PCT ...` (candidate vs base, percent,
+positive better). Per metric the optimistic bound is the best pair plus slackPct; when no metric's bound reaches barPct
+the full run (gates, guards, confirmation) is not started and the job ends with exit 8 ("rejected by the screen"). The
+screen only rejects: a pass keeps nothing, the full run decides. A screen that fails, halts or prints no LOOM_SCREEN
+lines does not stop the full run; its command is preflighted with the run's; the row in box-runs.jsonl carries the
+screen's verdict, bound, bar and pairs. Before turning it on, replay the rule on the lanes' ledgers:
+`node tools/screen-replay.mjs [--pairs 2] [--bar 0] [--slack 1] WS...` takes each experiments.jsonl's trial rows with
+rounds, applies the rule to their first pairs, and reports the kept rows it would have rejected (changed verdicts) and
+the rounds it would have saved on the others. On 2026-12-10 over every workspace under ~/Projects/loom/work: 424 rows,
+50 rejects at the defaults, 0 changed verdicts, 99 rounds saved (bar 0.5: 65 rejects, 0 changed, 160 rounds); with 1 pair or a 1% bar it would have dropped 2
+parked stack items. Why: 60% of rejects were perf regressions (87 by 5% or more) that paid the full gate battery
+first; gates took 106 of the 293 non-kept job-hours (opus §1.4, P5; neon C4).
+**Background fill** (lib/boxfill.ts, `boxRun.fill: {enabled, idleMin, items}`, default off, 2, []). Each item is
+`{name, box, cmd, device?, timeoutS?, results?}`: a champion re-measure, a profiling sweep, a held-out confirmation of a
+recent keep. The worker's session process looks every 30 s: when a box with items (enabled, with safeRun) has had no
+holder and no waiter, from any workspace on the lock root, for idleMin minutes, it takes the box's fill claim
+(`<lock root>/gpu/BOX/fill.claim`, one workspace at a time, lapsing after 5 min) and starts the box's next item (round
+robin, STATE/boxfill.json) as job `boxfill-NAME` through box-run: priority other, `fill` (behind every other waiter,
+whatever its priority or age), lever `fill:NAME`, stage `fill`. One item is one run, and the next starts only after
+the queue has been empty for idleMin again, so real work preempts fill at a run boundary. A fill job's end does not
+wake the agent (its row is in box-runs.jsonl) and it is not one of the agent's running jobs. Not lib/autofeed.ts: that
+makes loom_try candidates for the trial runner, which the box-run lanes do not use. Why: dualrig sat idle 15 h in 63
+gaps of 5 min or more with an empty queue, while 258 lane-hours waited on it at other times (opus §1.3, P4).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
@@ -372,6 +429,28 @@ other agents use `loom-pi gpu lock|unlock|status|run GPU -- CMD`; `loom-pi statu
 `gpuLocks.enabled` the harness's own GPU users take it too: each trial runner (priority trial, timing) for the champion
 check and each trial, released between trials; `job_start gpu` (through `loom-pi gpu run local`); box jobs. A box hold
 (hold.json) counts as a quality holder of that box for every lock user.
+**Device locks** (`boxes[].devices`, e.g. dualrig `["igpu", "r9700"]`; absent: one lock for the whole box, as
+before). A request may name the devices it uses (`GpuRequest.devices`, or the lock name `BOX:DEV`, e.g. `dualrig:igpu`;
+`loom-pi gpu lock dualrig:r9700 ...` works too). All of a box's requests stay in one queue (.loom-distro/gpu/BOX/), and a
+request goes when no holder and no waiter ahead of it uses one of its devices: igpu and r9700 work run side by side, a
+whole-box request (a job with `device: both` or none, the trial runner, box jobs, loom_try's calibration, auto-main)
+takes every device at once under the mutex, so there is no hold-and-wait and no deadlock, and later single-device work
+never overtakes it. box-run takes `BOX:DEV` for `device: DEV`, every device for `both`/`all`/none, and refuses a device
+the box does not declare before queueing. gpu-locks.log rows carry `devices`; `loom-pi gpu status` shows a line per
+device. Why: dualrig logged 264 h of lock wait against 72 h of hold behind one coarse lock while jobs already named
+their device (neon C3).
+**Box queue fairness** (`boxRun.maxQueuedPerLane`, default 2, 0 off; `boxRun.shortS`, default 180). A lane (the
+request's `who`, workspace/track) may have at most maxQueuedPerLane runs waiting per box device; one more is refused at
+once (box-run exit 7, "queue it again when one of them has started") rather than queued. A run whose `timeoutS` is at
+most shortS goes ahead of longer runs of its own priority (never across priorities); a longer one that has waited past
+`gpuLocks.maxWaitMin` still goes ahead of it, so sweeps are never starved. Why: on dualrig one lane queued 10+ long
+sweeps and two lanes' runs were killed after 72-95 min still in the queue (neon C3).
+**Lock-only machines** (`gpuLocks.lockOnly`: names without a box entry or a runner, e.g. the Windows win-rig-02..05).
+They are GPU lock names like any other, so lanes queue for them instead of claiming them by broadcast mail (neon A4):
+`loom-pi gpu acquire NAME --purpose TEXT --who LANE [--hold-min N] [--priority P]` waits its turn (lanes run it as a
+job, whose end wakes them holding the lock), then holds a detached lock (lib/gpulock.ts detachHolder) for N minutes
+(default 240) or until `loom-pi gpu release NAME ID`; `loom-pi gpu status NAME` shows holder and queue. `lock
+--hold-min N` does the same without waiting. The lanes' system prompt says so.
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then

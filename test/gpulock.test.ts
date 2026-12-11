@@ -252,3 +252,71 @@ test("agedWaiter: a waiter past maxWaitMin is found (a runner holding the GPU ac
   assert.equal(agedWaiter(sd, "rig3", 20, now + 21 * 60_000, w.id), undefined, "not itself");
   assert.equal(agedWaiter(sd, "rig3", 0, now + 99 * 60_000), undefined, "aging off");
 });
+
+test("devices: igpu and r9700 work run side by side; a whole-box request waits for both and is not overtaken by later device work", () => {
+  const sd = tmp("dev-");
+  const ig = tryAcquire(sd, "dualrig:igpu", req("kernels", "trial", true));
+  const r9 = tryAcquire(sd, "dualrig", { ...req("native", "trial", true), devices: ["r9700"] });
+  assert.ok(ig.ok && r9.ok, "different devices: both held");
+  const ig2 = tryAcquire(sd, "dualrig:igpu", req("system", "trial", true));
+  assert.ok(!ig2.ok && /held by @igpu kernels/.test(ig2.why), "the same device: queued");
+  // Arrived a second earlier than the whole-box request below (not the same millisecond).
+  const wf = path.join(sd, "gpu", "dualrig", "waiters", `${ig2.id}.json`);
+  fs.writeFileSync(wf, JSON.stringify({ ...JSON.parse(fs.readFileSync(wf, "utf-8")), since: new Date(Date.now() - 1000).toISOString() }));
+  const whole = tryAcquire(sd, "dualrig", req("runner", "trial", true));
+  assert.ok(!whole.ok);
+  const wf2 = path.join(sd, "gpu", "dualrig", "waiters", `${whole.id}.json`);
+  fs.writeFileSync(wf2, JSON.stringify({ ...JSON.parse(fs.readFileSync(wf2, "utf-8")), since: new Date(Date.now() - 500).toISOString() }));
+  release(sd, "dualrig:igpu", ig.id);
+  // The whole-box request queued after system's igpu request: system goes first on igpu.
+  assert.ok(tryAcquire(sd, "dualrig:igpu", req("system", "trial", true), { id: ig2.id }).ok);
+  release(sd, "dualrig", r9.id);
+  // r9700 is free, but the whole-box waiter is ahead of later r9700 work: no overtaking.
+  const late = tryAcquire(sd, "dualrig:r9700", req("late", "trial", true));
+  assert.ok(!late.ok && /queued behind runner/.test(late.why), late.ok ? "" : late.why);
+  assert.ok(!tryAcquire(sd, "dualrig", req("runner", "trial", true), { id: whole.id }).ok, "igpu still held by system");
+  release(sd, "dualrig", ig2.id);
+  assert.ok(tryAcquire(sd, "dualrig", req("runner", "trial", true), { id: whole.id }).ok, "both free: the whole box");
+  assert.deepEqual(gpuStatus(sd, "dualrig:r9700").waiters.map((w) => w.who), ["late"]);
+  assert.deepEqual(gpuStatus(sd, "dualrig:igpu").holders.map((h) => h.who), ["runner"], "a whole-box holder holds every device");
+  assert.deepEqual(logOf(sd).filter((l) => l.event === "acquire").map((l) => [l.who, l.devices?.join("+") ?? "all"]), [["kernels", "igpu"], ["native", "r9700"], ["system", "igpu"], ["runner", "all"]]);
+  const lines = formatGpuLocks(sd, ["dualrig"], Date.now(), () => ["igpu", "r9700"]).join("\n");
+  assert.match(lines, /^ {2}dualrig: 1 holder\(s\), 1 queued\n {4}dualrig:igpu: held by runner .*\n {4}dualrig:r9700: held by runner .*; queue: @r9700 late/);
+});
+
+test("queue fairness: a lane's queued jobs are capped per device; a short job goes ahead of longer ones of its priority until they age", () => {
+  const sd = tmp("fair-");
+  assert.ok(tryAcquire(sd, "dualrig", req("holder", "trial", true)).ok);
+  const cap = { maxQueuedPerLane: 2 };
+  assert.ok(!tryAcquire(sd, "dualrig:igpu", req("native", "other", true), cap).ok);
+  assert.ok(!tryAcquire(sd, "dualrig:igpu", req("native", "other", true), cap).ok);
+  assert.throws(() => tryAcquire(sd, "dualrig:igpu", req("native", "other", true), cap), /native already has 2 job\(s\) queued for dualrig:igpu/);
+  assert.ok(!tryAcquire(sd, "dualrig:r9700", req("native", "other", true), cap).ok, "another device has its own cap");
+  const short = tryAcquire(sd, "dualrig:igpu", { ...req("kernels", "other", true), short: true }, cap);
+  assert.ok(!short.ok);
+  assert.deepEqual(gpuStatus(sd, "dualrig:igpu").waiters.map((w) => w.who), ["kernels", "native", "native"], "the short job first");
+  // Aged past maxWaitMin, a long job goes ahead of the short one: never starved.
+  const f = path.join(sd, "gpu", "dualrig", "waiters");
+  const first = fs.readdirSync(f).map((n) => JSON.parse(fs.readFileSync(path.join(f, n), "utf-8"))).find((w) => w.who === "native" && w.devices[0] === "igpu");
+  fs.writeFileSync(path.join(f, `${first.id}.json`), JSON.stringify({ ...first, since: new Date(Date.now() - 30 * 60_000).toISOString() }));
+  assert.equal(gpuStatus(sd, "dualrig:igpu").waiters[0].id, first.id);
+  assert.ok(!tryAcquire(sd, "dualrig:igpu", { ...req("kernels", "trial", true), short: true }, { ...cap, id: short.id }).ok, "its own place is kept (no cap on a retry)");
+});
+
+test("lock-only machines (gpuLocks.lockOnly): acquire waits its turn and then holds detached until release; status shows it", () => {
+  const ws = tmp("ws-");
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ".", gpuLocks: { lockOnly: ["win-rig-04"] } }));
+  const cli = (...a: string[]) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", new URL("../scripts/launch.mjs", import.meta.url).pathname, "gpu", ...a], { cwd: ws, encoding: "utf-8" });
+  const a = cli("acquire", "win-rig-04", "--purpose", "rung d head_q6 mb", "--who", "qwen4-prof", "--hold-min", "90");
+  assert.equal(a.status, 0, a.stderr);
+  const id = a.stdout.split("\n")[0];
+  assert.match(a.stdout, /holding win-rig-04 until \d\d:\d\d UTC \(release it when done: loom-pi gpu release win-rig-04 /);
+  // The CLI process has exited: the lock is still held.
+  assert.match(cli("status", "win-rig-04").stdout, /win-rig-04: held by qwen4-prof \(other: rung d head_q6 mb/);
+  const busy = cli("acquire", "win-rig-04", "--purpose", "other lane", "--wait", "0");
+  assert.equal(busy.status, 2);
+  assert.match(busy.stderr, /held by qwen4-prof/);
+  assert.match(cli("release", "win-rig-04", id).stdout, /released/);
+  assert.match(cli("status").stdout, /win-rig-04: free/);
+  assert.match(cli("acquire", "win-rig-05", "--purpose", "x").stderr, /unknown GPU win-rig-05/);
+});

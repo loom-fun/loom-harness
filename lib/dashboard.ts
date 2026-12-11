@@ -8,7 +8,7 @@ import { codeLines, diskVersion } from "./version.ts";
 import { costToday, formatCost, priceTable } from "./cost.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type LoomConfig, gpuNames } from "./config.ts";
+import { type LoomConfig, boxDevices, gpuNames } from "./config.ts";
 import { formatGpuLocks } from "./gpulock.ts";
 import { formatSources, sourceStats } from "./creativity.ts";
 import { formatEvent, type LoomEvent, readEvents } from "./events.ts";
@@ -144,7 +144,7 @@ export function dashboard(cfg: LoomConfig, now = Date.now(), opts?: { alive?: (p
   out.push("", `QUEUE ${done}/${q.length} done${median !== undefined && remaining ? `; at the median item time (${mins(median)}) the rest takes about ${mins(median * remaining)}` : ""}`);
   out.push(...formatQueue(q).map((l) => `  ${l}`));
 
-  if (cfg.gpuLocks.enabled || fs.existsSync(path.join(cfg.stateDir, "gpu"))) out.push("", "GPU LOCKS", ...formatGpuLocks(cfg.stateDir, gpuNames(cfg), now));
+  if (cfg.gpuLocks.enabled || fs.existsSync(path.join(cfg.stateDir, "gpu"))) out.push("", "GPU LOCKS", ...formatGpuLocks(cfg.stateDir, gpuNames(cfg), now, (g) => boxDevices(cfg, g)));
   if (cfg.cost.status) out.push("", "COST TODAY", ...formatCost(costToday(cfg.traceDir, priceTable(cfg.cost.prices), new Date(now))));
   out.push("", "RECENT EVENTS", ...last.map((e) => `  ${formatEvent(e).slice(0, 200)}`));
   return out.join("\n");
