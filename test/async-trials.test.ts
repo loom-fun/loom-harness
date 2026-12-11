@@ -300,9 +300,11 @@ test("a busy GPU does not refuse a submission: the trial queues, and the reply s
 
 test("during a timed stage, work on another machine is not held; local GPU and CPU work is", () => {
   const m = { trial: "t13", stage: "guards", since: new Date(Date.now() - 20 * 60_000).toISOString() };
-  assert.equal(checkQuiet("~/Projects/loom/tools/rig2 run python3 prof/diag.py", m), undefined, "the lab wrapper");
+  // rules.remoteCommands: ssh, scp, sftp and the configured boxes' wrappers (here a box named rig2).
+  const remote = ["ssh", "scp", "sftp", "rig2"];
+  assert.equal(checkQuiet("~/Projects/loom/tools/rig2 run python3 prof/diag.py", m, Date.now(), remote), undefined, "the lab wrapper");
   assert.equal(checkQuiet("ssh -J me@jump user@box 'cd x && python3 bench.py' && cat out.txt", m), undefined, "ssh");
-  assert.equal(checkQuiet("git checkout -- kit/gen_moe.py && ~/Projects/loom/tools/rig2 put prof/x.py work/x.py", m), undefined);
+  assert.equal(checkQuiet("git checkout -- kit/gen_moe.py && ~/Projects/loom/tools/rig2 put prof/x.py work/x.py", m, Date.now(), remote), undefined);
   assert.match(checkQuiet("~/loom/.tools/bin/python scripts/loom/perf_decode.py prof/pkg_q17 --part decode", m)!.reason, /held/, "a local benchmark");
   assert.match(checkQuiet("ssh box true && python3 kit/build.py", m)!.reason, /held/, "a local build after a remote step");
   assert.match(checkQuiet("rig2 run x", m, Date.now(), [])!.reason, /held/, "only the configured remote programs");

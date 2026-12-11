@@ -150,7 +150,7 @@ test("inconclusive: undecided after the last look; the looks continue the ABBA o
 
 test("infra retry then success: a dropped connection runs the step again (with a backoff) and never reaches the lane", async () => {
   const w = boxWs();
-  const box = fakeBox((c, n) => (c.step === "bench" ? (n === 1 ? { rc: 255, tail: "Connection closed by 10.0.0.1 port 22" } : { rc: 0, tail: pairs(c.pairs, c.offset, 3) }) : c.step === "gate" ? passGate(c) : { rc: 0, tail: "" }));
+  const box = fakeBox((c, n) => (c.step === "bench" ? (n === 1 ? { rc: 255, tail: "Connection closed by 192.0.2.1 port 22" } : { rc: 0, tail: pairs(c.pairs, c.offset, 3) }) : c.step === "gate" ? passGate(c) : { rc: 0, tail: "" }));
   const r = await submitAndRun(w, box);
   assert.equal(r.status, "kept", r.summary);
   assert.equal(r.verdict.retries, 1);

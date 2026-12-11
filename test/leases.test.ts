@@ -33,7 +33,7 @@ test("parseLeases: JSON, MACHINE EXPIRES lines (a time without a zone is UTC), o
     { machine: "box-a", expires: NOW + 30 * 60_000 },
     { machine: "box-b", expires: NOW + 60 * 60_000 + 500 },
   ]);
-  const status = "leases:\n  rack1-box-a   10.0.0.5  linux  local=leased  dashboard=dev by me until 2026-12-10T12:20:00.123\n";
+  const status = "leases:\n  rack1-box-a   192.0.2.5  linux  local=leased  dashboard=dev by me until 2026-12-10T12:20:00.123\n";
   assert.deepEqual(parseLeases(status, "^\\s+(?<machine>\\S+)\\s.*local=leased.*until (?<expires>\\S+)$"), [{ machine: "rack1-box-a", expires: NOW + 20 * 60_000 + 123 }]);
 });
 
