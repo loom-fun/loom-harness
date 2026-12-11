@@ -38,6 +38,11 @@ reads, two cron watchers polling every 10 minutes.
   addressee's next wake-up, like `--wake`. Every post is logged in the mail root's posts.jsonl:
   `node scripts/mail.mjs posts [ROLE]`. It replaces a shared HANDOFF.md, which in qwen38dual grew to 2.3 MB and 915
   entries, with 8-23% of each lane's generation spent on coordination.
+- A known foreign dialog does not freeze a lane (`dismissDialogs`, extensions/dialogs.ts): a global extension's select
+  or confirm whose title matches a rule gets the rule's safe answer after `afterS` (20 s, under `dialogAfterS`, so no
+  question event) and one `incident` event. The default rule answers "No" to pi-distro's "Remember this (shared with
+  Claude Code)?", which overseers had to dismiss with send-keys. Only listed dialogs; other dialogs still raise a
+  question. Lanes also do not load that extension by default (`lane.globalExtensions`, docs/architecture.md).
 - Only the user adds queue items and rules. The agent works the queue and parks extra ideas.
 - The user's session (or any watcher) sleeps on `loom-pi events --wait` instead of polling a pane.
 - An overseer on a schedule starts each check with `loom-pi digest --changed WORKSPACE...` (lib/digest.ts): one line

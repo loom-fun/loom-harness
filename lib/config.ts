@@ -15,6 +15,7 @@ import { registerLockRoot } from "./lockroot.ts";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_EXACT_KERNELS } from "./lint.ts";
 import { type LaneCfg, laneCfg } from "./laneisolation.ts";
+import { DEFAULT_DISMISS_RULES, type DismissCfg } from "./dialogs.ts";
 
 /**
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
@@ -890,6 +891,12 @@ export interface LoomConfig {
    * "Remember this?" dialog froze lanes 23 times and the cached compaction replaces the harness's handoff.
    */
   lane: LaneCfg;
+  /**
+   * Foreign dialogs a lane answers itself (lib/dialogs.ts, extensions/dialogs.ts): a select or confirm whose title
+   * matches a rule gets the rule's safe answer after afterS seconds and one incident event. Default on, afterS 20 (under
+   * supervise.dialogAfterS, so an answered dialog never raises a question), rules: pi-distro's memory capture -> "No".
+   */
+  dismissDialogs: DismissCfg;
   compaction: {
     enabled: boolean;
     softTokens: number;
@@ -1054,6 +1061,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     companions: { ...(raw.companions ?? {}) },
     implement: { enabled: true, ...(raw.implement ?? {}) },
     lane: laneCfg(raw.lane),
+    dismissDialogs: { enabled: true, afterS: 20, rules: DEFAULT_DISMISS_RULES, ...(raw.dismissDialogs ?? {}) },
     tracks: Object.fromEntries(Object.entries((raw.tracks ?? {}) as Record<string, string>).map(([k, v]) => [k, path.resolve(workspace, String(v))])),
     resume: { reanchorAfterH: 6, reanchorRuns: 3, ...(raw.resume ?? {}) },
     queue: { refuseRecipes: false, ...(raw.queue ?? {}) },
