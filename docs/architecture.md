@@ -461,6 +461,13 @@ releases it after. A wait that fails on ssh is retried (the job runs on) three t
 running at the step's `timeoutS` is killed (exit 124); a job that vanished is 255; missing configuration is 3. Why: lanes
 claimed these machines with hand-rolled lock directories and BUSY retries, and contention or ssh drops caused about
 20-25% of one project's failed jobs. A worked configuration is in templates/recipes/qwen4/.
+**Worked recipe** (templates/recipes/qwen4/, an example a project copies, not loaded by the harness): the qwen4 lanes'
+per-candidate ABBA wrappers as one parameterized bench adapter (`qwen4_abba.py`: discarded warm-up leg, fresh server per
+leg, the pinned perf.py and c4_steady.py rows, `LOOM_PAIR` per pair, `--offset` continuing ABBA across looks, `--replay`
+over recorded per-leg logs), a gate adapter (`qwen4_gate.py`: full50 routing gate and check_pkg as `LOOM_GATE`), a
+stage script (`stage.sh`: a commit's pkg/ and scripts/ over ssh or through a lab CLI, weights linked, cached by commit),
+`recipe.json` (a Linux box over boxjob as `default`, a Windows machine over cli as `windows`) and a README for writing
+another project's.
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then

@@ -1,0 +1,1 @@
+{"label": "A2_long_g", "kind": "loom", "prefill_long": [{"prompt_tokens": 8210, "prefill_tps": 2400.66}, {"prompt_tokens": 16390, "prefill_tps": 2196.98}, {"prompt_tokens": 32770, "prefill_tps": 1882.64}], "decode_tps_32k": 61.0}
