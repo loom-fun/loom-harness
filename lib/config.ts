@@ -643,6 +643,12 @@ export interface LoomConfig {
      */
     blockStaleMin: number;
     /**
+     * The stuck detector (lib/stuck.ts): the same call failing with the same error errorRepeats times in a row, the
+     * same look lookRepeats times with nothing else done, or blockCycles loom_block calls within blockWindowMin with
+     * nothing done in between get one steer naming the loop; stalled if it goes on.
+     */
+    stuck: { enabled: boolean; errorRepeats: number; lookRepeats: number; blockCycles: number; blockWindowMin: number };
+    /**
      * The digest's stall flags (lib/digest.ts DigestThresholds, minutes; 0: off): a job past max(jobOverdueFactor x
      * its median, jobOverdueMin), the agent idle with nothing running (idleWakeMin: a wake-up for digest --wait;
      * idleMin: IDLE-NO-WORK), one tool call past toolMin. blockStaleMin is the block threshold.
@@ -1146,6 +1152,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       ...(raw.supervise ?? {}),
       overseer: { enabled: false, companion: "overseer", on: ["kept", "fix", "stalled", "plateau", "long-tool"], minIntervalMin: 20, ...(raw.supervise?.overseer ?? {}) },
       transientBackoff: { enabled: false, firstMin: 7, minMin: 5, maxMin: 10, ...(raw.supervise?.transientBackoff ?? {}) },
+      stuck: { enabled: true, errorRepeats: 3, lookRepeats: 4, blockCycles: 3, blockWindowMin: 10, ...(raw.supervise?.stuck ?? {}) },
       digest: { jobOverdueMin: 30, jobOverdueFactor: 2, idleWakeMin: 2, idleMin: 15, toolMin: 15, ...(raw.supervise?.digest ?? {}) },
     },
     // A local agent keeps its KV resident and pays a long prefill after any restart, so it compacts earlier.

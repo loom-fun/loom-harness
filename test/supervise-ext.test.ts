@@ -492,6 +492,29 @@ test("heartbeat: says since when the agent is idle and which tool call runs long
   }
 });
 
+test("stuck detector: a repeated failing call gets one steer naming the loop, then stalled if it goes on; off by config", async () => {
+  const run = async (h: ReturnType<typeof harness>, n: number) => {
+    for (let i = 0; i < n; i++) {
+      await h.fire("tool_execution_start", { toolCallId: `c${i}`, toolName: "bash", args: { command: "make -C build" } });
+      await h.fire("tool_execution_end", { toolCallId: `c${i}`, toolName: "bash", isError: true, result: { content: [{ type: "text", text: `cc: error: missing.h (pid ${i})` }] } });
+    }
+  };
+  const h = quietHarness();
+  await h.fire("session_start");
+  await run(h, 3);
+  assert.deepEqual(h.sent.map((m) => [m.type, m.as]), [["loom-stuck", "steer"]]);
+  assert.match(h.sent[0].content, /failed 3 times in a row with the same error/);
+  assert.deepEqual(h.events(), []);
+  await run(h, 2);
+  assert.equal(h.sent.length, 1, "one steer per loop");
+  assert.deepEqual(h.events(), ["stalled"], "it went on: stalled, once");
+  assert.match(readEvents(h.cfg.stateDir)[0].text, /went on after the harness named the loop/);
+  const off = harness({ supervise: { keepFed: false, stuck: { enabled: false } } });
+  await off.fire("session_start");
+  await run(off, 5);
+  assert.equal(off.sent.length, 0);
+});
+
 test("reactions: a plateau starts the scouts once per interval, and their result is an event", async () => {
   mock.timers.enable({ apis: ["setInterval"] });
   try {

@@ -96,6 +96,8 @@ raises one `stalled` (docs/supervision.md).
 `loom-pi digest` (lib/digest.ts) includes a main's track jobs and threshold-bucketed stall flags (OVERDUE job,
 STALE-BLOCK, idle / IDLE-NO-WORK, STUCK-TOOL; `supervise.digest`) read from the job stores, blocked.json and the
 session heartbeat (lib/pause.ts Beat: idleSince, the longest tool call, the pane).
+The stuck detector (lib/stuck.ts, `supervise.stuck`, on): repeated failing calls, repeated looks and block cycles get
+one steer naming the loop, then one `stalled` if it goes on.
 
 **Event-driven orchestrator** (lib/orchestrator.ts, `orchestrator.enabled`, default off; `loom-pi orchestrate`). Instead
 of a long-lived session woken by timers and messages, a job wakes on the events that need judgement (question, stalled,

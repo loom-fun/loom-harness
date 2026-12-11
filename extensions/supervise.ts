@@ -45,6 +45,7 @@ import { traceEmit } from "../lib/shared.ts";
 import { type TrialExpectations, type TrialRun, trialExpectations, trialStalls } from "../lib/supervise.ts";
 import { KEEP_FED, TRANSIENT_ORIENT, TRANSIENT_RESUME, TRANSIENT_RETRY, backingOffUntil, backoffMs, readTransient, transientWindowMs, requestHarnessSummary, writeTransient, type Running, decideEnd, overdue, reloadDue, reloadPending, takeReload, takeResume } from "../lib/supervise.ts";
 import { activeItem, finishItem, formatQueue, itemText, items, nextOpen, queueVersion, startItem } from "../lib/workqueue.ts";
+import { type StuckCall, detectLoop, stuckCall } from "../lib/stuck.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 const PROGRESS_TOOLS = new Set(["edit", "write", "clone_block", "replace_range", "loom_try", "loom_note", "loom_revert", "loom_finish"]);
@@ -99,6 +100,10 @@ export default function (piBase: ExtensionAPI) {
   /** A blocking dialog in the pane (an extension's confirm or select): nobody away can answer it. */
   let dialog: { kind: string; title?: string; since: number; reported?: boolean } | undefined;
   const tools = new Map<string, Running>();
+  /** The stuck detector (lib/stuck.ts): recent finished calls, the args of those in flight, the loop steered. */
+  let history: StuckCall[] = [];
+  const callArgs = new Map<string, unknown>();
+  let loop: { key: string; count: number; stalled?: boolean } | undefined;
   /** When the agent's last run ended (or the session started idle); none while it runs. */
   let idleAt: number | undefined;
   const reported = new Set<string>();
@@ -443,6 +448,9 @@ export default function (piBase: ExtensionAPI) {
     lastMark = undefined;
     idleContinues = 0;
     tools.clear();
+    history = [];
+    callArgs.clear();
+    loop = undefined;
     // A reload the harness asked for: say so, and send what would have continued the agent.
     const resume = takeResume(cfg.stateDir);
     if (resume !== undefined) {
@@ -523,12 +531,36 @@ export default function (piBase: ExtensionAPI) {
   pi.on("tool_execution_start", (e: any) => {
     const arg = e.args?.command ?? e.args?.lever ?? e.args?.path ?? "";
     tools.set(e.toolCallId, { key: e.toolCallId, what: `${e.toolName}${arg ? ` ${String(arg).slice(0, 120)}` : ""}`, startedMs: Date.now() });
+    callArgs.set(e.toolCallId, e.args);
   });
 
   pi.on("tool_execution_end", (e: any) => {
     tools.delete(e.toolCallId);
     if (PROGRESS_TOOLS.has(e.toolName)) progress++;
+    const args = callArgs.get(e.toolCallId);
+    callArgs.delete(e.toolCallId);
+    if (cfg?.supervise.stuck.enabled) checkStuck(stuckCall(e.toolName, args, { isError: !!e.isError, result: e.result, progress: PROGRESS_TOOLS.has(e.toolName), ts: Date.now() }));
   });
+
+  // A loop (lib/stuck.ts): one steer naming it; if it goes on after that, stalled (once). A call that breaks it resets.
+  const checkStuck = (c: StuckCall) => {
+    history = [...history.slice(-29), c];
+    const l = detectLoop(history, c.ts, cfg.supervise.stuck);
+    if (!l) {
+      loop = undefined;
+      return;
+    }
+    if (loop?.key !== l.key) {
+      loop = { key: l.key, count: l.count };
+      traceEmit("supervise", { phase: "stuck", kind: l.kind, count: l.count });
+      send("loom-stuck", l.text, "steer");
+      return;
+    }
+    if (l.count > loop.count && !loop.stalled) {
+      loop.stalled = true;
+      emitEvent(cfg, "stalled", `${l.text.split(".")[0]}; it went on after the harness named the loop`);
+    }
+  };
 
   // agent_end is not the end: pi may still retry, compact and retry, or run queued follow-ups. Remember how the run
   // ended, and decide once it has settled.

@@ -38,6 +38,11 @@ reads, two cron watchers polling every 10 minutes.
   time and text (blocked-last.json holds the block a wake-up ended). One lane re-blocked 529 times in 89 h, each call a
   `stalled` event (2,400 of 2,543 since 11-30), so `stalled` meant nothing. `stalled` is now for real stalls, and for a
   block older than `supervise.blockStaleMin` (30 min), raised once per block.
+- Loops (lib/stuck.ts, after OpenHands' stuck_detector, `supervise.stuck`, on by default): the same call failing with
+  the same error 3 times in a row (numbers in the error masked), the same look (read, status, log tail; not a
+  job_status wait) 4 times in a row with nothing else done, or 3 loom_block calls within 10 min with nothing done in
+  between. The agent gets one steer naming the loop and asking it to change approach; if the loop goes on, one
+  `stalled`. A call that breaks the loop resets it.
 - Lanes and mains talk with `loom_post` (lib/mail.ts post): a request, a result, a blocker or a fact, at most 1,500
   characters (detail goes in a file it names), to some roles or all. It arrives as mail; non-urgent mail rides on the
   addressee's next wake-up, like `--wake`. Every post is logged in the mail root's posts.jsonl:
