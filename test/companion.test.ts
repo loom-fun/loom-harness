@@ -331,6 +331,27 @@ test("loom_implement runs the implementer as a background job whose report is sa
   }
 });
 
+test("loom_implement warns before the build when the brief's kernel has under 15% headroom to its roof (advice only)", async () => {
+  const { ws, cfg, ledger } = world();
+  ledger.append({ kind: "note", noteKind: "ceiling", target: "q6_hc_fused_cdu_le4", ceilingPct: 92, text: "at 92% of 228 GB/s", evidence: "mb" });
+  const f = fakePi();
+  f.start(ws);
+  const [path0, bin0] = [process.env.PATH, process.env.LOOM_DISTRO_FAKE_BIN];
+  process.env.PATH = `${FIXTURES}:${path0}`;
+  process.env.LOOM_DISTRO_FAKE_BIN = FIXTURES;
+  try {
+    const r = await f.tools.loom_implement.execute("1", { task: "Widen @hc_fused_cdu_le16 to 128 threads. Check: python3 -c 'import k'." });
+    assert.match(r.content[0].text, /working on it in the background/, "it still starts");
+    assert.match(r.content[0].text, /Before it builds[\s\S]*Roof: @hc_fused_cdu is at 92% of its ceiling \(ceiling note \S+\): 8% headroom, under the 15% bar/);
+    const exit = path.join(cfg.stateDir, "jobs", `${r.details.job}.exit`);
+    for (let i = 0; i < 300 && !fs.existsSync(exit); i++) await new Promise((res) => setTimeout(res, 100));
+  } finally {
+    process.env.PATH = path0;
+    if (bin0 === undefined) delete process.env.LOOM_DISTRO_FAKE_BIN;
+    else process.env.LOOM_DISTRO_FAKE_BIN = bin0;
+  }
+});
+
 test("while the implementer works, the main agent's edits and loom_try are refused, and a second implementer is too", async () => {
   const { ws, cfg } = world();
   const f = fakePi();

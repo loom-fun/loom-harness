@@ -199,3 +199,32 @@ test("scripts/seed-closed-doors.mjs seeds lever notes and --rejected REJECTED.md
   assert.match(r.stdout, /1 from lever notes, 1 from /);
   assert.equal(readClosedDoors(l.cfg()).length, 2);
 });
+
+test("roof: a kernel lever proposal under the headroom bar is warned, and every lever row records the roof figure", async () => {
+  const l = lane();
+  l.ledger().append({ kind: "note", noteKind: "ceiling", target: "hc_fused_cdu_le4", ceilingPct: 92, text: "closed at 92% of the 201 GB/s roof", evidence: "mb" });
+  const out = await l.note({ kind: "lever", lever: "hcle16_widen", text: "widen @hc_fused_cdu_le16 to 128t" });
+  assert.match(out, /Roof: @hc_fused_cdu is at 92% of its ceiling \(ceiling note \S+\): 8% headroom, under the 15% bar/);
+  assert.equal(l.ledger().read().at(-1)!.roofPct, 92);
+  // A concluded lever records the figure without the warning.
+  const done = await l.note({ kind: "lever", lever: "hcle16_widen", outcome: "rejected", text: "flat in ABBA on @hc_fused_cdu_le16" });
+  assert.doesNotMatch(done, /Roof:/);
+  assert.equal(l.ledger().read().at(-1)!.roofPct, 92);
+  assert.equal(readClosedDoors(l.cfg())[0].roofPct, 92);
+  // Headroom above the bar: no warning. A cited roofPct wins over the ledger's.
+  assert.doesNotMatch(await l.note({ kind: "lever", lever: "hc_other", text: "@hc_fused_cdu_le4 split", roofPct: 60 }), /Roof:/);
+  assert.equal(l.ledger().read().at(-1)!.roofPct, 60);
+  // No figure at all: asked for one. Not a kernel lever: nothing.
+  assert.match(await l.note({ kind: "idea", target: "gdn_decode_cap", text: "lazy flush" }), /Roof: no %-of-roof figure for @gdn_decode_cap/);
+  assert.doesNotMatch(await l.note({ kind: "lever", lever: "c23dfl_w8", text: "DFlash2 C=2 w=8" }), /Roof:/);
+  // roofHeadroomPct 0 turns it off.
+  const off = lane({ leverRules: { roofHeadroomPct: 0 } });
+  assert.doesNotMatch(await off.note({ kind: "idea", target: "gdn_decode_cap", text: "lazy flush" }), /Roof:/);
+});
+
+test("roof from the champion's profile when no ceiling was measured", async () => {
+  const l = lane();
+  l.ledger().append({ kind: "variant", label: "t1", verdict: "baseline", profileFamilies: [{ name: "GDN", sharePct: 20, bwPct: 90, kernels: ["gdn_decode_c64_cap_le4"] }] });
+  const out = await l.note({ kind: "idea", target: "gdn_decode_c64_cap_le8", text: "LDS ring" });
+  assert.match(out, /Roof: @gdn_decode_cap is at 90% of its ceiling \(profile family GDN\): 10% headroom/);
+});

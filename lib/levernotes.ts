@@ -407,7 +407,7 @@ export function analyseLever(cfg: Pick<LoomConfig, "stateDir">, ledger: Ledger, 
  * roof check and the rules; a concluded non-keep gets the matching doors and any rule it has just put in force. `a` is
  * computed before the row is recorded and its door appended, so a lever never matches itself.
  */
-export function leverAdvice(cfg: AdviceCfg, ledger: Ledger, p: LeverInput, a: LeverAnalysis, o: { proposal: boolean; now?: number; excludeTrial?: string }): string[] {
+export function leverAdvice(cfg: AdviceCfg, ledger: Ledger, p: LeverInput, a: LeverAnalysis, o: { proposal: boolean; now?: number; excludeTrial?: string; unknownRoof?: boolean }): string[] {
   const out: string[] = [];
   if (p.outcome === "kept") return out;
   if (cfg.closedDoors.notes) {
@@ -420,7 +420,7 @@ export function leverAdvice(cfg: AdviceCfg, ledger: Ledger, p: LeverInput, a: Le
   const bar = cfg.leverRules.roofHeadroomPct;
   if (o.proposal && bar > 0 && a.family.stems.length) {
     if (a.roof && 100 - a.roof.pct < bar) out.push(`Roof: @${a.roof.stem} is at ${a.roof.pct}% of its ceiling (${a.roof.from}): ${Math.max(0, 100 - a.roof.pct).toFixed(0)}% headroom, under the ${bar}% bar. Say what this lever changes that the roof does not bound (fewer bytes, another unit), or pick a target with headroom.`);
-    else if (!a.roof) out.push(`Roof: no %-of-roof figure for @${a.family.stems[0]}; cite it (roofPct) or measure it (loom_note kind ceiling) before building.`);
+    else if (!a.roof && o.unknownRoof !== false) out.push(`Roof: no %-of-roof figure for @${a.family.stems[0]}; cite it (roofPct) or measure it (loom_note kind ceiling) before building.`);
   }
   const s = ruleState(cfg, ledger, o.now);
   if (o.proposal) {
