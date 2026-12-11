@@ -60,8 +60,8 @@ const finish = (rc, extra = "") => {
   process.exit(rc);
 };
 
-// 1. Preflight: the box is not halted; the scripts exist and parse. No GPU, no lock.
-const pre = ssh(br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
+// 1. Preflight: the box is not halted; the scripts, paths and interpreters exist, parse and take their arguments. No GPU, no lock.
+const pre = ssh(cfg.boxRun.deepPreflight ? br.deepPreflightScript(sr, req.cmd) : br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
 if (pre.code !== 0) finish(pre.code === 255 ? 255 : pre.code);
 if (req.dryRun) {
   if (!sr.dryRunEnv) finish(2, `: box ${boxName} has no safeRun.dryRunEnv (its scripts' dry-run variable)`);

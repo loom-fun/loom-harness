@@ -6,7 +6,8 @@
  * ssh status checks, a GPU queue run in HANDOFF.md, and 367 GPU jobs failed within a minute on a script or path error.
  * scripts/box-run.mjs, started by job_start box: NAME, does it instead:
  *   1. preflight, without the GPU: the box is not halted, the scripts the command runs exist and parse (bash -n,
- *      py_compile);
+ *      py_compile); with boxRun.deepPreflight also cd targets, interpreters, sourced files, scripts a shell script
+ *      names, and a python script's arguments (deepPreflightScript);
  *   2. the box's queue: the harness's GPU lock for the box (lib/gpulock.ts; priorities, `loom-pi gpu status BOX`),
  *      shared by every workspace whose locks.root is the same;
  *   3. a detached run (bg), then wait until it ends, reconnecting when ssh drops;
@@ -75,6 +76,149 @@ export function preflightScript(sr: NonNullable<BoxConfig["safeRun"]>, scripts: 
   return [`if [ -e ${sr.locks}/HALT ]; then echo "preflight: the box is halted:"; head -c 600 ${sr.locks}/HALT; exit 98; fi`, ...checks, `echo "preflight: ok"`].join("; ");
 }
 
+/**
+ * One thing the deep preflight checks, in command order: a cd target (relative paths after it resolve there), an
+ * interpreter or program given by path, a sourced file, a script (exists, parses; a shell script's literal absolute
+ * paths to other scripts exist and parse), and a python script's arguments (argparse, with --help appended).
+ */
+export type PreflightStep =
+  | { kind: "cd"; path?: string }
+  | { kind: "exe"; path: string }
+  | { kind: "source"; path: string }
+  | { kind: "script"; path: string }
+  | { kind: "args"; interp: string; path: string; argv: string[] };
+
+const PREFIX = ["env", "nohup", "time", "exec", "command", "stdbuf"];
+const isInterp = (t: string) => /^(?:bash|sh|python3?|python3?\.\d+)$/.test(t.split("/").pop()!);
+const isPython = (t: string) => /^python/.test(t.split("/").pop()!);
+/** A word whose value is known without running anything (no expansion but a leading ~/). */
+const isStatic = (t: string) => !/[$`*?[\]{}]/.test(t) && !/[<>]/.test(t);
+
+/** Shell words of one simple command: whitespace-split, honoring single and double quotes (no expansion). */
+export function shellWords(stage: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let q: string | undefined;
+  let any = false;
+  for (const ch of stage) {
+    if (q) {
+      if (ch === q) q = undefined;
+      else cur += ch;
+    } else if (ch === "'" || ch === '"') {
+      q = ch;
+      any = true;
+    } else if (/\s/.test(ch)) {
+      if (cur || any) out.push(cur);
+      cur = "";
+      any = false;
+    } else cur += ch;
+  }
+  if (cur || any) out.push(cur);
+  return out;
+}
+
+/** What the deep preflight checks for a command (see PreflightStep); dynamic paths ($VAR, globs) are skipped. */
+export function preflightSteps(cmd: string): PreflightStep[] {
+  const out: PreflightStep[] = [];
+  let cwdKnown = true;
+  const rel = (p: string) => !p.startsWith("/") && !p.startsWith("~/");
+  const ok = (p: string) => isStatic(p) && (cwdKnown || !rel(p));
+  for (const stage of cmd.split(/\s*(?:&&|\|\||;|\|)\s*/)) {
+    if (/\$\(|`/.test(stage)) {
+      if (/^\s*cd\b/.test(stage)) cwdKnown = false;
+      continue;
+    }
+    const toks = shellWords(stage.trim());
+    let i = 0;
+    while (i < toks.length) {
+      const t = toks[i];
+      if (/^\w+=/.test(t) || PREFIX.includes(t)) i++;
+      else if (t === "timeout" || t === "nice" || t === "taskset") {
+        i++;
+        while (i < toks.length && (toks[i].startsWith("-") || /^[\d.,smhd-]+$/.test(toks[i]))) i++;
+      } else break;
+    }
+    const first = toks[i];
+    if (!first) continue;
+    if (first === "cd") {
+      const d = toks[i + 1];
+      if (d && isStatic(d) && (cwdKnown || !rel(d))) {
+        out.push({ kind: "cd", path: d });
+        cwdKnown = true;
+      } else {
+        out.push({ kind: "cd" });
+        cwdKnown = false;
+      }
+      continue;
+    }
+    if (first === "source" || first === ".") {
+      if (toks[i + 1] && ok(toks[i + 1])) out.push({ kind: "source", path: toks[i + 1] });
+      continue;
+    }
+    if (isInterp(first)) {
+      if (first.includes("/") && ok(first)) out.push({ kind: "exe", path: first });
+      // python -m module, -c code: no script file.
+      const rest = toks.slice(i + 1);
+      const j = rest.findIndex((t) => !t.startsWith("-") || t === "-m" || t === "-c");
+      if (j < 0 || rest[j] === "-m" || rest[j] === "-c") continue;
+      const script = rest[j];
+      if (!/\.(?:sh|py)$/.test(script) || !ok(script)) continue;
+      out.push({ kind: "script", path: script });
+      const argv = rest.slice(j + 1);
+      if (isPython(first) && script.endsWith(".py") && argv.every(isStatic) && (!first.includes("/") || ok(first))) out.push({ kind: "args", interp: first, path: script, argv });
+      continue;
+    }
+    if (/\.(?:sh|py)$/.test(first)) {
+      if (ok(first)) out.push({ kind: "script", path: first });
+    } else if (first.includes("/") && ok(first)) out.push({ kind: "exe", path: first });
+  }
+  return out;
+}
+
+/** A path for the remote shell: quoted, with a leading ~/ left to expand. */
+const qp = (p: string) => (p.startsWith("~/") ? `~/${sq(p.slice(2))}` : sq(p));
+const shown = (p: string) => p.replace(/["$`\\]/g, "");
+const PY = (interp?: string) => (interp && isPython(interp) ? qp(interp) : "python3");
+
+/**
+ * The deep preflight (boxRun.deepPreflight), one remote shell line, no GPU and no lock: refuse when the box is halted
+ * (98), a cd target, interpreter, sourced file or script is missing (3), a script or a script it names does not parse
+ * (4), or a python script rejects its arguments or cannot import (6). The argument check runs the script with --help
+ * appended, GPUs hidden and a 60 s cap, only when it uses argparse: argparse checks choices and types of the options
+ * before it reaches --help, so `invalid choice: 'code'` fails here instead of after 80 min in the queue (neon C2).
+ * Unclear outcomes (a timeout, another exit code) are reported and do not refuse.
+ */
+export function deepPreflightScript(sr: NonNullable<BoxConfig["safeRun"]>, cmd: string, opts: { argCheck?: boolean } = {}): string {
+  const lines = [`if [ -e ${sr.locks}/HALT ]; then echo "preflight: the box is halted:"; head -c 600 ${sr.locks}/HALT; exit 98; fi`];
+  let interp: string | undefined;
+  for (const s of preflightSteps(cmd)) {
+    if (s.kind === "cd") {
+      if (s.path) lines.push(`cd ${qp(s.path)} 2>/dev/null || { echo "preflight: cd target missing: ${shown(s.path)}"; exit 3; }`);
+    } else if (s.kind === "exe") {
+      interp = s.path;
+      lines.push(`[ -x ${qp(s.path)} ] || { echo "preflight: missing or not executable: ${shown(s.path)}"; exit 3; }`);
+    } else if (s.kind === "source") lines.push(`[ -f ${qp(s.path)} ] || { echo "preflight: missing (sourced): ${shown(s.path)}"; exit 3; }`);
+    else if (s.kind === "script") {
+      const q = qp(s.path);
+      const parse = s.path.endsWith(".py") ? `${PY(interp)} -m py_compile ${q}` : `bash -n ${q}`;
+      lines.push(`{ test -f ${q} || { echo "preflight: missing ${shown(s.path)}"; exit 3; }; ${parse} || { echo "preflight: ${shown(s.path)} does not parse"; exit 4; }; }`);
+      // A shell script's literal absolute (or ~/) paths to scripts: exist, and the python ones compile.
+      if (s.path.endsWith(".sh"))
+        lines.push(
+          `grep -v '^[[:space:]]*#' ${q} | grep -oE '(^|[[:space:]="(])(/|~/)[A-Za-z0-9_./+-]+\.(py|sh)([[:space:]"'"'"');]|$)' | sed -E 's/^[[:space:]="(]//; s/[[:space:]"'"'"');]$//' | sort -u | while read -r f; do g="\${f/#\~/$HOME}"; [ -f "$g" ] || { echo "preflight: ${shown(s.path)} runs $f, which is missing"; exit 3; }; case "$g" in *.py) python3 -m py_compile "$g" || { echo "preflight: $f (run by ${shown(s.path)}) does not parse"; exit 4; };; *.sh) bash -n "$g" || { echo "preflight: $f (run by ${shown(s.path)}) does not parse"; exit 4; };; esac; done || exit $?`,
+        );
+    } else if (s.kind === "args" && opts.argCheck !== false) {
+      const q = qp(s.path);
+      const run = [qp(s.interp), q, ...s.argv.map(sq), "--help"].join(" ");
+      lines.push(
+        `if grep -q argparse ${q}; then o=$(env ROCR_VISIBLE_DEVICES=-1 HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES= timeout 60 ${run} 2>&1 >/dev/null); rc=$?; if [ $rc -eq 2 ] || printf %s "$o" | grep -qE '^(ModuleNotFoundError|ImportError|SyntaxError)'; then printf '%s\n' "$o" | tail -6; echo "preflight: ${shown(s.path)} rejects its arguments or cannot import (exit $rc)"; exit 6; elif [ $rc -ne 0 ]; then echo "preflight: argument check of ${shown(s.path)} unclear (exit $rc); going on"; fi; fi`,
+      );
+    }
+  }
+  lines.push(`echo "preflight: ok"`);
+  return lines.join("; ");
+}
+
 /** The detached start: `bg TAG [-d DEV] [-t S] [-m MEM] -- bash -c CMD`. */
 export function startScript(sr: NonNullable<BoxConfig["safeRun"]>, r: BoxRunRequest): string {
   const opts = [...(r.device ? ["-d", r.device] : []), ...(r.timeoutS ? ["-t", String(Math.round(r.timeoutS))] : []), ...(r.memMax ? ["-m", r.memMax] : [])];
@@ -103,7 +247,8 @@ export function describeExit(rc: number): string {
   if (rc === 95) return "refused by the box's DENY list";
   if (rc === 96) return "refused: foreign GPU processes on the box";
   if (rc === 97) return "refused: the box is short of memory, disk or too hot";
-  if (rc === 3 || rc === 4) return "refused by the preflight (missing or broken script)";
+  if (rc === 3 || rc === 4) return "refused by the preflight (missing or broken script, path or interpreter)";
+  if (rc === 6) return "refused by the preflight (the script rejects its arguments or cannot import)";
   if (rc === 5) return "refused: its dry run failed";
   if (rc === 7) return "refused: this lane already has boxRun.maxQueuedPerLane runs queued for the box";
   if (rc === 124 || rc === 137) return "timed out";

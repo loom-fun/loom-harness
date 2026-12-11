@@ -316,6 +316,15 @@ gate is still the project's own script. Clearing a halt stays a person's call:
 `loom-pi gpu halt-clear BOX --reason TEXT` shows it, checks the box's health and moves HALT aside with the reason. Why:
 in the qwen38dual lanes 415 of 1,023 jobs were agent-written waits, there were 3,126 ssh status checks and a GPU queue
 kept by hand in HANDOFF.md, and 367 GPU jobs failed within a minute on a script or path error (/tmp/costan/perf-review.md).
+The deep preflight (`boxRun.deepPreflight`, default on; lib/boxrun.ts deepPreflightScript) checks more before the
+queue, still without a GPU or a lock: `cd` targets (relative paths after a cd resolve there; after a dynamic cd they are
+skipped), an interpreter or program given by path (`venv/bin/python3` exists and is executable), sourced files, the
+literal absolute (or `~/`) script paths a shell script runs (exist; .py compile, .sh pass `bash -n`; comments skipped),
+and a python script's arguments: when the script uses argparse it runs once with `--help` appended, GPUs hidden and a
+60 s cap, and an argparse error (exit 2) or an import or syntax error refuses the run (exit 6). argparse checks choices
+and types before it reaches `--help`, and a script without argparse is never run by the check. Paths with `$VAR` or
+globs are not checked. Why: 460 runs failed after waiting, e.g. 136 min then `venv03-sqtt/bin/python3: No such file`,
+70 min then a missing perf.py, 82 min then `invalid choice: 'code'` (neon C2).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

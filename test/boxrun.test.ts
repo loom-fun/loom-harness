@@ -181,3 +181,47 @@ test("queue fairness: a lane with boxRun.maxQueuedPerLane runs queued for the bo
   assert.equal(r.status, 7, r.stdout + r.stderr);
   assert.match(r.stdout, /kernels\/bench already has 2 job\(s\) queued for dualrig[\s\S]*t1: refused: this lane already has/);
 });
+
+test("deep preflight: a missing cd target, interpreter or script a shell script runs, and bad arguments fail before the queue", () => {
+  const { ws, remote } = world();
+  const queued = () => fs.existsSync(path.join(ws, ".loom-distro", "gpu-locks.log"));
+  const cd = run(ws, { cmd: `cd ${remote}/nodir && bash gate.sh` });
+  assert.equal(cd.status, 3);
+  assert.match(cd.stdout, /preflight: cd target missing: .*nodir/);
+  const py = run(ws, { cmd: `${remote}/venv03-sqtt/bin/python3 ${remote}/x.py` });
+  assert.equal(py.status, 3);
+  assert.match(py.stdout, /preflight: missing or not executable: .*venv03-sqtt\/bin\/python3/);
+  fs.writeFileSync(path.join(remote, "outer.sh"), `# ${remote}/commented.py is not checked\npython3 ${remote}/perf.py --n 3\n`);
+  const nested = run(ws, { cmd: `bash ${remote}/outer.sh` });
+  assert.equal(nested.status, 3);
+  assert.match(nested.stdout, /preflight: .*outer\.sh runs .*\/perf\.py, which is missing/);
+  assert.doesNotMatch(nested.stdout, /commented/);
+  // argparse: an invalid choice fails here; the script never ran for real (its marker is absent).
+  const marker = path.join(remote, "ran");
+  fs.writeFileSync(path.join(remote, "bench.py"), `import argparse\np = argparse.ArgumentParser()\np.add_argument("mode", choices=["dec", "pf16k", "c4"])\na = p.parse_args()\nopen(${JSON.stringify(marker)}, "a").write(a.mode)\n`);
+  const bad = run(ws, { cmd: `cd ${remote} && python3 bench.py code` });
+  assert.equal(bad.status, 6, bad.stdout);
+  assert.match(bad.stdout, /invalid choice: 'code' \(choose from .*dec.*pf16k.*c4.*\)[\s\S]*preflight: bench\.py rejects its arguments[\s\S]*cannot import\)/);
+  assert.equal(queued(), false, "never queued");
+  assert.equal(fs.existsSync(marker), false);
+  // A good run passes every check and runs once; a script without argparse is never run by the check.
+  fs.writeFileSync(path.join(remote, "plain.py"), `open(${JSON.stringify(marker)}, "a").write("p")\n`);
+  const good = run(ws, { cmd: `cd ${remote} && python3 bench.py dec && python3 plain.py` });
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.equal(fs.readFileSync(marker, "utf-8"), "decp", "each ran exactly once, in the run");
+});
+
+test("deep preflight steps: cd carries to relative paths; dynamic paths and an unknown cd are skipped", async () => {
+  const { preflightSteps } = await import("../lib/boxrun.ts");
+  assert.deepEqual(preflightSteps("cd /x && DRY_RUN=1 timeout 600 ~/v/bin/python3 -B b.py --mode code > o.log"), [
+    { kind: "cd", path: "/x" },
+    { kind: "exe", path: "~/v/bin/python3" },
+    { kind: "script", path: "b.py" },
+  ]);
+  assert.deepEqual(preflightSteps("source ~/venv/bin/activate; python3 /a/p.py 'x y' 3"), [
+    { kind: "source", path: "~/venv/bin/activate" },
+    { kind: "script", path: "/a/p.py" },
+    { kind: "args", interp: "python3", path: "/a/p.py", argv: ["x y", "3"] },
+  ]);
+  assert.deepEqual(preflightSteps("cd $D && python3 x.py && bash /abs/y.sh $ARG; python3 -m pytest"), [{ kind: "cd" }, { kind: "script", path: "/abs/y.sh" }]);
+});
