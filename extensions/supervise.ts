@@ -46,6 +46,7 @@ import { type TrialExpectations, type TrialRun, trialExpectations, trialStalls }
 import { KEEP_FED, TRANSIENT_ORIENT, TRANSIENT_RESUME, TRANSIENT_RETRY, backingOffUntil, backoffMs, readTransient, transientWindowMs, requestHarnessSummary, writeTransient, type Running, decideEnd, overdue, reloadDue, reloadPending, takeReload, takeResume } from "../lib/supervise.ts";
 import { activeItem, finishItem, formatQueue, itemText, items, nextOpen, queueVersion, startItem } from "../lib/workqueue.ts";
 import { type StuckCall, detectLoop, stuckCall } from "../lib/stuck.ts";
+import { doneLine, nextGoal } from "../lib/neverpark.ts";
 
 const text = (t: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text: t }], details });
 const PROGRESS_TOOLS = new Set(["edit", "write", "clone_block", "replace_range", "loom_try", "loom_note", "loom_revert", "loom_finish"]);
@@ -59,7 +60,15 @@ interface Memo {
   rankChampion?: string;
   /** Candidates already sent to the ranker (one it would not forecast is not sent again until a full ranking). */
   rankTried?: string[];
+  /** Never park (lib/neverpark.ts): hot spots and re-measures already pulled. */
+  parkPulled?: string[];
+  /** The queue version at which the lane said its "Done when" was met: no pulls until the queue changes. */
+  doneVersion?: number;
 }
+
+const NEVER_PARK = "never-park";
+/** The lane's names a backlog line may address (`@name`): its workspace and its mail role. */
+const laneNames = (cfg: LoomConfig) => [path.basename(cfg.workspace), process.env.LOOM_MAIL_ROLE].filter((x): x is string => !!x);
 
 /** Why the worker should profile first: no loom_profile since the last keep, or none in the last 3 trials. */
 export function profileHint(st: ReturnType<typeof readState>): string | undefined {
@@ -93,6 +102,8 @@ export default function (piBase: ExtensionAPI) {
   let idleContinues = 0;
   /** The progress mark at the last keep-fed nudge: no second nudge until something moves. */
   let fedMark: string | undefined;
+  /** The progress mark at the last never-park goal: a goal that changed nothing is not followed by another. */
+  let pullMark: string | undefined;
   /** Why the agent is idle: finished (wake it for new queue items), or waiting on the user or stuck (leave it). */
   let idleBecause: "finished" | "waiting" | undefined;
   /** Lead ids seen so far: a new card that takes the top of the ranking is announced once. */
@@ -620,7 +631,7 @@ export default function (piBase: ExtensionAPI) {
     }
     const m = mark();
     if (!holdsWork(cfg.stateDir)) ensureRunners(cfg, store, queued(cfg.stateDir).map((i) => i.input));
-    const d = decideEnd({
+    let d = decideEnd({
       askedUser,
       // A block (loom_block) holds the nudges like an open question.
       questionOpen: questionOpen || !!readBlock(cfg.stateDir),
@@ -653,6 +664,7 @@ export default function (piBase: ExtensionAPI) {
       inFlightTrials: inFlight(cfg.stateDir).map((i) => i.frozen.trial),
       fedMark,
     });
+    d = neverPark(d, queue, lastText, m);
     traceEmit("supervise", { phase: "settled", decision: d.kind, why: (d as any).why ?? (d as any).type ?? (d as any).item });
     // A requested reload happens at the end of a run, before anything would start the agent again, when it is due.
     // A dirty harness checkout keeps the request pending (and the run going) instead of a reload that would be refused.
@@ -701,6 +713,11 @@ export default function (piBase: ExtensionAPI) {
       return;
     }
     if (d.kind === "event" && d.type === "stalled" && last?.stopReason === "error") stepUp(true);
+    if (d.kind === "continue" && d.item === NEVER_PARK) {
+      pullMark = m;
+      afterBackoff("never-park", () => send("loom-continue", d.message, "followUp"));
+      return;
+    }
     if (d.kind === "continue" && d.item === KEEP_FED) {
       fedMark = m;
       afterBackoff("keep-fed", () => send("loom-continue", d.message, "followUp"));
@@ -714,7 +731,7 @@ export default function (piBase: ExtensionAPI) {
     }
     lastMark = undefined;
     idleContinues = 0;
-    const finished = (d.kind === "event" && (d.type === "idle" || d.type === "queue-empty")) || (d.kind === "none" && d.why === "queue-empty already raised");
+    const finished = (d.kind === "event" && (d.type === "idle" || d.type === "queue-empty")) || (d.kind === "none" && (d.why === "queue-empty already raised" || d.why.startsWith("done when met")));
     idleBecause = finished ? "finished" : "waiting";
     if (d.kind === "event") {
       if (d.type === "queue-empty") setMemo({ emptyVersion: queueVersion(cfg.stateDir) });
@@ -722,6 +739,31 @@ export default function (piBase: ExtensionAPI) {
     }
   };
   pi.on("agent_settled", settled);
+
+  /**
+   * Never park (lib/neverpark.ts): an end that would leave the lane idle with nothing queued, running or awaited takes
+   * the next goal (backlog, hot spot, re-measure) instead; only with none is idle raised. A lane whose "Done when"
+   * (supervise.doneWhen) is met says DONE: and raises queue-empty with its summary instead of looping.
+   */
+  const neverPark = (d: ReturnType<typeof decideEnd>, queue: ReturnType<typeof items>, lastText: string, m: string): ReturnType<typeof decideEnd> => {
+    const parked = (d.kind === "event" && (d.type === "idle" || d.type === "queue-empty")) || (d.kind === "none" && d.why === "queue-empty already raised");
+    if (!parked || activeItem(queue) || nextOpen(queue)) return d;
+    const version = queueVersion(cfg.stateDir);
+    const done = cfg.supervise.doneWhen ? doneLine(lastText) : undefined;
+    if (done !== undefined) {
+      if (memo().doneVersion === version) return { kind: "none", why: "done when met (already raised)" };
+      setMemo({ doneVersion: version, emptyVersion: version });
+      return { kind: "event", type: "queue-empty", text: `done when met (${cfg.supervise.doneWhen}): ${done}` };
+    }
+    if (!cfg.supervise.neverPark.enabled || memo().doneVersion === version) return d;
+    if (pullMark === m) return d.kind === "event" ? { ...d, text: `the harness's last goal changed nothing; ${d.text}` } : d;
+    const pulled = memo().parkPulled ?? [];
+    const g = nextGoal(cfg, ledger, { names: laneNames(cfg), pulled });
+    if (!g) return d;
+    if (g.source !== "backlog") setMemo({ parkPulled: [...pulled, g.key].slice(-200) });
+    traceEmit("supervise", { phase: "never-park", source: g.source, key: g.key });
+    return { kind: "continue", message: g.message, item: NEVER_PARK };
+  };
 
   pi.registerCommand("loom-fresh-session", {
     description: "Start a new session oriented from the harness state (the last rung of the transient-error ladder)",

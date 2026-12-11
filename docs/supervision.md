@@ -75,6 +75,31 @@ reads, two cron watchers polling every 10 minutes.
   Non-urgent mail (`loom-pi mail send` without `--urgent`) to an agent's inbox goes as `--wake`. Text typed into a pane
   (`loom-pi pane ping`, tmux) always wakes the agent.
 
+## Never park (lib/neverpark.ts, `supervise.neverPark`)
+
+A run that ends with no queue item, no job (its own or a track's), no trial and no block used to raise `idle` and
+wait for someone: out-of-work idle was 58 of the 101 herdr-era idle hours, 483 of 1,393 nothing-pending final messages
+were "standing by", and the overseer's next assignment was the largest cause of waking an idle lane (209). Now the
+harness pulls the next goal itself, in order:
+
+1. the project backlog (`backlog`, on): the workspace queue as before, then `backlogFile` (`BACKLOG.md` in the
+   workspace; `"../BACKLOG.md"` for one shared by a project's lanes), written ahead of time by the user or an
+   overseer. Open list lines (`- item`, `- [ ] item`; not `- [x]`), `@lane` first to name the lane that takes it. The
+   item is claimed (a file per item in `.loom-backlog/` beside the backlog, created atomically, so two lanes never
+   take the same one) and added to the lane's queue, where auto-continue and its "stopped twice without progress"
+   guard apply as to any item;
+2. the top hot spot of the latest profile (`hotspot`, on; lib/opportunity.ts, a kernel family or host overhead), once
+   per champion and hot spot: a message, not a queue item;
+3. a held-out re-measure of the champion (`remeasure`, off: it spends GPU time nobody asked for, on boxes where GPU
+   time is the bottleneck), once per champion;
+4. only then `idle`, for the overseer.
+
+A goal that changed nothing (the progress mark did not move) is not followed by another: the next end raises `idle`
+("the harness's last goal changed nothing"). `supervise.doneWhen` is a lane's finish line ("Done when", from the
+Anthropic and Codex long-running agent guides): every goal message carries it, and a run whose last words have a
+line `DONE: summary` raises `queue-empty` with the summary, once, and gets no more goals until the queue changes.
+lib/autofeed.ts (`trial.autoFeed`) is the runner-side counterpart: trial candidates for an idle GPU.
+
 ## Tested end to end (2026-11-23)
 
 A real pi session (DeepSeek V4.1 Flash) under `loom-pi` in a scratch workspace, driven only with `loom-pi queue`,

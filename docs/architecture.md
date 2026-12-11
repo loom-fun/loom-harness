@@ -98,6 +98,9 @@ STALE-BLOCK, idle / IDLE-NO-WORK, STUCK-TOOL; `supervise.digest`) read from the 
 session heartbeat (lib/pause.ts Beat: idleSince, the longest tool call, the pane).
 The stuck detector (lib/stuck.ts, `supervise.stuck`, on): repeated failing calls, repeated looks and block cycles get
 one steer naming the loop, then one `stalled` if it goes on.
+Never park (lib/neverpark.ts, `supervise.neverPark`, on; `supervise.doneWhen`): an end with nothing queued, running
+or awaited takes the next goal (BACKLOG.md item into the queue, the profile's top hot spot, optionally a champion
+re-measure) before raising idle; a "DONE:" line under a doneWhen raises queue-empty instead (docs/supervision.md).
 
 **Event-driven orchestrator** (lib/orchestrator.ts, `orchestrator.enabled`, default off; `loom-pi orchestrate`). Instead
 of a long-lived session woken by timers and messages, a job wakes on the events that need judgement (question, stalled,

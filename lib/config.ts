@@ -647,6 +647,16 @@ export interface LoomConfig {
      * same look lookRepeats times with nothing else done, or blockCycles loom_block calls within blockWindowMin with
      * nothing done in between get one steer naming the loop; stalled if it goes on.
      */
+    /**
+     * Never park (lib/neverpark.ts): a run that ends with nothing queued, running or awaited takes the next goal itself:
+     * backlog (the queue, then backlogFile, relative to the workspace; each item claimed by one lane), hotspot (the
+     * latest profile's top hot spot, once per champion), remeasure (a held-out re-measure of the champion, once per
+     * champion; off: it spends GPU time nobody asked for); only then idle. A goal that changed nothing is not followed
+     * by another.
+     */
+    neverPark: { enabled: boolean; backlog: boolean; backlogFile: string; hotspot: boolean; remeasure: boolean };
+    /** This lane's "Done when": with it, a "DONE: summary" line ends the lane with queue-empty instead of more goals. */
+    doneWhen?: string;
     stuck: { enabled: boolean; errorRepeats: number; lookRepeats: number; blockCycles: number; blockWindowMin: number };
     /**
      * The digest's stall flags (lib/digest.ts DigestThresholds, minutes; 0: off): a job past max(jobOverdueFactor x
@@ -1152,6 +1162,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       ...(raw.supervise ?? {}),
       overseer: { enabled: false, companion: "overseer", on: ["kept", "fix", "stalled", "plateau", "long-tool"], minIntervalMin: 20, ...(raw.supervise?.overseer ?? {}) },
       transientBackoff: { enabled: false, firstMin: 7, minMin: 5, maxMin: 10, ...(raw.supervise?.transientBackoff ?? {}) },
+      neverPark: { enabled: true, backlog: true, backlogFile: "BACKLOG.md", hotspot: true, remeasure: false, ...(raw.supervise?.neverPark ?? {}) },
       stuck: { enabled: true, errorRepeats: 3, lookRepeats: 4, blockCycles: 3, blockWindowMin: 10, ...(raw.supervise?.stuck ?? {}) },
       digest: { jobOverdueMin: 30, jobOverdueFactor: 2, idleWakeMin: 2, idleMin: 15, toolMin: 15, ...(raw.supervise?.digest ?? {}) },
     },
