@@ -1,0 +1,12 @@
+# Every 10 minutes, from 1 minute after login: with leases.marginMin 45, a lease is extended at least 3 times before it
+# would run out, so one failed pass (a dashboard hiccup) is not the end.
+[Unit]
+Description=loom-harness lease keeper every 10 minutes
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=10min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+# The lease keeper (loom-pi lease keep, lib/leases.ts): one pass over the leases held, extending those on machines the
+# fleet uses before they run out. Started by loom-lease-keeper.timer. Installed by the commands `loom-pi lease install`
+# prints (@ROOT@, @NODE_BIN@ and @DIR@ filled in then; @DIR@ is the workspace whose loom-distro.json has `leases`).
+[Unit]
+Description=loom-harness lease keeper (extend machine leases the fleet uses)
+
+[Service]
+Type=oneshot
+Environment=PATH=@NODE_BIN@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=@DIR@
+ExecStart=@ROOT@/bin/loom-pi lease keep --once

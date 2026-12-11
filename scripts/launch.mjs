@@ -76,6 +76,12 @@ usage:
                               start a recorded agent again with its folder, model and name (restore: every recorded
                               agent of this project, or all, on their sessions); a live agent is never started twice,
                               an unnamed one of its kind in its folder is named again instead
+  loom-pi lease keep [--once] [--every MIN] [--project NAME] | install
+                              extend the leases of machines the fleet uses (gpuLocks.lockOnly, leases.machines, any
+                              lock held or waited for, over the registered lanes) when less than leases.marginMin
+                              (45) is left, with this workspace's leases.list and leases.extend commands; never takes,
+                              releases or renews a run-out lease; nothing configured: nothing done; install prints
+                              the systemd --user timer commands (runs nothing)
   loom-pi watchdog [--once] [--restart] [--every S] | install
                               from outside herdr (a systemd --user timer): herdr's server down, registered agents
                               (~/.cache/loom-harness/agents.json) missing, lanes whose pi exited in their pane; an
@@ -164,7 +170,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options", "overseer"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options", "overseer", "lease"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -497,6 +503,75 @@ async function bringBack(mux, agents, e, view, resume) {
     env = { ...hl.claudeEnv({ configured, dir: e.dir }), ...env };
   }
   return launchAgent({ name: e.name, dir: e.dir, kind: e.kind, label: e.project, args, sessionId: sessionId ?? (resume ? e.sessionId : undefined), env });
+}
+
+/**
+ * loom-pi lease keep [--once] [--every MIN] [--project NAME] | install: extend the leases of machines the fleet uses
+ * before they run out (lib/leases.ts), with this workspace's `leases` commands; nothing configured: nothing done.
+ */
+async function doLease(opts, cwd) {
+  const [sub, ...more] = opts.rest;
+  if (sub === "install") {
+    const t = path.join(ROOT, "templates", "systemd");
+    const u = "~/.config/systemd/user";
+    return void console.log(
+      [
+        "# loom-pi lease install: run these yourself (nothing was installed); the unit runs in this folder, whose loom-distro.json has `leases`",
+        `sed "s|@ROOT@|${ROOT}|g; s|@NODE_BIN@|${path.dirname(process.execPath)}|g; s|@DIR@|${cwd}|g" ${t}/loom-lease-keeper.service > ${u}/loom-lease-keeper.service`,
+        `cp ${t}/loom-lease-keeper.timer ${u}/loom-lease-keeper.timer`,
+        "systemctl --user daemon-reload",
+        "systemctl --user enable --now loom-lease-keeper.timer",
+        "journalctl --user -u loom-lease-keeper.service -n 20   # what it did",
+      ].join("\n"),
+    );
+  }
+  if (sub !== "keep") throw new Error("usage: loom-pi lease keep [--once] [--every MIN] [--project NAME] | install");
+  const o = options(more, ["--every", "--project"], ["--once"]);
+  const { loadConfig } = await import("../lib/config.ts");
+  const lz = await import("../lib/leases.ts");
+  const agents = await import("../lib/agents.ts");
+  const { spawn } = await import("node:child_process");
+  const run = (cmd) =>
+    new Promise((resolve) => {
+      const c = spawn("sh", ["-c", cmd], { stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 });
+      let stdout = "";
+      let stderr = "";
+      c.stdout.on("data", (d) => (stdout += d));
+      c.stderr.on("data", (d) => (stderr += d));
+      c.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+      c.on("error", (e) => resolve({ code: 127, stdout, stderr: e.message }));
+    });
+  const pass = async () => {
+    const own = loadConfig(findWorkspace(cwd));
+    const project = o["--project"]?.[0];
+    const cfgs = [own];
+    for (const e of agents.readRegistry(agents.registryFile()).filter((x) => x.kind === "loom-pi" && (!project || x.project === project))) {
+      try {
+        const c = loadConfig(e.dir);
+        cfgs.push(c, ...Object.values(c.tracks ?? {}).flatMap((d) => {
+          try {
+            return [loadConfig(d)];
+          } catch {
+            return [];
+          }
+        }));
+      } catch {
+        // a lane folder that is gone uses no machine
+      }
+    }
+    const r = await lz.keepLeases({ leases: own.leases, fleet: lz.fleetMachines(cfgs), run });
+    console.log(`${new Date().toISOString().slice(0, 16)} ${r.lines.join("\n  ")}`);
+    return r;
+  };
+  if (o["--once"]) {
+    if ((await pass()).failed.length) process.exitCode = 1;
+    return;
+  }
+  const every = Number(o["--every"]?.[0] ?? 10) * 60_000;
+  for (;;) {
+    await pass();
+    await new Promise((r) => setTimeout(r, every));
+  }
 }
 
 async function doPane(opts, cwd) {
@@ -1006,6 +1081,7 @@ export async function main(argv) {
     const r = await dg.waitDigest({ cfgs, memoFile, mail: { root, roles }, heartbeatMs: Number(o["--heartbeat"]?.[0] ?? waitMin ?? 180) * 60_000, everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, paneStatus });
     return void console.log(r.text);
   }
+  if (opts.cmd === "lease") return doLease(opts, cwd);
   if (opts.cmd === "overseer") {
     // loom-pi overseer install-hooks DIR [--state FILE]...: print the Claude Code hook that re-reads the state (lib/overseer.ts).
     const [sub, ...more] = opts.rest;
