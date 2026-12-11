@@ -3,6 +3,7 @@
  * loom_status; the user had only the pane, the queue and the event log, and no notion of "how close" without targets.
  */
 
+import { formatLeverHealth, leverHealth } from "./levernotes.ts";
 import { stageLines } from "./stages.ts";
 import { codeLines, diskVersion } from "./version.ts";
 import { costToday, formatCost, priceTable } from "./cost.ts";
@@ -121,6 +122,9 @@ export function dashboard(cfg: LoomConfig, now = Date.now(), opts?: { alive?: (p
   }
   const trials = ledger.query({ kind: "variant" }).filter((r) => !r.verdict?.startsWith("baseline"));
   out.push(`  ${trials.length} trials since the baseline, ${trials.filter((r) => r.verdict === "better" || r.verdict?.startsWith("fix")).length} kept`);
+  // Lanes conclude levers with loom_note (lib/levernotes.ts): their keep rate, streak and champion-curve AUC.
+  const lh = leverHealth(ledger, cfg.leverRules.aucWindowH, now);
+  if (lh.concluded) out.push(`  ${formatLeverHealth(lh)}`);
   out.push(`  ${formatSources(sourceStats(ledger, cfg.leads.window))}`);
   out.push(`  ${formatStack(cfg)}`);
   const left = budgetLeftMin(st, now);

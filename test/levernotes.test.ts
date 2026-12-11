@@ -12,7 +12,8 @@ import compaction from "../extensions/compaction.ts";
 import { closedDoorsFile, readClosedDoors } from "../lib/closeddoors.ts";
 import { resolveConfig } from "../lib/config.ts";
 import { Ledger } from "../lib/ledger.ts";
-import { kernelMentions, kernelStem, labelled, leverFamily, leverPrefix, parseEffect, parseStage, sameFamily, seedDoorsFromLeverNotes, seedDoorsFromRejectedMd, sourceClass, stemsMatch } from "../lib/levernotes.ts";
+import { dashboard } from "../lib/dashboard.ts";
+import { formatLeverHealth, kernelMentions, kernelStem, leverHealth, ruleState, labelled, leverFamily, leverPrefix, parseEffect, parseStage, sameFamily, seedDoorsFromLeverNotes, seedDoorsFromRejectedMd, sourceClass, stemsMatch } from "../lib/levernotes.ts";
 import { tmp } from "./helpers.ts";
 
 /** A workspace with the compaction extension loaded and loom_note callable. */
@@ -227,4 +228,77 @@ test("roof from the champion's profile when no ceiling was measured", async () =
   l.ledger().append({ kind: "variant", label: "t1", verdict: "baseline", profileFamilies: [{ name: "GDN", sharePct: 20, bwPct: 90, kernels: ["gdn_decode_c64_cap_le4"] }] });
   const out = await l.note({ kind: "idea", target: "gdn_decode_c64_cap_le8", text: "LDS ring" });
   assert.match(out, /Roof: @gdn_decode_cap is at 90% of its ceiling \(profile family GDN\): 10% headroom/);
+});
+
+test("streak rule: after W non-keeps in a row the next same-class lever is asked to switch or justify; a keep resets it", async () => {
+  const l = lane({ leverRules: { streak: 3, roofHeadroomPct: 0, familyRejects: 0 } });
+  await l.note({ kind: "lever", lever: "k1", outcome: "rejected", text: "@q4_moe_gate_f16 M_tile 32: -1.2% in ABBA" });
+  await l.note({ kind: "lever", lever: "k2", outcome: "inconclusive", text: "@gdn_decode_cap step 8: within noise" });
+  await l.note({ kind: "lever", lever: "k2b" }); // an open lever neither extends nor ends the run
+  const third = await l.note({ kind: "lever", lever: "k3", outcome: "rejected", text: "@qsa_index_dot coalesced: -0.8% in ABBA" });
+  assert.match(third, /Streak rule in force: 3 non-keeps in a row \(k1, k2, k3\)/);
+  // Another kernel micro-opt on a kernel the streak already hit: asked to switch or justify.
+  const same = await l.note({ kind: "lever", lever: "k4", text: "@qsa_index_dot_v2 unroll 4" });
+  assert.match(same, /Streak rule: 3 non-keeps in a row/);
+  assert.match(same, /record a one-paragraph new-mechanism justification/);
+  assert.match(l.ledger().read().at(-1)!.lever!, /k4/, "recorded all the same (soft)");
+  // A different source class passes; so does a new mechanism paragraph, which is kept.
+  assert.doesNotMatch(await l.note({ kind: "lever", lever: "c23dfl_w8", text: "DFlash2 C=2 w=8 drafting" }), /Streak rule/);
+  const why = await l.note({ kind: "lever", lever: "k5", text: "@qsa_index_dot split-K", mechanism: "Splits K across 2 WGs: the misses were tail waves, not bytes." });
+  assert.match(why, /Your new-mechanism paragraph is recorded in the ledger/);
+  assert.equal(l.ledger().read().at(-1)!.mechanism, "Splits K across 2 WGs: the misses were tail waves, not bytes.");
+  // A keep ends the streak.
+  await l.note({ kind: "lever", lever: "k6", outcome: "kept", text: "+2.1% dec on @qsa_index_dot" });
+  assert.doesNotMatch(await l.note({ kind: "lever", lever: "k7", text: "@qsa_index_dot again" }), /Streak rule/);
+});
+
+test("family rule: 3 rejects in one family within 24 h (shared across lanes) ask the next lever in it to leave or justify", async () => {
+  const root = tmp("proj-");
+  const a = lane({ leverRules: { roofHeadroomPct: 0, streak: 0 } }, path.join(root, "q6-hc"));
+  const b = lane({ closedDoors: { share: ["../q6-hc"] }, leverRules: { roofHeadroomPct: 0, streak: 0 } }, path.join(root, "qwen4"));
+  await a.note({ kind: "lever", lever: "rank5b", outcome: "rejected", text: "@hc_fused_cdu_le4 65 WG: -1% ABBA" });
+  await a.note({ kind: "lever", lever: "le4_v8", outcome: "rejected", text: "@hc_fused_cdu_le4 v8: flat" });
+  const third = await b.note({ kind: "lever", lever: "hc_le16", outcome: "rejected", text: "@hc_fused_cdu_le16 KILLED at Rung (d)" });
+  assert.match(third, /Family rule in force: 3 rejects in @hc_fused_cdu within 24 h/);
+  const next = await b.note({ kind: "idea", target: "hc_fused_cdu_moe_le8", text: "fold experts_combine in" });
+  assert.match(next, /Family rule: 3 rejects in @hc_fused_cdu within 24 h/);
+  assert.doesNotMatch(await b.note({ kind: "idea", target: "gdn_decode_cap", text: "lazy flush" }), /Family rule/);
+});
+
+test("ruleState counts only doors inside the window (injected clock)", () => {
+  const l = lane({ leverRules: { familyRejects: 2, familyWindowH: 24 } });
+  const cfg = l.cfg();
+  const file = closedDoorsFile(cfg);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const door = (trial: string, ts: string) => JSON.stringify({ ts, workspace: "w", trial, lever: trial, knobs: {}, kernels: [], newKernels: [], families: [], outcome: "rejected", result: "x", familyKeys: ["@hc_down_ss"] });
+  fs.writeFileSync(file, `${door("a", "2026-12-08T00:00:00.000Z")}\n${door("b", "2026-12-09T12:00:00.000Z")}\n${door("c", "2026-12-09T20:00:00.000Z")}\n`);
+  const at = (iso: string) => ruleState(cfg, l.ledger(), Date.parse(iso)).hot.map((h) => `${h.key}:${h.count}`);
+  assert.deepEqual(at("2026-12-09T21:00:00.000Z"), ["@hc_down_ss:2"]);
+  assert.deepEqual(at("2026-12-10T13:00:00.000Z"), []);
+});
+
+test("lever health: keep rate, streak and champion-curve AUC over the window (injected clock)", () => {
+  const ws = tmp("auc-");
+  let now = Date.parse("2026-12-10T00:00:00.000Z");
+  const ledger = new Ledger(path.join(ws, "x.jsonl"), () => new Date(now));
+  now -= 36 * 3_600_000;
+  ledger.append({ kind: "lever", lever: "a", outcome: "kept", reason: "+4.0% dec", gainPct: 2 }); // gainPct wins over the text
+  now += 12 * 3_600_000;
+  ledger.append({ kind: "lever", lever: "b", outcome: "kept", reason: "won +6% at C=4" }); // read from the text
+  ledger.append({ kind: "lever", lever: "c", outcome: "kept", reason: "kept, no number" });
+  ledger.append({ kind: "lever", lever: "d", outcome: "rejected", reason: "-1%" });
+  ledger.append({ kind: "lever", lever: "e", outcome: "open" });
+  const h = leverHealth(ledger, 48, Date.parse("2026-12-10T00:00:00.000Z"));
+  // 2% held for 36 h and 6% for 24 h, over 48 h: (2*36 + 6*24) / 48 = 4.5.
+  assert.equal(h.auc, 4.5);
+  assert.deepEqual([h.kept, h.concluded, h.streak, h.keepsInWindow, h.unsized], [3, 4, 1, 3, 1]);
+  assert.match(formatLeverHealth(h), /3 kept of 4 concluded, non-keep streak 1; champion-curve AUC 4\.50% over 48 h \(3 keeps, 1 without a gain figure\)/);
+  // Outside the window nothing counts.
+  assert.equal(leverHealth(ledger, 12, Date.parse("2026-12-10T00:00:00.000Z")).auc, 0);
+});
+
+test("loom-pi status shows the lever health line for a lane that concludes levers with notes", () => {
+  const l = lane();
+  l.ledger().append({ kind: "lever", lever: "a", outcome: "kept", reason: "+3% dec" });
+  assert.match(dashboard(l.cfg()), /levers \(notes\): 1 kept of 1 concluded, non-keep streak 0; champion-curve AUC/);
 });

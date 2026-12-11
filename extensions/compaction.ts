@@ -30,7 +30,7 @@ import { holdsWork } from "../lib/pause.ts";
 import { standingRules } from "../lib/inbox.ts";
 import { formatQueue, items } from "../lib/workqueue.ts";
 import { appendClosedDoor, closedDoorsForQueueItem } from "../lib/closeddoors.ts";
-import { analyseLever, doorFromNote, leverAdvice } from "../lib/levernotes.ts";
+import { analyseLever, doorFromNote, leverAdvice, rulesNowInForce } from "../lib/levernotes.ts";
 import { traceEmit } from "../lib/shared.ts";
 import { budgetLeftMin, readState } from "../lib/state.ts";
 import { typicalTrialMinutes } from "../lib/submit.ts";
@@ -62,6 +62,8 @@ function leverNote(c: LoomConfig, into: Ledger, note: any): { fields: Record<str
       if (note.kind === "lever" && p.outcome === "rejected" && c.closedDoors.notes) {
         appendClosedDoor(c, doorFromNote(c, { trial: `note:${e.id}`, lever: note.lever, text: p.text, ts: e.ts, stage: a.fields.stage, roofPct: a.fields.roofPct, mechanism: note.mechanism }));
       }
+      // A non-keep may put the streak or family rule in force for the next lever: say so now, at the decision.
+      if (note.kind === "lever" && (p.outcome === "rejected" || p.outcome === "inconclusive")) return [...advice, ...rulesNowInForce(c, into, a)];
       return advice;
     },
   };
