@@ -2,6 +2,7 @@
   "workspace": ".",
   "model": "my-model",
   "piModel": "anthropic/claude-sonnet-5.5",
+  "thinking": "high",
   "companions": { "implementer": { "model": "anthropic/claude-haiku-5.5" } },
   "source": ["kit"],
   "protect": ["bench/golden*.json"],
