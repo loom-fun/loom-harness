@@ -107,8 +107,9 @@ function checkDeadlineOrPoolDown(watchChild) {
   }
   const qh = evaluateQueueHealth(cur, Date.now(), cfg.devlab, {
     repoStrixInProgress: st.repoStrixInProgress,
-    rig3Free: !fs.existsSync(path.join(cfg.stateDir, "gpu", "rig3", "holders")) ||
-      fs.readdirSync(path.join(cfg.stateDir, "gpu", "rig3", "holders")).length === 0,
+    // The box a fallback runs on (devlab.fallbackBox); none configured: no box fallback.
+    boxFree: !!cfg.devlab.fallbackBox && (!fs.existsSync(path.join(cfg.stateDir, "gpu", cfg.devlab.fallbackBox, "holders")) ||
+      fs.readdirSync(path.join(cfg.stateDir, "gpu", cfg.devlab.fallbackBox, "holders")).length === 0),
   });
   if (qh.action === "start_fallback_and_race") {
     // Queue-position preservation rule: NEVER cancel the still-queued DevLab job on pick-up deadline!

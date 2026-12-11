@@ -285,13 +285,16 @@ export function transitionCandidate(
   return cand;
 }
 
-/** Detect if `pid` is currently queued in `<gpuRoot>/{local,rig3}/waiters/*.json` (ANY GPU lock wait!). */
+/**
+ * Detect if `pid` is queued in `<gpuRoot>/<gpu>/waiters/*.json` for any GPU (ANY GPU lock wait!). `gpuRoot`: the shared
+ * lock root's gpu directory, from $LOOM_GPU_LOCK_ROOT; none: no detection.
+ */
 export function detectGpuLockWait(
   pid: number | undefined,
-  gpuRoot = path.join(os.homedir(), "Projects", "loom", "work", "inkling2", ".loom-distro", "gpu"),
+  gpuRoot = process.env.LOOM_GPU_LOCK_ROOT,
 ): string | undefined {
-  if (!pid || pid <= 0) return undefined;
-  for (const dev of ["rig3", "local"]) {
+  if (!pid || pid <= 0 || !gpuRoot || !fs.existsSync(gpuRoot)) return undefined;
+  for (const dev of fs.readdirSync(gpuRoot)) {
     const wdir = path.join(gpuRoot, dev, "waiters");
     if (!fs.existsSync(wdir)) continue;
     try {

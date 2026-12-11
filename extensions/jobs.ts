@@ -78,7 +78,7 @@ export default function (piBase: ExtensionAPI) {
   pi.on("session_start", (_e, ctx) => {
     cfg = loadConfig(ctx.cwd);
     store = new JobStore(path.join(cfg.stateDir, "jobs"), Date.now, cfg.jobs.memoryMaxGB);
-    watch = cfg.jobs.pollNudge.enabled ? new PollWatch(cfg.jobs.pollNudge.turns) : undefined;
+    watch = cfg.jobs.pollNudge.enabled ? new PollWatch(cfg.jobs.pollNudge.turns, cfg.boxes.map((b) => b.name)) : undefined;
     coalescer = new JobCoalescer(cfg.jobs.coalesce.enabled ? cfg.jobs.coalesce.windowS : 0);
     clearInterval(timer);
     timer = setInterval(() => {

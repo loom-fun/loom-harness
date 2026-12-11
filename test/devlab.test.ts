@@ -133,12 +133,12 @@ test("queue strategy: data-calibrated deadlines (45m/130m/none) start fallback &
   };
 
   // At 40 min with active repo runners: still waiting
-  const w40 = evaluateQueueHealth(baseRun, t0 + 40 * 60_000, cfg, { repoStrixInProgress: 2, rig3Free: true });
+  const w40 = evaluateQueueHealth(baseRun, t0 + 40 * 60_000, cfg, { repoStrixInProgress: 2, boxFree: true });
   assert.equal(w40.action, "wait");
   assert.equal(w40.cancelDevlab, false);
 
   // At 46 min (critical >= 45m): start local fallback & RACE (cancelDevlab MUST be false to preserve queue position!)
-  const fbCrit = evaluateQueueHealth(baseRun, t0 + 46 * 60_000, cfg, { repoStrixInProgress: 2, rig3Free: true });
+  const fbCrit = evaluateQueueHealth(baseRun, t0 + 46 * 60_000, cfg, { repoStrixInProgress: 2, boxFree: true });
   assert.equal(fbCrit.action, "start_fallback_and_race");
   assert.equal(fbCrit.status, "FALLBACK_RACING");
   assert.equal(fbCrit.cancelDevlab, false);
@@ -147,29 +147,29 @@ test("queue strategy: data-calibrated deadlines (45m/130m/none) start fallback &
 
   // Timed A/B at 131 min (perf >= 130m): starts rig3 when free else wait_local_slot, NEVER cancels/re-queues DevLab!
   const perfRun: DevlabRunRecord = { ...baseRun, batchId: "b-perf", priority: "perf", jobKind: "timed-ab" };
-  const fbRig3 = evaluateQueueHealth(perfRun, t0 + 131 * 60_000, cfg, { repoStrixInProgress: 1, rig3Free: true });
-  assert.equal(fbRig3.action, "start_fallback_and_race");
-  assert.equal(fbRig3.cancelDevlab, false);
-  assert.equal(fbRig3.fallbackTarget, "rig3");
-  const fbSlot = evaluateQueueHealth(perfRun, t0 + 131 * 60_000, cfg, { repoStrixInProgress: 1, rig3Free: false });
+  const fbBox = evaluateQueueHealth(perfRun, t0 + 131 * 60_000, cfg, { repoStrixInProgress: 1, boxFree: true });
+  assert.equal(fbBox.action, "start_fallback_and_race");
+  assert.equal(fbBox.cancelDevlab, false);
+  assert.equal(fbBox.fallbackTarget, "box");
+  const fbSlot = evaluateQueueHealth(perfRun, t0 + 131 * 60_000, cfg, { repoStrixInProgress: 1, boxFree: false });
   assert.equal(fbSlot.action, "start_fallback_and_race");
   assert.equal(fbSlot.cancelDevlab, false);
   assert.equal(fbSlot.fallbackTarget, "wait_local_slot");
 
   // Exploratory (deadline=null): never triggers timeout even after 500 min while pool is active!
   const expRun: DevlabRunRecord = { ...baseRun, batchId: "b-exp", priority: "exploratory" };
-  assert.equal(evaluateQueueHealth(expRun, t0 + 500 * 60_000, cfg, { repoStrixInProgress: 2, rig3Free: true }).action, "wait");
+  assert.equal(evaluateQueueHealth(expRun, t0 + 500 * 60_000, cfg, { repoStrixInProgress: 2, boxFree: true }).action, "wait");
 
   // Rule 9: Dead pool (>30 min queued with 0 strix jobs in_progress anywhere in repo) -> DEVLAB_POOL_DOWN fallback immediately!
-  const dead = evaluateQueueHealth(perfRun, t0 + 35 * 60_000, cfg, { repoStrixInProgress: 0, rig3Free: true });
+  const dead = evaluateQueueHealth(perfRun, t0 + 35 * 60_000, cfg, { repoStrixInProgress: 0, boxFree: true });
   assert.equal(dead.action, "start_fallback_and_race");
   assert.equal(dead.status, "DEVLAB_POOL_DOWN");
   assert.equal(dead.cancelDevlab, false);
-  assert.equal(dead.fallbackTarget, "rig3");
+  assert.equal(dead.fallbackTarget, "box");
   assert.equal(dead.notifySupervisor, true);
 
   // Already started on a runner -> never triggers fallback
-  const started = evaluateQueueHealth({ ...baseRun, status: "in_progress", runnerName: "X2-LA03-S04-D01" }, t0 + 180 * 60_000, cfg, { repoStrixInProgress: 0, rig3Free: true });
+  const started = evaluateQueueHealth({ ...baseRun, status: "in_progress", runnerName: "X2-LA03-S04-D01" }, t0 + 180 * 60_000, cfg, { repoStrixInProgress: 0, boxFree: true });
   assert.equal(started.action, "started");
 });
 
@@ -209,7 +209,7 @@ test("queue strategy: critical-path race resolution, priority re-ordering, and l
   assert.equal(st.waitP90Min, 75);
   const cfg = makeCfg();
   assert.equal(chooseBackendByQueue(samples, "critical", 15, cfg).route, "race_both");
-  assert.equal(chooseBackendByQueue(samples, "perf", 10, cfg).route, "local_or_rig3");
+  assert.equal(chooseBackendByQueue(samples, "perf", 10, cfg).route, "local_or_box");
   assert.equal(chooseBackendByQueue(samples, "perf", 45, cfg).route, "devlab");
 });
 

@@ -31,7 +31,10 @@ export const DEFAULT_DIGEST_WAKE_EVENTS = ["question", "stalled", "kept", "fast-
  * Programs that run their work on another machine (ssh, scp, the lab wrapper): no local load, so they are not held
  * during a timed stage (rig-2 debugging was blocked through a 34-minute guard stage).
  */
-export const REMOTE_PROGRAMS = ["ssh", "scp", "sftp", "rig2", "rig3"];
+export const REMOTE_PROGRAMS = ["ssh", "scp", "sftp"];
+
+/** The configured boxes' names: a wrapper program named after its box (`tools/BOX run ...`) runs its work there. */
+export const boxWrappers = (raw: any): string[] => (Array.isArray(raw?.boxes) ? raw.boxes.map((b: any) => b?.name).filter((n: any) => typeof n === "string" && n) : []);
 
 export interface CommandTemplates {
   /** Build a package for a label. Placeholders: {label} {pkg} {workspace} {python} {venv} {skills}. */
@@ -141,6 +144,8 @@ export interface DevlabConfig {
   prLabel: string;
   /** Branch prefix for harness-owned PRs (ownership guard for mandatory auto-cleanup). */
   branchPrefix: string;
+  /** The box a fallback runs on when the pool is slow or down (a boxes[].name; "": no box fallback). */
+  fallbackBox: string;
   /** Hard cap on concurrently RUNNING DevLab jobs (default calibrated to observed ~8-9 concurrent Linux Strix runners). */
   maxRunningJobs: number;
   /** Polite cap on concurrently QUEUED DevLab jobs (default overnight 12 -> ~8 running + ready queue depth without self-queueing). */
@@ -1148,6 +1153,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       skillsGithubRepo: "loom-fun/loom-skills",
       prLabel: "devlab-debug",
       branchPrefix: "exp/loom-distro-",
+      fallbackBox: "",
       maxRunningJobs: raw.devlab?.maxRunningJobs ?? raw.devlab?.maxConcurrentJobs ?? 8,
       maxQueuedJobs: raw.devlab?.maxQueuedJobs ?? 12,
       poolSize: raw.devlab?.poolSize ?? 9,
@@ -1181,7 +1187,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
       spread: { enabled: false, guards: true, gate: true, ...(raw.trial?.spread ?? {}) },
       autoFeed: { enabled: false, idleMin: 5, siblings: [], siblingWindowH: 48, calMaxAgeH: 24, ...(raw.trial?.autoFeed ?? {}) },
     },
-    rules: { editBudgetBytes: 8192, loopLimit: 12, maxBashTimeoutS: 900, maxSleepS: 60, streak: 3, diversify: 0, escalate: 0, remoteCommands: REMOTE_PROGRAMS, ...(raw.rules ?? {}) },
+    rules: { editBudgetBytes: 8192, loopLimit: 12, maxBashTimeoutS: 900, maxSleepS: 60, streak: 3, diversify: 0, escalate: 0, remoteCommands: [...REMOTE_PROGRAMS, ...boxWrappers(raw)], ...(raw.rules ?? {}) },
     ...(Array.isArray(raw.excludeTools) ? { excludeTools: raw.excludeTools.map(String) } : {}),
     ...(raw.prompt ? { prompt: { appendAgentsLoom: raw.prompt.appendAgentsLoom !== false } } : {}),
     selfDiscovery,

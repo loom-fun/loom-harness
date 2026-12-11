@@ -183,7 +183,7 @@ export interface DevlabReconcileAction {
   action: "noop" | "mark_started" | "start_fallback_and_race" | "needs_ingest" | "cleanup";
   status?: DevlabRunRecord["status"];
   cancelDevlab?: false;
-  fallbackTarget?: "local" | "rig3" | "wait_local_slot";
+  fallbackTarget?: "local" | "box" | "wait_local_slot";
   notifySupervisor?: boolean;
   cleanup?: DevlabCleanupActions;
   reason: string;
@@ -205,7 +205,7 @@ export function reconcileDevlabRuns(
     nowMs: number;
     authUser: string;
     repoStrixInProgress: number;
-    rig3Free: boolean;
+    boxFree: boolean;
     activeChampionBranches: Iterable<string>;
   },
 ): DevlabReconcileAction[] {
@@ -250,7 +250,7 @@ export function reconcileDevlabRuns(
     // Still queued -> evaluate pick-up deadline & dead-pool rules
     const qh = evaluateQueueHealth(r, env.nowMs, cfg, {
       repoStrixInProgress: env.repoStrixInProgress,
-      rig3Free: env.rig3Free,
+      boxFree: env.boxFree,
     });
     if (qh.action === "start_fallback_and_race") {
       actions.push({

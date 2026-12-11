@@ -41,15 +41,15 @@ test("selfDiscovery.enabled=true shuts off external leads, scout, and researchRo
   });
 });
 
-test("scorePipelineArm & comparePipelineArms compute kept wins per rig3 GPU-hour cleanly", () => {
+test("scorePipelineArm & comparePipelineArms compute kept wins per GPU-hour cleanly", () => {
   const sd = scorePipelineArm("self-discovery", [
-    { label: "t1", verdict: "better", box: "rig3", primaryDeltaPct: 1.4, stages: [{ name: "build", seconds: 60 }, { name: "perf", seconds: 900 }, { name: "gate", seconds: 900 }] },
-    { label: "t2", verdict: "rejected", box: "rig3", stages: [{ name: "perf", seconds: 900 }] },
-    { label: "t3", verdict: "better", box: "rig3", primaryDeltaPct: 2.1, stages: [{ name: "perf", seconds: 900 }] },
+    { label: "t1", verdict: "better", box: "box-a", primaryDeltaPct: 1.4, stages: [{ name: "build", seconds: 60 }, { name: "perf", seconds: 900 }, { name: "gate", seconds: 900 }] },
+    { label: "t2", verdict: "rejected", box: "box-a", stages: [{ name: "perf", seconds: 900 }] },
+    { label: "t3", verdict: "better", box: "box-a", primaryDeltaPct: 2.1, stages: [{ name: "perf", seconds: 900 }] },
   ]);
   const lf = scorePipelineArm("lead-fed", [
-    { label: "t10", verdict: "better", box: "rig3", primaryDeltaPct: 1.0, stages: [{ name: "perf", seconds: 1800 }, { name: "guards", seconds: 1800 }] },
-    { label: "t11", verdict: "rejected", box: "rig3", stages: [{ name: "perf", seconds: 3600 }] },
+    { label: "t10", verdict: "better", box: "box-a", primaryDeltaPct: 1.0, stages: [{ name: "perf", seconds: 1800 }, { name: "guards", seconds: 1800 }] },
+    { label: "t11", verdict: "rejected", box: "box-a", stages: [{ name: "perf", seconds: 3600 }] },
   ]);
   assert.equal(sd.keptWins, 2);
   assert.equal(sd.gpuHours, 1);

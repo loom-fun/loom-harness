@@ -2,7 +2,7 @@
  * E7: Self-discovery A/B pipeline mode & kept-wins-per-GPU-hour scorecard.
  *
  * Allows comparing `self-discovery` (external leads/scout/research-round injection OFF; E1-E5 ON)
- * against `lead-fed` on the primary efficiency metric: kept wins per target-box (rig3) GPU-hour.
+ * against `lead-fed` on the primary efficiency metric: kept wins per GPU-hour on the target box.
  */
 
 import type { LoomConfig } from "./config.ts";
@@ -49,6 +49,7 @@ export interface ArmTrialRow {
 
 export interface ArmScorecard {
   arm: string;
+  /** The box scored, or "all". */
   box: string;
   totalTrials: number;
   keptWins: number;
@@ -60,10 +61,9 @@ export interface ArmScorecard {
 
 const GPU_STAGES = new Set(["perf", "confirm", "guards", "gate", "profile", "determinism"]);
 
-/** Compute kept wins per GPU-hour on `box` (default "rig3") for one A/B arm. */
+/** Compute kept wins per GPU-hour for one A/B arm, on `box` when given (rows without a box count everywhere). */
 export function scorePipelineArm(arm: string, rows: ArmTrialRow[], opts: { box?: string } = {}): ArmScorecard {
-  const box = opts.box ?? "rig3";
-  const matched = rows.filter((r) => !r.box || r.box === box);
+  const matched = opts.box ? rows.filter((r) => !r.box || r.box === opts.box) : rows;
   let keptWins = 0;
   let gpuSeconds = 0;
   let cumulativeGainPct = 0;
@@ -85,7 +85,7 @@ export function scorePipelineArm(arm: string, rows: ArmTrialRow[], opts: { box?:
   const gpuHours = Number((gpuSeconds / 3600).toFixed(4));
   return {
     arm,
-    box,
+    box: opts.box ?? "all",
     totalTrials: matched.length,
     keptWins,
     gpuHours,

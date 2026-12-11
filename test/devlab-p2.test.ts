@@ -95,7 +95,7 @@ test("devlabstore: atomic upsert, queue sample persistence, and reconcileDevlabR
       nowMs: t0 + 65 * 60_000,
       authUser: "example-user",
       repoStrixInProgress: 2,
-      rig3Free: true,
+      boxFree: true,
       activeChampionBranches: ["exp-t3"],
     });
     const a1 = acts.find((a) => a.batchId === "b-timeout")!;

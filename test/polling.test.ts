@@ -31,7 +31,7 @@ test("polling calls: status tools and look-only shell commands; anything that wr
     bash("loom-pi mail inbox && loom-pi gpu status dualrig"),
     bash(`ssh -o BatchMode=yes -o LogLevel=ERROR amd@dualrig "test -f /home/rig/locks/HALT && echo HALT || echo CLEAR"`),
     bash("ssh rig3 'tail -20 /tmp/run.log'"),
-  ] as const) assert.equal(isPollingCall(name, args), true, JSON.stringify(args));
+  ] as const) assert.equal(isPollingCall(name, args, ["rig2", "rig3"]), true, JSON.stringify(args));
   for (const [name, args] of [
     ["edit", { path: "kit/gen.py" }],
     ["loom_try", {}],
@@ -42,11 +42,18 @@ test("polling calls: status tools and look-only shell commands; anything that wr
     bash("ssh rig3 'bash run_bench.sh'"),
     bash("loom-pi mail send native 'gate passed'"),
     bash(""),
-  ] as const) assert.equal(isPollingCall(name, args), false, JSON.stringify(args));
+  ] as const) assert.equal(isPollingCall(name, args, ["rig2", "rig3"]), false, JSON.stringify(args));
+});
+
+test("a box wrapper is a look only for a configured box", () => {
+  const cmd = { command: "~/tools/box-a log t41 20" };
+  assert.equal(isPollingCall("bash", cmd, ["box-a"]), true);
+  assert.equal(isPollingCall("bash", cmd, []), false);
+  assert.equal(isPollingCall("bash", { command: "timeout 40 box-a status" }, ["box-a"]), true);
 });
 
 test("PollWatch: one notice at the 3rd all-polling turn of a wait; work resets the streak; a new wait may be told again", () => {
-  const w = new PollWatch(3);
+  const w = new PollWatch(3, ["rig2"]);
   const turn = (calls: Array<readonly [string, any]>, waiting: string[]) => {
     w.turnStart();
     for (const [n, a] of calls) w.tool(n, a);

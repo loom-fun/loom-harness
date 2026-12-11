@@ -9,10 +9,21 @@
 const STATUS_TOOLS = new Set(["job_status", "job_tail", "loom_status", "loom_trial", "loom_block"]);
 
 /** Shell commands that only look: one piece of a pipeline or list, by its first word (and subcommand). */
-const LOOK = /^(?:sleep|tail|head|cat|less|ls|wc|grep|rg|ps|pgrep|date|echo|printf|true|test|\[|nvidia-smi|rocm-smi|amd-smi|uptime|free|df|du|stat|watch)\b|^(?:\S*\/)?(?:rig[0-9]*)\s+(?:log|status|wait)\b|^(?:\S*\/)?loom-pi\s+(?:status|events|digest|gpu\s+status|mail\s+(?:inbox|posts|status))\b|^git\s+(?:status|log|diff\s+--stat)\b|^timeout\s+\d+\s+(?:\S*\/)?rig[0-9]*\s+(?:log|status|wait)\b/;
+const LOOK = /^(?:sleep|tail|head|cat|less|ls|wc|grep|rg|ps|pgrep|date|echo|printf|true|test|\[|nvidia-smi|rocm-smi|amd-smi|uptime|free|df|du|stat|watch)\b|^(?:\S*\/)?loom-pi\s+(?:status|events|digest|gpu\s+status|mail\s+(?:inbox|posts|status))\b|^git\s+(?:status|log|diff\s+--stat)\b/;
 
-/** Whether one tool call only checks on something (status, a log, a sleep), changing and computing nothing. */
-export function isPollingCall(toolName: string, args: any): boolean {
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** `[timeout N] [path/]BOX log|status|wait`: a box wrapper (named after a configured box) that only looks. */
+function wrapperLook(part: string, wrappers: string[]): boolean {
+  if (!wrappers.length) return false;
+  return new RegExp(`^(?:timeout\\s+\\d+\\s+)?(?:\\S*\\/)?(?:${wrappers.map(esc).join("|")})\\s+(?:log|status|wait)\\b`).test(part);
+}
+
+/**
+ * Whether one tool call only checks on something (status, a log, a sleep), changing and computing nothing. `wrappers`:
+ * the configured boxes' names, for wrapper programs named after them.
+ */
+export function isPollingCall(toolName: string, args: any, wrappers: string[] = []): boolean {
   if (STATUS_TOOLS.has(toolName)) return true;
   if (toolName !== "bash") return false;
   const cmd = String(args?.command ?? "").trim();
@@ -20,14 +31,14 @@ export function isPollingCall(toolName: string, args: any): boolean {
   // Redirections into files and command substitution are work, not a look.
   if (/(^|[^>])>(?!&)\s*[^\s&|]|\$\(|`/.test(cmd.replace(/2>\s*\/dev\/null|>\s*\/dev\/null|2>&1/g, ""))) return false;
   // A quoted remote command is one piece: its && and || are the remote shell's.
-  if (/^ssh\s/.test(cmd)) return remoteLook(cmd);
-  return cmd.split(/\s*(?:\|\||&&|;|\||\n)\s*/).filter(Boolean).every((part) => LOOK.test(part.replace(/^(?:cd\s+\S+)$/, "true")));
+  if (/^ssh\s/.test(cmd)) return remoteLook(cmd, wrappers);
+  return cmd.split(/\s*(?:\|\||&&|;|\||\n)\s*/).filter(Boolean).every((part) => LOOK.test(part.replace(/^(?:cd\s+\S+)$/, "true")) || wrapperLook(part, wrappers));
 }
 
 /** `ssh [options] HOST "a look"`: a look on another machine (1,333 such checks on boxes, 2026-12-06..10). */
-function remoteLook(part: string): boolean {
+function remoteLook(part: string, wrappers: string[]): boolean {
   const m = /^ssh\s+(?:-[a-zA-Z]\s+\S+\s+|-[a-zA-Z]+\s+)*\S+\s+(['"])(.*)\1$/s.exec(part);
-  return !!m && isPollingCall("bash", { command: m[2] });
+  return !!m && isPollingCall("bash", { command: m[2] }, wrappers);
 }
 
 /** One-shot event-driven wait reply when a trial or job has ETA > 2 min (Item 6). */
@@ -42,9 +53,11 @@ export class PollWatch {
   private streak = 0;
   private notified = new Set<string>();
   private turns: number;
+  private wrappers: string[];
 
-  constructor(turns: number) {
+  constructor(turns: number, wrappers: string[] = []) {
     this.turns = turns;
+    this.wrappers = wrappers;
   }
 
   turnStart(): void {
@@ -60,7 +73,7 @@ export class PollWatch {
    * once per wait, when this is the `turns`-th consecutive turn of only checks.
    */
   turnEnd(waiting: string[], etaMin?: number): string | undefined {
-    const polling = this.calls.length > 0 && this.calls.every((c) => isPollingCall(c.name, c.args));
+    const polling = this.calls.length > 0 && this.calls.every((c) => isPollingCall(c.name, c.args, this.wrappers));
     this.calls = [];
     if (!waiting.length || !polling) {
       this.streak = 0;

@@ -158,7 +158,7 @@ export interface DevlabRunRecord {
   jobKind?: "timing-free" | "timed-ab" | "mixed";
   status: "queued" | "in_progress" | "FALLBACK_RACING" | "completed" | "cleaned" | "QUEUE_TIMEOUT" | "DEVLAB_POOL_DOWN" | "cancelled";
   fallbackStartedAt?: string;
-  fallbackTarget?: "local" | "rig3" | "wait_local_slot";
+  fallbackTarget?: "local" | "box" | "wait_local_slot";
   jobCount: number;
   /** Exact job counts reported by GitHub Actions /runs/<id>/jobs (running requires non-empty runner_name!). */
   liveRunningJobs?: number;
@@ -493,13 +493,13 @@ export function evaluateQueueHealth(
   cfg: Pick<DevlabConfig, "pickupDeadlineMin" | "poolDownMin">,
   env: {
     repoStrixInProgress: number;
-    rig3Free: boolean;
+    boxFree: boolean;
   },
 ): {
   action: "wait" | "started" | "start_fallback_and_race";
   status?: "FALLBACK_RACING" | "DEVLAB_POOL_DOWN";
   cancelDevlab: false;
-  fallbackTarget?: "local" | "rig3" | "wait_local_slot";
+  fallbackTarget?: "local" | "box" | "wait_local_slot";
   notifySupervisor: boolean;
   waitedMin: number;
   reason: string;
@@ -513,11 +513,11 @@ export function evaluateQueueHealth(
   const deadlineMs = pickupDeadlineMs(cfg, priority);
   const poolDownMin = cfg.poolDownMin ?? 30;
   const isTimingFree = runRec.jobKind === "timing-free";
-  // Never re-queue on DevLab in the same priority; if rig3 is busy for a timed A/B, take the front local/rig3 slot while keeping DevLab queued!
-  const fallbackTarget: "local" | "rig3" | "wait_local_slot" = isTimingFree
+  // Never re-queue on DevLab in the same priority; if the fallback box is busy for a timed A/B, take the front local/box slot while keeping DevLab queued!
+  const fallbackTarget: "local" | "box" | "wait_local_slot" = isTimingFree
     ? "local"
-    : env.rig3Free
-      ? "rig3"
+    : env.boxFree
+      ? "box"
       : "wait_local_slot";
 
   // Rule 9: Dead pool check (>30 min queued while 0 strix-label jobs anywhere in repo are in_progress)
@@ -558,7 +558,7 @@ export function evaluateQueueHealth(
 }
 
 /**
- * Rule 3: Race the critical path. Gating checks run on DevLab AND keep their local/rig3 slot;
+ * Rule 3: Race the critical path. Gating checks run on DevLab AND keep their local/box slot;
  * whichever finishes first wins and cancels the other so the critical path never waits solely on DevLab.
  */
 export function resolveCriticalPathRace(
@@ -603,7 +603,7 @@ export function planReprioritize(
 
 /**
  * Rule 8: Learn the queue. Compute empirical p50/p90 dispatch->start wait and runtime from historical
- * queueSamples in runs.json, and advise whether DevLab or local/rig3 is faster for a given job.
+ * queueSamples in runs.json, and advise whether DevLab or local/box is faster for a given job.
  */
 export function summarizeQueueWait(samples: DevlabQueueSample[]): {
   count: number;
@@ -665,11 +665,11 @@ export function summarizeQueueWaitByPtHour(samples: DevlabQueueSample[]): Devlab
 export function chooseBackendByQueue(
   samples: DevlabQueueSample[],
   priority: DevlabPriority,
-  localOrRig3EtaMin: number,
+  localOrBoxEtaMin: number,
   cfg: Pick<DevlabConfig, "pickupDeadlineMin" | "raceCriticalPath">,
   opts?: { nowMs?: number; deferrable?: boolean },
 ): {
-  route: "devlab" | "local_or_rig3" | "race_both" | "defer_until_offpeak";
+  route: "devlab" | "local_or_box" | "race_both" | "defer_until_offpeak";
   suggestedDeadlineMin: number | null;
   deferUntilIso?: string;
   ptHour?: number;
@@ -716,15 +716,15 @@ export function chooseBackendByQueue(
     ? null
     : (stats.count >= 5 ? Math.min(baseDeadline, Math.max(30, Math.ceil(stats.waitP90Min * 1.25))) : baseDeadline);
   if (priority === "critical" && cfg.raceCriticalPath) {
-    return { route: "race_both", suggestedDeadlineMin, ptHour, bucketUsed, reason: "critical path always races DevLab + local/rig3" };
+    return { route: "race_both", suggestedDeadlineMin, ptHour, bucketUsed, reason: "critical path always races DevLab + local/box" };
   }
-  if (stats.count >= 5 && stats.waitP50Min + stats.runP50Min > localOrRig3EtaMin * 1.5 && localOrRig3EtaMin <= 20) {
+  if (stats.count >= 5 && stats.waitP50Min + stats.runP50Min > localOrBoxEtaMin * 1.5 && localOrBoxEtaMin <= 20) {
     return {
-      route: "local_or_rig3",
+      route: "local_or_box",
       suggestedDeadlineMin,
       ptHour,
       bucketUsed,
-      reason: `learned queue p50 (${bucketUsed}@${String(ptHour).padStart(2, "0")}PT: ${stats.waitP50Min}+${stats.runP50Min}m) much slower than local/rig3 ETA (${localOrRig3EtaMin}m)`,
+      reason: `learned queue p50 (${bucketUsed}@${String(ptHour).padStart(2, "0")}PT: ${stats.waitP50Min}+${stats.runP50Min}m) much slower than local/box ETA (${localOrBoxEtaMin}m)`,
     };
   }
   return {
@@ -745,7 +745,7 @@ export function chooseBackendByQueue(
  *    with its CI strictly clear of 0 (`ciLowPct > 0`);
  *  - NO screened metric worse than -1.0% (`deltaPct >= -1.0`).
  *
- * Passers advance to Stage 2: rig3 paired confirm -> gates -> kept.
+ * Passers advance to Stage 2: paired confirm on a box -> gates -> kept.
  */
 export interface DevlabScreenMetricDelta {
   deltaPct: number;
@@ -1002,7 +1002,7 @@ export function evaluateDevlabPerfScreen(
       winners,
       tradeWinners,
       regressions: [],
-      reason: `STAGE 1 SCREEN PASS -> queue rig3 confirm (${winners.map((w) => `${w.metric} +${w.deltaPct.toFixed(2)}% [CI>${w.ciLowPct.toFixed(2)}%]`).join(", ")})`,
+      reason: `STAGE 1 SCREEN PASS -> queue box confirm (${winners.map((w) => `${w.metric} +${w.deltaPct.toFixed(2)}% [CI>${w.ciLowPct.toFixed(2)}%]`).join(", ")})`,
     };
   }
   return {

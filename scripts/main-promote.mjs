@@ -32,7 +32,8 @@ const M = await import(path.join(H, "lib/mainpromote.ts"));
 
 const local = loadConfig(ws);
 const main = local.autoRelease.main ?? {};
-const boxName = main.box ?? "rig3";
+const boxName = main.box;
+if (!boxName) throw new Error("autoRelease.main.box is not set: name the box the main is measured on");
 const cfg = boxConfig(local, findBox(local, boxName));
 const log = (m) => console.log(`${new Date().toISOString().slice(11, 19)} ${m}`);
 const fail = (why) => {

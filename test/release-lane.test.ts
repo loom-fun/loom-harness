@@ -95,9 +95,9 @@ test("release-lane: enforces valid transitions, refuses main & control HF push, 
   const c3 = enqueueLaneCandidate(store, { name: "S12_slow", pkgDir: "/tmp/s12", source: "own", headlineDeltasPct: { dec: 2.1 }, nowIso: t0 });
   transitionCandidate(c3, "DEV_CHECKS", { activePid: 111, nowIso: "2026-12-03T06:05:00Z" });
   // When waiting for ANY GPU lock (e.g. rig3 waiter), lockWaitMs accumulates & SLA clock does NOT breach!
-  const aW1 = auditLaneHealth(store, Date.parse("2026-12-03T06:10:00Z"), () => true, () => "rig3:queued(release)");
+  const aW1 = auditLaneHealth(store, Date.parse("2026-12-03T06:10:00Z"), () => true, () => "box-a:queued(release)");
   assert.equal(aW1.slaBreachedIds.length, 0);
-  const aW2 = auditLaneHealth(store, Date.parse("2026-12-03T06:50:00Z"), () => true, () => "rig3:queued(release)");
+  const aW2 = auditLaneHealth(store, Date.parse("2026-12-03T06:50:00Z"), () => true, () => "box-a:queued(release)");
   assert.equal(aW2.slaBreachedIds.length, 0);
   assert.equal(c3.lockWaitMs, 40 * 60000);
   // Once active and exceeding DEV_CHECKS (35m) & TOTAL (125m) beyond lockWaitMs -> breaches cleanly!
