@@ -12,10 +12,17 @@ import type { LoomConfig } from "./config.ts";
 import { fillTemplate } from "./config.ts";
 import type { TransportName } from "./transport.ts";
 
-export type StepName = "stage" | "check" | "build" | "screen" | "bench" | "gate" | "profile";
+export type StepName = "stage" | "check" | "build" | "screen" | "bench" | "gate" | "profile" | "shootout" | "release";
+
+/**
+ * What a recipe is for: "bench" (loom_submit: a candidate to a verdict), "shootout" (loom_shootout: several variants
+ * against the champion in one locked microbench run, ranked; reject-only).
+ */
+export type RecipeKind = "bench" | "shootout";
 
 export interface Recipe {
   name: string;
+  kind: RecipeKind;
   transport: TransportName;
   /** boxes[].name, or "local" (this machine). */
   box: string;
@@ -33,6 +40,12 @@ export interface Recipe {
   gates: Array<{ name: string; cmd: string; timeoutS?: number }>;
   profile?: { cmd: string; timeoutS?: number };
   keep: { noiseFloorPct: number; maxRegressPct: number; requireGates: string[] };
+  /**
+   * kind "shootout": the microbench prints `LOOM_PAIR {"variant":NAME,...}` per pair and variant ({variants}: the
+   * variants as JSON); `pairs` per variant; at most `maxVariants`; `then` names the recipe the agent submits a winner to.
+   * Its metrics, primary and lowerIsBetter are in `bench` (bench.cmd is the shootout's command, looks [pairs]).
+   */
+  shootout?: { cmd: string; pairs: number; maxVariants: number; then?: string };
   /** Infra retries per submission (a failed step is run again), then "unmeasured". */
   retries: number;
   /** Seconds between infra retries (multiplied by the retry number). */
@@ -42,10 +55,10 @@ export interface Recipe {
   outDir: string;
 }
 
-const TIMEOUTS: Record<StepName, number> = { stage: 600, check: 1800, build: 1800, screen: 900, bench: 3600, gate: 3600, profile: 1800 };
+const TIMEOUTS: Record<StepName, number> = { stage: 600, check: 1800, build: 1800, screen: 900, bench: 3600, gate: 3600, profile: 1800, shootout: 3600, release: 3600 };
 
 /** The placeholders a recipe template may use (besides the box's vars and {harness}). */
-export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step"] as const;
+export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step", "variants"] as const;
 
 type RecipeCfg = Pick<LoomConfig, "submit" | "boxes" | "stateDir"> & { cli?: { machines?: Record<string, { vars?: Record<string, string> }> } };
 
@@ -57,6 +70,12 @@ export function submitRecipes(cfg: Pick<LoomConfig, "submit">): Record<string, R
 }
 
 export const hasRecipes = (cfg: Pick<LoomConfig, "submit">) => Object.keys(submitRecipes(cfg)).length > 0;
+
+/** A raw recipe's kind (default bench). */
+export const kindOf = (raw: Record<string, any> | undefined): RecipeKind => (raw?.kind === "shootout" ? "shootout" : "bench");
+
+/** The names of the recipes of one kind, in config order. */
+export const recipesOfKind = (cfg: Pick<LoomConfig, "submit">, kind: RecipeKind) => Object.entries(submitRecipes(cfg)).filter(([, v]) => kindOf(v) === kind).map(([k]) => k);
 
 /** The template vars of a recipe's machine: a box's `vars`, or a CLI machine's (cli.machines[box].vars). */
 export function machineVars(cfg: RecipeCfg, r: { transport: string; box: string }): Record<string, string> {
@@ -95,8 +114,14 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
   if (transport === "local" && box !== "local") errors.push(`transport local runs on this machine; drop box ${box} or pick its transport`);
   const device = raw.device ? String(raw.device) : undefined;
   if (device && boxCfg && boxCfg.devices?.length && !device.split(/[+,]/).every((d) => boxCfg.devices!.includes(d) || ["both", "all"].includes(d))) errors.push(`box ${box} has no device ${device} (its devices: ${boxCfg.devices.join(", ")})`);
-  const b = raw.bench ?? {};
-  if (!b.cmd) errors.push("bench.cmd is missing: the bench prints one LOOM_PAIR line per pair");
+  const rawKind = raw.kind === undefined ? "bench" : String(raw.kind);
+  if (!["bench", "shootout"].includes(rawKind)) errors.push(`kind ${rawKind} is not one of bench, shootout`);
+  const kind = kindOf(raw);
+  const so = kind === "shootout" ? (raw.shootout ?? {}) : undefined;
+  if (so && !so.cmd) errors.push("shootout.cmd is missing: the microbench prints one LOOM_PAIR line per pair and variant");
+  // A shootout's bench is its microbench: one look of `pairs` pairs per variant.
+  const b = so ? { cmd: so.cmd, looks: [Math.max(1, Math.floor(num(so.pairs, 3)))], metrics: so.metrics, primary: so.primary, lowerIsBetter: so.lowerIsBetter } : (raw.bench ?? {});
+  if (!so && !b.cmd) errors.push("bench.cmd is missing: the bench prints one LOOM_PAIR line per pair");
   const looks = Array.isArray(b.looks) && b.looks.length ? b.looks.map(Number) : [3, 6, 10];
   if (!looks.every((n: number, i: number) => Number.isInteger(n) && n > 0 && (i === 0 || n > looks[i - 1]))) errors.push(`bench.looks must be increasing whole numbers of pairs (got ${JSON.stringify(b.looks)})`);
   const gates = (Array.isArray(raw.gates) ? raw.gates : []).map((g: any, i: number) => ({ name: String(g?.name ?? `gate${i + 1}`), cmd: String(g?.cmd ?? ""), ...(g?.timeoutS ? { timeoutS: Number(g.timeoutS) } : {}) }));
@@ -108,6 +133,7 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
   const local = transport === "local";
   const recipe: Recipe = {
     name,
+    kind,
     transport,
     box,
     ...(device ? { device } : {}),
@@ -121,11 +147,13 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
     gates,
     ...(raw.profile?.cmd ? { profile: { cmd: String(raw.profile.cmd), ...(raw.profile.timeoutS ? { timeoutS: Number(raw.profile.timeoutS) } : {}) } } : {}),
     keep: { noiseFloorPct: num(keepRaw.noiseFloorPct, 1), maxRegressPct: num(keepRaw.maxRegressPct, 2), requireGates },
+    ...(so ? { shootout: { cmd: String(so.cmd ?? ""), pairs: looks[0], maxVariants: Math.max(1, Math.floor(num(so.maxVariants, 6))), ...(so.then ? { then: String(so.then) } : {}) } } : {}),
     retries: Math.max(0, Math.floor(num(raw.retries, 2))),
     retryWaitS: Math.max(0, num(raw.retryWaitS, 60)),
     timeoutS: { ...TIMEOUTS, ...Object.fromEntries(Object.entries(raw.timeoutS ?? {}).map(([k, v]) => [k, Number(v)])) } as Record<StepName, number>,
     outDir: String(raw.outDir ?? "{candDir}/loom-out/{trial}-{step}"),
   };
+  if (recipe.shootout?.then && (!all[recipe.shootout.then] || kindOf(all[recipe.shootout.then]) !== "bench")) errors.push(`shootout.then names ${recipe.shootout.then}, which is not a bench recipe`);
   for (const m of recipe.bench.primary) if (recipe.bench.metrics.length && !recipe.bench.metrics.includes(m)) errors.push(`bench.primary ${m} is not in bench.metrics`);
   // Every template with dummy values: an unknown placeholder is a config error now, not a failed step later.
   const dummy = Object.fromEntries(PLACEHOLDERS.map((p) => [p, "x"])) as Record<string, string>;

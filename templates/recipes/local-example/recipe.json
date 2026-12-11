@@ -33,6 +33,29 @@
           "maxRegressPct": 2
         },
         "retries": 2
+      },
+      "shootout": {
+        "kind": "shootout",
+        "build": "make -C {candDir}",
+        "shootout": {
+          "cmd": "bash {workspace}/microbench.sh {championDir} {variants} {pairs}",
+          "pairs": 3,
+          "maxVariants": 6,
+          "metrics": [
+            "us"
+          ],
+          "primary": [
+            "us"
+          ],
+          "lowerIsBetter": [
+            "us"
+          ],
+          "then": "default"
+        },
+        "keep": {
+          "noiseFloorPct": 1,
+          "maxRegressPct": 2
+        }
       }
     }
   }

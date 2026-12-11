@@ -156,6 +156,43 @@ noise floors from the A/A calibration keyed by `box` or `box:device` (`loom-pi s
 A bench, screen or gate that fails on the candidate is run once on the champion (one A/A pair for a bench) before it is
 classified. The lane's message carries only the relevant lines: the first error with a little context and the tail.
 
+## Shootout (lib/shootout.ts, `loom_shootout`)
+
+Several variants of one idea (commits, env knob sets, or both) against the champion in one locked microbench run,
+ranked for the agent. A shootout never keeps anything: the agent reads the ranking and submits what deserves a full
+measurement with `loom_submit {commit, env}`. It only rejects: a variant clearly worse (a primary metric confidently down,
+or any metric confidently down more than `keep.maxRegressPct`) gets a rejected lever row (`LEVER [NAME]`) and a closed
+door, so nobody tries it again by hand.
+
+```
+loom_shootout { lever, hypothesis, family, variants: [{ name?, commit?, env? }], recipe? }
+```
+
+- `commit`: a commit, `champion`, or nothing (the work tree as it is now, snapshotted once for the whole shootout).
+- `env`: knobs on top of the champion's. A single quote in a knob is refused (`{variants}` is one single-quoted word).
+- At most `shootout.maxVariants` (default 6) variants; names default to v1, v2, ...; `champion` is reserved.
+
+```jsonc
+"shootout": {
+  "kind": "shootout",
+  "build": "make -C {candDir}",                    // stage/build/check as in a bench recipe, once per commit
+  "shootout": { "cmd": "bash {workspace}/microbench.sh {championDir} {variants} {pairs}", "pairs": 3, "maxVariants": 6,
+                "metrics": ["us"], "primary": ["us"], "lowerIsBetter": ["us"], "then": "default" },
+  "keep": { "noiseFloorPct": 1, "maxRegressPct": 2 }
+}
+```
+
+The harness stages and builds the champion and each distinct commit (a variant whose stage, build or check fails is
+dropped and shown with its log lines), then runs `shootout.cmd` ONCE, one hold of the machine's lock, with `{variants}`:
+`[{"name","commit","dir","env","envWords"}, ...]`. The command prints `LOOM_PAIR {"variant":NAME,"order":...,"champion":
+{...},"candidate":{...}}` per pair and variant (each variant's ABBA order from 0). No pairs at all is checked on the
+champion (`{variants}` holding one variant named `champion`): failing there too is infra, retried, then unmeasured.
+
+Each variant is judged with loom_submit's rule at a last look (judgeLook, 95%): `leads` (every primary better),
+`open`, `flat` (resolved, no gain) or `rejected`; ranked by state, then mean primary delta. The message lists them with
+deltas, CIs, commit and knobs, names the leader and the recipe to submit it to (`then`, default `default`). `verdict.json`
+has `verdict: "shootout"` and the ranking. An example is `templates/recipes/local-example/microbench.sh`.
+
 ## Record (lib/conclude.ts)
 
 The same APIs loom_try uses: a variant row (stages, rounds, metrics, verdict, conditions: hash, box, device, recipe,

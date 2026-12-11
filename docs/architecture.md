@@ -427,6 +427,15 @@ loom_try since 12-04; every candidate cycle was assembled by hand from job_start
 cause of failed jobs) and by-eye verdicts, and about 38% of lane requests were polling, fetching and launching that a
 recipe makes code (round-3 submit study).
 
+**loom_shootout** (lib/shootout.ts, docs/submit.md "Shootout"; shown only when a `kind: "shootout"` recipe exists).
+Variants of one idea (commits, env knob sets) against the champion in ONE run of the recipe's microbench, one hold of
+the machine's lock: lib/recipesession.ts stages and builds each distinct commit once (a failing one drops its variants),
+the command gets `{variants}` as JSON and prints `LOOM_PAIR {"variant":...}` lines, lib/pairs.ts parseVariantPairs
+groups them, rankVariants judges each with judgeLook at a last look and ranks leads, open, flat, rejected. Reject-only:
+clearly worse variants get a rejected lever row and a closed door; nothing is ever kept; the agent submits the leader
+with loom_submit. The queue item is a recipe item (`input.shootout`), run by the submit runner. Why: microbench
+shootouts and sweeps were 9% of jobs (38% in one kernel lane), each a bespoke sweep script and by-eye ranking.
+
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
 compaction). Over maxChars the agent gets the first headChars (6000), up to errorLines (40) error lines from the middle

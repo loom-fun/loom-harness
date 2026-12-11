@@ -90,6 +90,7 @@ test("the shipped example recipe parses", async () => {
   const r = parseRecipe(cfgOf(raw));
   assert.ok("recipe" in r, JSON.stringify(r));
   assert.deepEqual([r.recipe.transport, r.recipe.keep.requireGates], ["local", ["exact"]]);
+  assert.deepEqual(recipeErrors(cfgOf(raw)), [], "every example recipe (bench, shootout, ...) is runnable");
 });
 
 test("the qwen4 example recipes validate against the example workspace config (boxes and a CLI machine)", async () => {

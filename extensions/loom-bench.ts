@@ -24,7 +24,7 @@ import { budgetLeftMin, readState, updateState } from "../lib/state.ts";
 import { FINISH_JOB, budgetReminder, formatStatus, liveActivity, loomFinish, revert, statusFingerprint } from "../lib/status.ts";
 import { liveInFlight, takeResults } from "../lib/queue.ts";
 import { startRunners, startSubmitRunner } from "../lib/pause.ts";
-import { hasRecipes } from "../lib/recipe.ts";
+import { hasRecipes, recipesOfKind } from "../lib/recipe.ts";
 import { stageLines } from "../lib/stages.ts";
 import { loomProfile } from "../lib/loomprofile.ts";
 import { championCheckDue } from "../lib/championcheck.ts";
@@ -36,7 +36,7 @@ import { closedDoorsForQueueItem } from "../lib/closeddoors.ts";
 import { formatQueueDepth, queueDepthPerGpu } from "../lib/fleetrunner.ts";
 import { formatSiblingLedger, siblingKeepsSince } from "../lib/siblings.ts";
 import { formatQueue, items } from "../lib/workqueue.ts";
-import { asyncMode, submitRecipe, submitTrial } from "../lib/submit.ts";
+import { asyncMode, submitRecipe, submitShootout, submitTrial } from "../lib/submit.ts";
 import { PRINCIPLES, checkCandidate, loomTry } from "../lib/trial.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { withFeature } from "../lib/features.ts";
@@ -65,7 +65,7 @@ export default function (piBase: ExtensionAPI) {
     applyVenvToProcess(cfg.venv);
     // Tools whose feature is off cost no context: the lead pool (leads.tool, retired by research rounds) and the
     // research question tool (researchRounds.enabled).
-    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(hasRecipes(cfg) ? [] : ["loom_submit"])];
+    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(recipesOfKind(cfg, "bench").length ? [] : ["loom_submit"]), ...(recipesOfKind(cfg, "shootout").length ? [] : ["loom_shootout"])];
     const active = (pi as any).getActiveTools?.() as string[] | undefined;
     if (active && hide.some((n) => active.includes(n))) (pi as any).setActiveTools(active.filter((n) => !hide.includes(n)));
     git = new Git(defaultRunner, cfg.workspace, cfg.source);
@@ -205,6 +205,36 @@ export default function (piBase: ExtensionAPI) {
         p.commit,
       );
       getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe: p.recipe ?? "default" });
+      return text(sub.text, { status: sub.kind, trial: sub.trial });
+    },
+  });
+
+  pi.registerTool({
+    name: "loom_shootout",
+    label: "Loom shootout",
+    description:
+      "Measure several variants of one idea (commits, env knob sets, or both) against the champion in ONE locked microbench run (a shootout recipe in submit.recipes; docs/submit.md), and get them ranked: per variant the primary deltas with CIs and leads / open / flat / rejected. It never keeps anything: you pick what deserves a full measurement and loom_submit it. Variants clearly worse than the champion get a closed door. Use it instead of writing a sweep script; the ranking arrives as a message, do not poll.",
+    parameters: Type.Object({
+      lever: Type.String({ description: "The idea the variants explore" }),
+      hypothesis: Type.String({ description: "What you expect and why (one sentence)" }),
+      family: Type.String({ description: "The lever's family, for closed doors" }),
+      variants: Type.Array(
+        Type.Object({
+          name: Type.Optional(Type.String({ description: "Short name (letters, digits, . _ -); default v1, v2, ..." })),
+          commit: Type.Optional(Type.String({ description: "A commit, or \"champion\"; default: the work tree as it is now (snapshotted)" })),
+          env: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "Env knobs for this variant, on top of the champion's" })),
+        }),
+        { description: "The variants (at most the recipe's maxVariants, default 6)" },
+      ),
+      recipe: Type.Optional(Type.String({ description: "A shootout recipe of submit.recipes (default: the first one)" })),
+    }),
+    async execute(_id, p: any) {
+      const names = recipesOfKind(cfg, "shootout");
+      if (!names.length) return text("loom_shootout needs a shootout recipe in loom-distro.json (submit.recipes, kind \"shootout\"; docs/submit.md). Nothing was queued.", { status: "refused" });
+      const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
+      const recipe = p.recipe ?? names[0];
+      const sub = await submitShootout({ cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) }, { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe }, p.variants ?? []);
+      getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe, shootout: (p.variants ?? []).length });
       return text(sub.text, { status: sub.kind, trial: sub.trial });
     },
   });

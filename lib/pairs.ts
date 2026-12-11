@@ -78,3 +78,21 @@ export function nextLook(looks: number[], done: number): { pairs: number; offset
   if (i < 0) return undefined;
   return { pairs: looks[i] - done, offset: done, look: i + 1, last: i === looks.length - 1 };
 }
+
+/**
+ * A shootout's output (lib/shootout.ts): `LOOM_PAIR {"variant":NAME,...}` lines, one per pair and variant, as rounds per
+ * variant (each variant's own ABBA order from 0). Lines naming no listed variant are counted in `bad` of none.
+ */
+export function parseVariantPairs(out: string, names: string[], o: { metrics?: string[]; at?: string } = {}): Record<string, ParsedPairs> {
+  const by: Record<string, string[]> = Object.fromEntries(names.map((n) => [n, []]));
+  for (const m of out.matchAll(/^LOOM_PAIR[ \t]+(.+)$/gm)) {
+    let v: unknown;
+    try {
+      v = JSON.parse(m[1])?.variant;
+    } catch {
+      continue;
+    }
+    if (typeof v === "string" && by[v]) by[v].push(m[0]);
+  }
+  return Object.fromEntries(names.map((n) => [n, parsePairs(by[n].join("\n"), o)]));
+}

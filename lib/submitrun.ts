@@ -197,6 +197,16 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
 
 /** Run, record and deliver one queued candidate; a harness error is an unmeasured result, never a lost one. */
 export async function processItem(d: SubmitRunDeps, item: QueueItem): Promise<{ status: string; summary: string }> {
+  if (item.input.shootout) {
+    const { runShootout, concludeShootout } = await import("./shootout.ts");
+    let so: Awaited<ReturnType<typeof runShootout>>;
+    try {
+      so = await runShootout(d, item);
+    } catch (e) {
+      so = { status: "unmeasured", cls: "infra", why: `the harness failed: ${(e as Error).message}`.slice(0, 500), variants: [], champion: { label: "?", commit: "" }, recipe: item.input.recipe ?? "shootout", measuredOn: "?", uncalibrated: false, retries: 0, steps: [], resultDir: resultDir(d.cfg, item.frozen.trial) };
+    }
+    return concludeShootout(d, item, so);
+  }
   let o: SubmitOutcome;
   try {
     o = await runSubmission(d, item);
@@ -215,6 +225,7 @@ export async function calibrateRecipe(d: SubmitRunDeps, recipeName = "default", 
   const parsed = parseRecipe(cfg, recipeName);
   if ("errors" in parsed) return { ok: false, why: parsed.errors.join("; ") };
   const r = parsed.recipe;
+  if (r.kind !== "bench") return { ok: false, why: `recipe ${recipeName} is a ${r.kind} recipe: calibrate a bench recipe` };
   const champ = readState(cfg.stateDir).champion;
   const commit = champ?.commit ?? (await d.git.head());
   if (!commit) return { ok: false, why: "no champion and no HEAD commit to calibrate with" };
@@ -251,7 +262,7 @@ export async function submitStatus(cfg: LoomConfig, what: "list" | "status", las
     if (!names.length) return "no submit.recipes in loom-distro.json (docs/submit.md)";
     for (const n of names) {
       const p = parseRecipe(cfg, n);
-      lines.push("errors" in p ? `${n}: NOT RUNNABLE: ${p.errors.join("; ")}` : `${n}: ${p.recipe.transport} on ${calibrationKey(p.recipe)}, looks ${p.recipe.bench.looks.join("/")}, primary ${p.recipe.bench.primary.join(", ") || "(every metric)"}, gates ${p.recipe.gates.map((g) => g.name).join(", ") || "none"}${readCalibration(cfg.stateDir, calibrationKey(p.recipe)) ? ", calibrated" : ", uncalibrated"}`);
+      lines.push("errors" in p ? `${n}: NOT RUNNABLE: ${p.errors.join("; ")}` : p.recipe.kind !== "bench" ? `${n}: ${p.recipe.kind}, ${p.recipe.transport} on ${calibrationKey(p.recipe)}` : `${n}: ${p.recipe.transport} on ${calibrationKey(p.recipe)}, looks ${p.recipe.bench.looks.join("/")}, primary ${p.recipe.bench.primary.join(", ") || "(every metric)"}, gates ${p.recipe.gates.map((g) => g.name).join(", ") || "none"}${readCalibration(cfg.stateDir, calibrationKey(p.recipe)) ? ", calibrated" : ", uncalibrated"}`);
     }
     return lines.join("\n");
   }
@@ -264,6 +275,6 @@ export async function submitStatus(cfg: LoomConfig, what: "list" | "status", las
     .map((f) => JSON.parse(fs.readFileSync(f, "utf-8")))
     .sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
     .slice(-last);
-  for (const v of verdicts) lines.push(`${v.ts.slice(0, 16)} ${v.trial} ${v.lever}: ${v.status}${v.class ? ` (${v.class})` : ""} on ${v.measuredOn}, ${v.pairs} pairs: ${String(v.why).slice(0, 160)}`);
+  for (const v of verdicts) lines.push(`${v.ts.slice(0, 16)} ${v.trial} ${v.lever}: ${v.verdict === "shootout" ? "shootout" : v.status}${v.class ? ` (${v.class})` : ""} on ${v.measuredOn}, ${v.pairs ?? v.variants?.length ?? 0} ${v.pairs === undefined ? "variants" : "pairs"}: ${String(v.why).slice(0, 160)}`);
   return lines.join("\n");
 }
