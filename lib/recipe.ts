@@ -1,0 +1,154 @@
+/**
+ * loom_submit recipes (docs/submit.md): what a project runs for a candidate, as data in loom-distro.json `recipes`.
+ * Every key of `recipes` but `enabled` and `file` (the cross-project recipe memory's switches, lib/recipes.ts) is a
+ * recipe by name; `default` is the one loom_submit uses unless told otherwise. Nothing here knows a machine, vendor,
+ * model or metric: boxes, devices and metric names all come from config and from the recipe's own output lines.
+ *
+ * parseRecipe validates one recipe against the config (its box and device exist, its transport fits the box, every
+ * template has only known placeholders, the bench has looks) and fills in defaults; fillStep fills a template.
+ */
+
+import type { LoomConfig } from "./config.ts";
+import { fillTemplate } from "./config.ts";
+import type { TransportName } from "./transport.ts";
+
+/** Keys of `recipes` that are the recipe memory's settings, never a recipe. */
+const RESERVED = new Set(["enabled", "file"]);
+
+export type StepName = "stage" | "check" | "build" | "screen" | "bench" | "gate" | "profile";
+
+export interface Recipe {
+  name: string;
+  transport: TransportName;
+  /** boxes[].name, or "local" (this machine). */
+  box: string;
+  device?: string;
+  /** This machine: put {commit} at {candDir} (run for the champion too, once per commit). */
+  stage?: string;
+  candDir: string;
+  /** This machine: CPU checks of the candidate ({src} is its exported tree); failure is the change's (compile). */
+  check?: string;
+  /** On the box: build {candDir} (and the champion's, once per commit). */
+  build?: string;
+  /** Reject-only screen: LOOM_PAIR lines, judged by lib/screen.ts against barPct (default keep.noiseFloorPct). */
+  screen?: { cmd: string; pairs: number; barPct?: number; slackPct: number };
+  bench: { cmd: string; looks: number[]; metrics: string[]; primary: string[]; lowerIsBetter: string[] };
+  gates: Array<{ name: string; cmd: string; timeoutS?: number }>;
+  profile?: { cmd: string; timeoutS?: number };
+  keep: { noiseFloorPct: number; maxRegressPct: number; requireGates: string[] };
+  /** Infra retries per submission (a failed step is run again), then "unmeasured". */
+  retries: number;
+  /** Seconds between infra retries (multiplied by the retry number). */
+  retryWaitS: number;
+  timeoutS: Record<StepName, number>;
+  /** The step's output directory on the box ({out}). */
+  outDir: string;
+}
+
+const TIMEOUTS: Record<StepName, number> = { stage: 600, check: 1800, build: 1800, screen: 900, bench: 3600, gate: 3600, profile: 1800 };
+
+/** The placeholders a recipe template may use (besides the box's vars and {harness}). */
+export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step"] as const;
+
+/** The raw recipes in config, by name. */
+export function submitRecipes(cfg: Pick<LoomConfig, "recipes">): Record<string, Record<string, any>> {
+  const out: Record<string, Record<string, any>> = {};
+  for (const [k, v] of Object.entries(cfg.recipes ?? {})) if (!RESERVED.has(k) && v && typeof v === "object" && !Array.isArray(v)) out[k] = v as Record<string, any>;
+  return out;
+}
+
+export const hasRecipes = (cfg: Pick<LoomConfig, "recipes">) => Object.keys(submitRecipes(cfg)).length > 0;
+
+/** The transport a recipe uses when it names none: this machine without a box, the box's runner when it has one. */
+export function defaultTransport(cfg: Pick<LoomConfig, "boxes">, box: string | undefined): TransportName {
+  if (!box || box === "local") return "local";
+  return cfg.boxes.find((b) => b.name === box)?.safeRun ? "safeRun" : "boxjob";
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+const num = (v: unknown, d: number) => (v === undefined || v === null || !Number.isFinite(Number(v)) ? d : Number(v));
+
+/** Fill a recipe template: the step's values, the box's vars, then {harness}. Throws on an unknown placeholder. */
+export function fillStep(tpl: string, vars: Partial<Record<(typeof PLACEHOLDERS)[number], string>>, boxVars: Record<string, string> = {}): string {
+  return fillTemplate(tpl, { ...boxVars, ...Object.fromEntries(Object.entries(vars).filter(([, v]) => v !== undefined)) } as Record<string, string>, "linux");
+}
+
+/** One recipe, validated and with its defaults; or the reasons it cannot run. */
+export function parseRecipe(cfg: Pick<LoomConfig, "recipes" | "boxes" | "stateDir">, name = "default"): { recipe: Recipe } | { errors: string[] } {
+  const all = submitRecipes(cfg);
+  const raw = all[name];
+  if (!raw) return { errors: [Object.keys(all).length ? `no recipe ${name}: recipes are ${Object.keys(all).join(", ")}` : "no recipes in loom-distro.json (docs/submit.md)"] };
+  const errors: string[] = [];
+  const box = raw.box ? String(raw.box) : "local";
+  const transport = (raw.transport ? String(raw.transport) : defaultTransport(cfg, box)) as TransportName;
+  if (!["local", "safeRun", "boxjob", "cli"].includes(transport)) errors.push(`transport ${transport} is not one of local, safeRun, boxjob, cli`);
+  const boxCfg = cfg.boxes.find((b) => b.name === box);
+  if (box !== "local" && transport !== "cli" && !boxCfg) errors.push(`box ${box} is not in boxes`);
+  if (boxCfg && !boxCfg.enabled) errors.push(`box ${box} is disabled`);
+  if (transport === "safeRun" && boxCfg && !boxCfg.safeRun) errors.push(`transport safeRun needs boxes[${box}].safeRun`);
+  if (transport === "local" && box !== "local") errors.push(`transport local runs on this machine; drop box ${box} or pick its transport`);
+  const device = raw.device ? String(raw.device) : undefined;
+  if (device && boxCfg && boxCfg.devices?.length && !device.split(/[+,]/).every((d) => boxCfg.devices!.includes(d) || ["both", "all"].includes(d))) errors.push(`box ${box} has no device ${device} (its devices: ${boxCfg.devices.join(", ")})`);
+  const b = raw.bench ?? {};
+  if (!b.cmd) errors.push("bench.cmd is missing: the bench prints one LOOM_PAIR line per pair");
+  const looks = Array.isArray(b.looks) && b.looks.length ? b.looks.map(Number) : [3, 6, 10];
+  if (!looks.every((n: number, i: number) => Number.isInteger(n) && n > 0 && (i === 0 || n > looks[i - 1]))) errors.push(`bench.looks must be increasing whole numbers of pairs (got ${JSON.stringify(b.looks)})`);
+  const gates = (Array.isArray(raw.gates) ? raw.gates : []).map((g: any, i: number) => ({ name: String(g?.name ?? `gate${i + 1}`), cmd: String(g?.cmd ?? ""), ...(g?.timeoutS ? { timeoutS: Number(g.timeoutS) } : {}) }));
+  for (const g of gates) if (!g.cmd) errors.push(`gate ${g.name} has no cmd`);
+  const keepRaw = raw.keep ?? {};
+  const requireGates = keepRaw.requireGates === undefined ? gates.map((g: { name: string }) => g.name) : strings(keepRaw.requireGates);
+  for (const g of requireGates) if (!gates.some((x: { name: string }) => x.name === g)) errors.push(`keep.requireGates names ${g}, which is not one of the gates`);
+  const s = raw.screen;
+  const local = transport === "local";
+  const recipe: Recipe = {
+    name,
+    transport,
+    box,
+    ...(device ? { device } : {}),
+    // On this machine the default stage exports the commit's tree (git archive), so a bench alone makes a recipe.
+    ...(raw.stage ? { stage: String(raw.stage) } : local ? { stage: "mkdir -p {candDir} && git -C {workspace} archive {commit} | tar -x -C {candDir}" } : {}),
+    candDir: String(raw.candDir ?? (local ? `${cfg.stateDir}/submit/cands/{commit}` : "~/loom-submit/{lane}/{commit}")),
+    ...(raw.check ? { check: String(raw.check) } : {}),
+    ...(raw.build ? { build: String(raw.build) } : {}),
+    ...(s?.cmd ? { screen: { cmd: String(s.cmd), pairs: num(s.pairs, 1), ...(s.barPct !== undefined ? { barPct: Number(s.barPct) } : {}), slackPct: num(s.slackPct, 1) } } : {}),
+    bench: { cmd: String(b.cmd ?? ""), looks, metrics: strings(b.metrics), primary: strings(b.primary), lowerIsBetter: strings(b.lowerIsBetter) },
+    gates,
+    ...(raw.profile?.cmd ? { profile: { cmd: String(raw.profile.cmd), ...(raw.profile.timeoutS ? { timeoutS: Number(raw.profile.timeoutS) } : {}) } } : {}),
+    keep: { noiseFloorPct: num(keepRaw.noiseFloorPct, 1), maxRegressPct: num(keepRaw.maxRegressPct, 2), requireGates },
+    retries: Math.max(0, Math.floor(num(raw.retries, 2))),
+    retryWaitS: Math.max(0, num(raw.retryWaitS, 60)),
+    timeoutS: { ...TIMEOUTS, ...Object.fromEntries(Object.entries(raw.timeoutS ?? {}).map(([k, v]) => [k, Number(v)])) } as Record<StepName, number>,
+    outDir: String(raw.outDir ?? "{candDir}/loom-out/{trial}-{step}"),
+  };
+  for (const m of recipe.bench.primary) if (recipe.bench.metrics.length && !recipe.bench.metrics.includes(m)) errors.push(`bench.primary ${m} is not in bench.metrics`);
+  // Every template with dummy values: an unknown placeholder is a config error now, not a failed step later.
+  const dummy = Object.fromEntries(PLACEHOLDERS.map((p) => [p, "x"])) as Record<string, string>;
+  const templates: Array<[string, string | undefined]> = [["stage", recipe.stage], ["candDir", recipe.candDir], ["check", recipe.check], ["build", recipe.build], ["screen", recipe.screen?.cmd], ["bench", recipe.bench.cmd], ["profile", recipe.profile?.cmd], ["outDir", recipe.outDir], ...gates.map((g: { name: string; cmd: string }): [string, string] => [`gate ${g.name}`, g.cmd])];
+  for (const [what, tpl] of templates) {
+    if (!tpl) continue;
+    try {
+      fillStep(tpl, dummy, boxCfg?.vars ?? {});
+    } catch (e) {
+      errors.push(`${what}: ${(e as Error).message}`);
+    }
+  }
+  return errors.length ? { errors: errors.map((e) => `recipe ${name}: ${e}`) } : { recipe };
+}
+
+/** Every recipe's problems (loom-pi doctor, loom_submit's refusal). */
+export function recipeErrors(cfg: Pick<LoomConfig, "recipes" | "boxes" | "stateDir">): string[] {
+  return Object.keys(submitRecipes(cfg)).flatMap((n) => {
+    const r = parseRecipe(cfg, n);
+    return "errors" in r ? r.errors : [];
+  });
+}
+
+/** The calibration key of a recipe's machine (lib/calibrate.ts): box, or box:device. */
+export const calibrationKey = (r: Pick<Recipe, "box" | "device">) => (r.device ? `${r.box}:${r.device}` : r.box);
+
+/** `K=V` shell words for an env (values quoted). */
+export const envWords = (env: Record<string, string> | undefined) =>
+  Object.entries(env ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${/^[\w./:,@+-]*$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`}`)
+    .join(" ");

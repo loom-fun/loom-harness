@@ -1,0 +1,71 @@
+// loom_submit recipes (lib/recipe.ts): parsed from loom-distro.json `recipes` next to the recipe memory's switches,
+// validated against the boxes, defaults filled, templates filled. Pure; no machine.
+//
+//   node --test test/recipe.test.ts
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { resolveConfig } from "../lib/config.ts";
+import { calibrationKey, defaultTransport, envWords, fillStep, hasRecipes, parseRecipe, recipeErrors, submitRecipes } from "../lib/recipe.ts";
+
+const cfgOf = (raw: Record<string, unknown>) => resolveConfig({ workspace: "/w", ...raw }, { cwd: "/w", home: "/h" });
+const boxes = [
+  { name: "box1", host: "u@b1", safeRun: { bg: "bg", wait: "wait", locks: "/l" }, devices: ["d0", "d1"], vars: { python: "/opt/py" } },
+  { name: "box2", host: "u@b2" },
+];
+
+test("no recipes key: no recipes, and the recipe memory's own switches are never a recipe", () => {
+  assert.equal(hasRecipes(cfgOf({})), false);
+  assert.equal(hasRecipes(cfgOf({ recipes: { enabled: false, file: "/x.jsonl" } })), false);
+  const c = cfgOf({ recipes: { enabled: true, default: { bench: { cmd: "b" } } } });
+  assert.deepEqual(Object.keys(submitRecipes(c)), ["default"]);
+  assert.equal(c.recipes.enabled, true, "the memory switch is untouched");
+});
+
+test("the default transport: this machine without a box, the box's runner when it has one, else box-job", () => {
+  const c = cfgOf({ boxes });
+  assert.equal(defaultTransport(c, undefined), "local");
+  assert.equal(defaultTransport(c, "local"), "local");
+  assert.equal(defaultTransport(c, "box1"), "safeRun");
+  assert.equal(defaultTransport(c, "box2"), "boxjob");
+});
+
+test("a minimal local recipe: a bench alone; stage exports the commit's tree; defaults for looks, keep, retries, timeouts", () => {
+  const r = parseRecipe(cfgOf({ recipes: { default: { bench: { cmd: "bash bench.sh {candDir} {championDir} {pairs} {offset}", primary: ["tok_s"] } } } }));
+  assert.ok("recipe" in r, JSON.stringify(r));
+  const x = r.recipe;
+  assert.deepEqual([x.transport, x.box, x.bench.looks, x.keep.noiseFloorPct, x.keep.maxRegressPct, x.retries, x.timeoutS.bench], ["local", "local", [3, 6, 10], 1, 2, 2, 3600]);
+  assert.match(x.stage!, /git -C \{workspace\} archive \{commit\} \| tar -x -C \{candDir\}/);
+  assert.equal(x.candDir, "/w/.loom-distro/submit/cands/{commit}");
+  assert.deepEqual(x.keep.requireGates, []);
+});
+
+test("validation: unknown box, device, transport, placeholders, a missing bench, bad looks and gate names are config errors", () => {
+  const c = cfgOf({
+    boxes,
+    recipes: {
+      ok: { box: "box1", device: "d1", stage: "rsync {commit} {candDir}", bench: { cmd: "{python} b.py --pairs {pairs}", looks: [2, 4], metrics: ["a", "b"], primary: ["a"] }, gates: [{ name: "g", cmd: "g.sh {candDir}" }] },
+      bad: { box: "nobox", transport: "teleport", device: "d9", bench: { looks: [4, 2] }, gates: [{ name: "g", cmd: "x {nope}" }], keep: { requireGates: ["h"] } },
+      wrongRunner: { box: "box2", transport: "safeRun", bench: { cmd: "b" } },
+      dev: { box: "box1", device: "d7", bench: { cmd: "b", primary: ["z"], metrics: ["y"] } },
+    },
+  });
+  const ok = parseRecipe(c, "ok");
+  assert.ok("recipe" in ok, JSON.stringify(ok));
+  assert.deepEqual([ok.recipe.transport, ok.recipe.device, ok.recipe.keep.requireGates], ["safeRun", "d1", ["g"]], "every gate is required unless keep says otherwise");
+  const bad = parseRecipe(c, "bad");
+  assert.ok("errors" in bad);
+  const text = bad.errors.join("\n");
+  for (const re of [/transport teleport/, /box nobox is not in boxes/, /bench\.cmd is missing/, /bench\.looks must be increasing/, /gate g: unknown placeholder \{nope\}/, /requireGates names h/]) assert.match(text, re);
+  assert.match(("errors" in (parseRecipe(c, "wrongRunner") as any) ? (parseRecipe(c, "wrongRunner") as any).errors : []).join(), /safeRun needs boxes\[box2\]\.safeRun/);
+  assert.match(((parseRecipe(c, "dev") as any).errors ?? []).join(), /box box1 has no device d7[\s\S]*bench\.primary z is not in bench\.metrics/);
+  assert.match((parseRecipe(c, "missing") as any).errors[0], /no recipe missing: recipes are ok, bad, wrongRunner, dev/);
+  assert.equal(recipeErrors(c).filter((e) => e.startsWith("recipe ok")).length, 0);
+});
+
+test("filling: the step's values, the box's vars, the env as K=V words; the calibration key is box:device", () => {
+  assert.equal(fillStep("{python} b.py {candDir} {pairs} {candEnv}", { candDir: "/c", pairs: "2", candEnv: envWords({ B: "x y", A: "1" }) }, { python: "/opt/py" }), "/opt/py b.py /c 2 A=1 B='x y'");
+  assert.throws(() => fillStep("{what}", {}), /unknown placeholder \{what\}/);
+  assert.equal(calibrationKey({ box: "box1", device: "d1" }), "box1:d1");
+  assert.equal(calibrationKey({ box: "local" }), "local");
+});

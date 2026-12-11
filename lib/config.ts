@@ -864,8 +864,10 @@ export interface LoomConfig {
   /**
    * Cross-project recipe memory (lib/recipes.ts): a kept lever note appends a one-line recipe to `file` (default
    * ~/.cache/loom-kb/recipes.jsonl), and loom_status lists other workspaces' recipes for the same kernel or model family.
+   * Every other key is a loom_submit recipe by name (lib/recipe.ts, docs/submit.md); `enabled` and `file` only switch
+   * the memory. No such key: no loom_submit.
    */
-  recipes: { enabled: boolean; file?: string };
+  recipes: { enabled: boolean; file?: string } & Record<string, unknown>;
   /** The release's Hugging Face commit message (lib/hfmessage.ts): "off", "sonnet" (claude), or a pi `provider/id` model, or "on" (piModel) rewrites past changes' mechanisms into plain sentences. */
   hfMessage: { rewrite: "off" | "on" | "sonnet" | (string & {}) };
   /**
