@@ -4,6 +4,7 @@
  * lib/trial.ts and lib/status.ts, tested with fakes.
  */
 
+import { formatRecipe, matchingRecipes } from "../lib/recipes.ts";
 import * as path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -226,18 +227,20 @@ export default function (piBase: ExtensionAPI) {
       const resolvable = Object.keys(floors).length ? `smallest resolvable change on this machine: ${Object.entries(floors).slice(0, 3).map(([k, f]) => `${k} ${f.toFixed(1)}%`).join(", ")}` : "this machine is not calibrated: run an A/A calibration to learn the smallest change it can resolve";
       const q = items(cfg.stateDir);
       const activeItem = q.find((x) => x.status === "active");
-      const next = cfg.closedDoors.enabled
+      const ranked = cfg.closedDoors.enabled
         ? rankCandidates(cfg.stateDir, ledger, cfg, st.champion?.label)
             .filter((c) => !c.masked)
             .slice(0, 5)
             .map((c) => `${c.locked ? "lead (locked)" : `${c.kind} ${c.id}`}: ${c.locked ? "" : c.title.slice(0, 60)} (${c.score.toFixed(3)})${!c.locked && c.priorTrials?.length ? ` [prior: ${c.priorTrials.join(", ")}]` : ""}`)
-        : undefined;
+        : [];
+      // Other projects' kept levers for the same kernel or model family (lib/recipes.ts).
+      const next = [...ranked, ...matchingRecipes(cfg, ledger).map(formatRecipe)];
       const closedDoors = cfg.closedDoors.enabled ? closedDoorsForQueueItem(cfg, activeItem, 5) : undefined;
       const siblingKeeps = formatSiblingLedger(siblingKeepsSince(cfg));
       const queueDepth = formatQueueDepth(queueDepthPerGpu(cfg));
       const { optionsStatusLine } = await import("../lib/options.ts");
       const optionsLine = optionsStatusLine(cfg, sdkVersion(cfg.venv));
-      const out = `${formatStatus({ state: st, workspace: `${path.basename(cfg.workspace)} (${cfg.model})`, stages: stageLines(cfg.stateDir, Date.now(), { concluded }), championExtra: championLines(cfg, ledger, st), ledger, dirtyFiles: dirty, jobs: flight.length ? [`trials in flight: ${flight.join("; ")}`] : undefined, queue: formatQueue(q, { all: showAll }), sources: formatSources(sourceStats(ledger, cfg.leads.window)), next, closedDoors, siblingKeeps: siblingKeeps.length ? siblingKeeps : undefined, queueDepth })}\n${resolvable}${optionsLine ? `\n${optionsLine}` : ""}`;
+      const out = `${formatStatus({ state: st, workspace: `${path.basename(cfg.workspace)} (${cfg.model})`, stages: stageLines(cfg.stateDir, Date.now(), { concluded }), championExtra: championLines(cfg, ledger, st), ledger, dirtyFiles: dirty, jobs: flight.length ? [`trials in flight: ${flight.join("; ")}`] : undefined, queue: formatQueue(q, { all: showAll }), sources: formatSources(sourceStats(ledger, cfg.leads.window)), next: next.length ? next : undefined, closedDoors, siblingKeeps: siblingKeeps.length ? siblingKeeps : undefined, queueDepth })}\n${resolvable}${optionsLine ? `\n${optionsLine}` : ""}`;
       statusCache = { fp, at: Date.now(), text: out };
       return text(out);
     },

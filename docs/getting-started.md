@@ -86,7 +86,10 @@ loom-pi digest --wait 60 ~/Projects/loom/work/qwen4-35b ~/Projects/loom/work/qwe
                                      # an overseer's loop: blocks, with no model, until something moved or a
                                      # post to "overseer" arrived ($LOOM_MAIL_PROJECT), at most 60 min; run it in the
                                      # background instead of a timed check (80% of timed checks found nothing)
-loom-pi status                       # in a workspace: champion, queue, trials, jobs, events
+loom-pi status                       # in a workspace: champion, queue, trials, jobs, events, lever health
+                                     # (kept of concluded, non-keep streak, champion-curve AUC)
+node scripts/seed-closed-doors.mjs --rejected ~/Projects/loom/work/qwen4-35b/lanes/REJECTED.md WS
+                                     # once per workspace: closed doors from past lever notes and REJECTED.md
 loom-pi gpu status dualrig            # who holds the box and who is queued
 LOOM_MAIL_PROJECT=qwen4 node scripts/mail.mjs posts   # what a project's agents told each other (loom_post)
 python3 tools/cost-week.py --since 2026-12-06   # what it cost, and why
