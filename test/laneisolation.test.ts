@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { laneArgs, laneCfg, laneSettings, packageIdentity, packageName } from "../lib/laneisolation.ts";
+import { laneArgs, laneCfg, laneConflicts, laneSettings, packageIdentity, packageName } from "../lib/laneisolation.ts";
+import { laneExtensionsCheck } from "../lib/doctor.ts";
+import { resolveConfig } from "../lib/config.ts";
 import { ensureLaneIsolation, parseArgs, plan } from "../scripts/launch.mjs";
 import { tmp } from "./helpers.ts";
 
@@ -89,4 +91,32 @@ test("ensureLaneIsolation writes the merged .pi/settings.json and remembers what
   assert.match(logs[0], /global extensions off for this lane/);
   ensureLaneIsolation(ws, agentDir, laneCfg({ globalExtensions: "all" }), { log: (m: string) => logs.push(m) });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(ws, ".pi", "settings.json"), "utf-8")), { theme: "dark" });
+});
+
+test("conflicts: none by default (the harness pin or its own delta), named under 'all', an allow entry or a foreign entry that leaves it on", () => {
+  assert.deepEqual(laneConflicts(GLOBAL, undefined, laneCfg(undefined), o), []);
+  assert.deepEqual(laneConflicts(GLOBAL, { packages: [{ source: "npm:pi-cached-compaction@0.2.0", extensions: ["!**"] }] }, laneCfg(undefined), o), []);
+  const all = laneConflicts(GLOBAL, undefined, laneCfg({ globalExtensions: "all" }), o);
+  assert.equal(all.length, 2);
+  assert.match(all[0], /pi-cached-compaction \(a compaction extension/);
+  assert.match(all[1], /pi-distro:extensions\/memory\.ts \(an interactive dialog/);
+  assert.deepEqual(laneConflicts(GLOBAL, undefined, laneCfg({ allow: ["pi-distro:extensions/memory.ts"] }), o).length, 1);
+  // Someone's own pi-distro entry in the project that loads everything: the launcher leaves it, the check names it.
+  assert.match(laneConflicts(GLOBAL, { packages: ["/h/Projects/pi-distro"] }, laneCfg(undefined), o).join(), /memory\.ts/);
+  assert.deepEqual(laneConflicts(GLOBAL, undefined, laneCfg({ globalExtensions: "none" }), o), []);
+  assert.deepEqual(laneConflicts({ packages: ["npm:x@1"] }, undefined, laneCfg({ globalExtensions: "all" }), o), [], "not installed: nothing to warn about");
+});
+
+test("doctor: lane extensions warns with the fix, ok by default", () => {
+  const base = tmp("lanedoc-");
+  const agentDir = path.join(base, "agent");
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-cached-compaction@0.2.0"] }));
+  const ws = path.join(base, "ws");
+  fs.mkdirSync(ws);
+  assert.equal(laneExtensionsCheck(resolveConfig({}, { cwd: ws }), agentDir).level, "ok");
+  const c = laneExtensionsCheck(resolveConfig({ lane: { globalExtensions: "all" } }, { cwd: ws }), agentDir);
+  assert.equal(c.level, "warn");
+  assert.match(c.detail, /pi-cached-compaction/);
+  assert.match(c.fix ?? "", /deny-interactive/);
 });

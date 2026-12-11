@@ -155,3 +155,43 @@ export function laneArgs(lane: LaneCfg, workspace: string, home = os.homedir()):
   if (lane.globalExtensions !== "none") return [];
   return ["-ne", ...lane.allow.flatMap((a) => ["-e", path.resolve(workspace, expandHome(a, home))])];
 }
+
+/** Global extensions known to break a lane, and why (the doctor's lane check). */
+export const KNOWN_CONFLICTS: Array<{ entry: string; why: string }> = [
+  { entry: "pi-cached-compaction", why: "a compaction extension: its summary replaces the harness's handoff" },
+  { entry: "pi-distro:extensions/memory.ts", why: "an interactive dialog (\"Remember this?\") that waits for a key press in an unwatched pane" },
+];
+
+/** Whether a project entry's extension filter switches off `file` (undefined: the whole package). */
+function filtersOff(entry: Record<string, any>, file: string | undefined): boolean {
+  const ex: unknown = entry.extensions;
+  if (!Array.isArray(ex)) return false;
+  if (entry.autoload !== false && ex.length === 0) return true;
+  if (ex.includes("!**") || ex.includes("!*")) return true;
+  return !!file && (ex.includes(`-${file}`) || ex.includes(`!${file}`));
+}
+
+/**
+ * The known conflicting global extensions a lane of this workspace would load after the launcher applied `lane`
+ * (KNOWN_CONFLICTS): "all" or an `allow` entry, or a project entry someone else wrote that leaves it on.
+ */
+export function laneConflicts(globalSettings: Record<string, any> | undefined, project: Record<string, any> | undefined, lane: LaneCfg, o: { agentDir: string; projectPiDir: string; owned?: string[]; home?: string }): string[] {
+  if (lane.globalExtensions === "none") return [];
+  const home = o.home ?? os.homedir();
+  const after = laneSettings(globalSettings, project, lane, o).settings;
+  const projectPkgs = (Array.isArray(after.packages) ? after.packages : []) as unknown[];
+  const out: string[] = [];
+  for (const k of KNOWN_CONFLICTS) {
+    const { pkg, file } = splitDeny(k.entry);
+    const src = ((globalSettings?.packages ?? []) as unknown[]).map(sourceOf).find((s) => s && packageName(s) === pkg);
+    if (!src) continue;
+    const gid = packageIdentity(src, o.agentDir, home);
+    const entry = projectPkgs.find((p) => {
+      const s = sourceOf(p);
+      return s && packageIdentity(s, o.projectPiDir, home) === gid;
+    });
+    if (entry && typeof entry === "object" && filtersOff(entry as Record<string, any>, file)) continue;
+    out.push(`${k.entry} (${k.why})`);
+  }
+  return out;
+}

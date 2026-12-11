@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { laneArgs, laneCfg, laneSettings } from "../lib/laneisolation.ts";
+import { laneArgs, laneCfg, laneConflicts, laneSettings } from "../lib/laneisolation.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -658,6 +658,8 @@ export function ensureLaneIsolation(ws, agentDir, lane, { stateDir = path.join(w
   }
   fs.mkdirSync(path.dirname(ownedFile), { recursive: true });
   fs.writeFileSync(ownedFile, `${JSON.stringify({ owned: r.owned }, null, 2)}\n`);
+  const left = laneConflicts(read(path.join(agentDir, "settings.json")), r.settings, lane, { agentDir, projectPiDir: path.dirname(file), owned: r.owned, home });
+  if (left.length) log(`loom-pi: WARNING: this lane loads ${left.join("; ")} (loom-pi doctor: lane extensions)`);
   return r;
 }
 
