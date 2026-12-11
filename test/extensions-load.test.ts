@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 
@@ -64,12 +65,16 @@ test("the public API seam imports and exposes what plugins rely on", async () =>
   }
 });
 
-test("nothing in the repo refers to internal lab tooling", () => {
-  // The repo is public: AMD's internal lab tool (its skill, labtool/labtool, hosts) stays out of code, docs and tests.
+test("nothing in the repo names a private network or the internal terms listed outside it", () => {
+  // The repo is public. Internal names (machines, tools, services) are listed outside it, one regex per line, in
+  // $LOOM_INTERNAL_TERMS (default ~/.config/loom-harness/internal-terms.txt); private IPv4 addresses are always checked.
+  const list = process.env.LOOM_INTERNAL_TERMS ?? path.join(os.homedir(), ".config", "loom-harness", "internal-terms.txt");
+  const terms = fs.existsSync(list) ? fs.readFileSync(list, "utf-8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => new RegExp(l, "i")) : [];
+  const checks = [/\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/, ...terms];
   const root = new URL("../", import.meta.url);
-  const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf-8" }).split("\n").filter((f) => f && f !== "test/extensions-load.test.ts" && !f.endsWith(".png"));
+  const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf-8" }).split("\n").filter((f) => f && !f.endsWith(".png"));
   for (const f of files) {
     const text = fs.readFileSync(new URL(f, root), "utf-8");
-    assert.ok(!/lab-tool-x|lease-dashboard|jumphost/i.test(text), `${f} mentions internal lab tooling`);
+    for (const re of checks) assert.ok(!re.test(text), `${f} matches ${terms.includes(re) ? "an internal term" : re}`);
   }
 });

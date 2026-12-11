@@ -283,7 +283,7 @@ of the agent polling a remote log. Each box compares the candidate with the cham
   Package collection keeps whatever a running trial still uses.
 
 ```json
-"boxes": [{ "name": "rig2", "host": "user@10.0.0.2", "sshArgs": ["-J", "me@bastion"],
+"boxes": [{ "name": "rig2", "host": "user@192.0.2.2", "sshArgs": ["-J", "me@bastion"],
             "pathMap": { "/home/me/loom": "/srv/loom", "/home/me/loom-distro": "/srv/loom-distro" },
             "vars": { "python": "/srv/loom/venv/bin/python", "skills": "/srv/loom/.claude/skills" },
             "env": "export PATH=/srv/loom/venv/bin:$PATH" }]
