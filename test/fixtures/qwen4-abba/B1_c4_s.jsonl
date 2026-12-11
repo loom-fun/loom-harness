@@ -1,0 +1,1 @@
+{"time": "2026-12-09 01:09:16", "streams": 4, "thinking": "off", "sampling": "t1_p0.95_k20", "window_s": 7.81, "agg_tps": 196.44, "per_stream_events": [119, 104, 111, 111], "per_stream_tokens": [400, 400, 400, 400], "warmup_agg_tps": [192.76, 194.09, 187.35], "acceptance": 0.55}

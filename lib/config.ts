@@ -179,6 +179,29 @@ export interface DevlabConfig {
   keepChampionBranches: number;
 }
 
+/**
+ * A machine driven by an external CLI (cli.machines, lib/transport-cli.ts). Every command is an argv template; `{name}`
+ * is the job's name, `{box}` the machine, `{timeoutS}` one wait's seconds, `{path}`/`{dest}` a file to fetch and where
+ * to, and `vars` fill the rest (e.g. `{run}`, a lab run id). The step's command goes to `start` on stdin.
+ */
+export interface CliMachine {
+  start: string[];
+  /** Waits for the job: exits with its exit code, or `waitTimeoutRc` while it still runs. */
+  wait: string[];
+  /** On wait's output: group 1 is the job's exit code, which tells the job's own exit from the CLI's failure. */
+  exitPattern?: string;
+  waitTimeoutRc?: number;
+  fetch?: string[];
+  kill?: string[];
+  /** The job's full log, fetched after the job (a path `fetch` takes), so contract lines beyond wait's tail survive. */
+  log?: string;
+  /** On the CLI's output: the machine could not be reached (ssh drop) -> 255, retried. Default: common ssh errors. */
+  unreachablePattern?: string;
+  /** On wait's output: the job vanished without an exit code (reboot) -> 255. */
+  lostPattern?: string;
+  vars?: Record<string, string>;
+}
+
 export interface BoxConfig {
   name: string;
   /** ssh destination, e.g. user@192.0.2.10. */
@@ -802,6 +825,16 @@ export interface LoomConfig {
    */
   leases: { list?: string; listPattern?: string; extend?: string; marginMin: number; extendHours: number; machines: string[] };
   /**
+   * The "cli" transport (lib/transport-cli.ts): machines the harness reaches only through an external CLI that starts a
+   * detached job, waits for it and fetches its files (a lab CLI for leased machines is the example in
+   * templates/recipes/qwen4/).
+   * machines: per box name, the CLI's argv templates (CliMachine). waitChunkS: one `wait` call's timeout; the step's
+   * own timeoutS bounds the total. lockTimeoutMin: how long a step queues on the box's GPU lock before it gives up
+   * (exit 7, busy). fetchDir: where fetched files land (default <stateDir>/cli-fetch). Used only by recipes that name
+   * transport "cli", so nothing changes for a lane that does not.
+   */
+  cli: { machines: Record<string, CliMachine>; waitChunkS: number; lockTimeoutMin: number; fetchDir?: string };
+  /**
    * job_start box: on a safeRun box (scripts/box-run.mjs). maxQueuedPerLane (2; 0 off): a lane's queued runs per box
    * device, more are refused at once (exit 7) instead of flooding the queue. shortS (180): a run with timeoutS at or
    * under it goes ahead of longer ones of its priority until they age (gpuLocks.maxWaitMin). deepPreflight (on): before
@@ -1196,6 +1229,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
     claudeAgent: { autoCompactWindow: 200_000, ...(raw.claudeAgent ?? {}) },
     leases: { marginMin: 45, extendHours: 2, machines: [], ...(raw.leases ?? {}) },
+    cli: { machines: {}, waitChunkS: 600, lockTimeoutMin: 240, ...(raw.cli ?? {}), ...(raw.cli?.fetchDir ? { fetchDir: ex(raw.cli.fetchDir, stateDir) } : {}) },
     boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) }, fill: { enabled: false, idleMin: 2, items: [], ...(raw.boxRun?.fill ?? {}) } },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },

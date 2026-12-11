@@ -1,0 +1,138 @@
+{
+  "ref_parity_ok": true,
+  "ref_mismatches": [],
+  "case1_solo": {
+    "pass": 9,
+    "total": 9,
+    "ok": true,
+    "solo_tpp": {
+      "prose_t0": 2.789,
+      "code_t0": 3.293,
+      "math_t0": 4.806,
+      "tool_json_t0": 4.152,
+      "prose_t1": 1.827,
+      "code_t1": 3.786,
+      "math_t1": 3.604,
+      "ctx2k_t0": 4.25,
+      "ctx2k_t1": 3.393
+    }
+  },
+  "case2_join_leave_offsets": {
+    "pass": 12,
+    "total": 12,
+    "ok": true
+  },
+  "case3_ramp_1_2_4_2_1": {
+    "pass": 2,
+    "total": 2,
+    "ok": true
+  },
+  "case4_stagger_reverse_fuzz50": {
+    "pass": 133,
+    "total": 133,
+    "ok": true,
+    "fuzz_seeds": 50
+  },
+  "case5_cancel_and_slot_reuse": {
+    "pass": 9,
+    "total": 9,
+    "ok": true
+  },
+  "case6_state_and_acceptance_recovery": {
+    "ok": true,
+    "solo_tpp_before": 4.152,
+    "mtp4_tpp": 2.911,
+    "solo_tpp_after": 4.152,
+    "recovery_ratio": 1.0
+  },
+  "case7_prefix_reuse_cross_route": {
+    "pass": 4,
+    "total": 4,
+    "ok": true
+  },
+  "case8_long_context_chunks": {
+    "pass": 4,
+    "total": 4,
+    "ok": true,
+    "details": {
+      "long16k_solo": true,
+      "long20k_chunk_switch": true,
+      "long20k_joiner_exact": true,
+      "long32k_solo": true
+    }
+  },
+  "case9_features_vision_stop_boundaries": {
+    "pass": 20,
+    "total": 20,
+    "ok": true,
+    "failed": []
+  },
+  "case10_determinism_5x": {
+    "pass": 4,
+    "total": 4,
+    "ok": true,
+    "details": {
+      "solo_t0_5x": true,
+      "solo_t1_5x": true,
+      "conc4_mix_5x": true,
+      "switch_t1_5x": true
+    }
+  },
+  "cross_config_matrix": {
+    "pass": 83,
+    "total": 83,
+    "ok": true,
+    "details": {
+      "mtp_d0_c1": {
+        "ok": true,
+        "bad": []
+      },
+      "mtp_d3_c1": {
+        "ok": true,
+        "bad": []
+      },
+      "mtp_d3_c2": {
+        "ok": true,
+        "bad": []
+      },
+      "dfl_d7_c2": {
+        "ok": true,
+        "bad": []
+      },
+      "hyb_d0_c1": {
+        "ok": true,
+        "bad": []
+      },
+      "hyb_d3_c1": {
+        "ok": true,
+        "bad": []
+      },
+      "hyb_d3_c2": {
+        "ok": true,
+        "bad": []
+      },
+      "hyb_d7_c1": {
+        "ok": true,
+        "bad": []
+      },
+      "hyb_d7_c2": {
+        "ok": true,
+        "bad": []
+      },
+      "knobs_drafter_and_dlc": {
+        "ok": true,
+        "bad": []
+      }
+    }
+  },
+  "full_vocab_logit_probe": {
+    "skipped": false,
+    "n_probes": 20,
+    "mtp_eq_und": true,
+    "dfl_eq_und": true,
+    "hyb_eq_und": true,
+    "hyb_post_switch_eq_und": true,
+    "ok": true
+  },
+  "overall_pass": true
+}
