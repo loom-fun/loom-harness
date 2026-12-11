@@ -1,0 +1,40 @@
+{
+ "rows": {
+  "short_g": {
+   "base_mean": 100,
+   "cand_mean": 101.6,
+   "pair_pcts": [
+    1.5,
+    1.7,
+    1.6
+   ]
+  },
+  "2k_g": {
+   "base_mean": 90,
+   "cand_mean": 91.4,
+   "pair_pcts": [
+    1.4,
+    1.6,
+    1.5
+   ]
+  },
+  "code_g": {
+   "base_mean": 120,
+   "cand_mean": 121.8,
+   "pair_pcts": [
+    1.4,
+    1.5,
+    1.6
+   ]
+  },
+  "32k_g": {
+   "base_mean": 60,
+   "cand_mean": 58.2,
+   "pair_pcts": [
+    -3.1,
+    -2.9,
+    -3.0
+   ]
+  }
+ }
+}

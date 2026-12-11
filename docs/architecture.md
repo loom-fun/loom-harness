@@ -451,6 +451,33 @@ They are GPU lock names like any other, so lanes queue for them instead of claim
 job, whose end wakes them holding the lock), then holds a detached lock (lib/gpulock.ts detachHolder) for N minutes
 (default 240) or until `loom-pi gpu release NAME ID`; `loom-pi gpu status NAME` shows holder and queue. `lock
 --hold-min N` does the same without waiting. The lanes' system prompt says so.
+**The "cli" transport** (lib/transport-cli.ts, `cli.machines`; docs/submit.md). A loom_submit step for a machine the
+harness has no ssh box entry for (a leased Windows machine, say) runs through an external CLI that the config describes as
+argv templates: `start` (the step's command on stdin, a detached job named after the step's tag), `wait` (exits with
+the job's code, or `waitTimeoutRc` while it runs; `exitPattern` tells the job's exit from the CLI's own failure), `fetch`,
+`kill`, and `log` (the job's full log, fetched so every LOOM_PAIR line survives a long run). The step first queues on the
+machine's GPU lock (`gpuLocks.lockOnly`, at most `cli.lockTimeoutMin`, then exit 7 busy), holds it for the whole job and
+releases it after. A wait that fails on ssh is retried (the job runs on) three times before exit 255; a job still
+running at the step's `timeoutS` is killed (exit 124); a job that vanished is 255; missing configuration is 3. Why: lanes
+claimed these machines with hand-rolled lock directories and BUSY retries, and contention or ssh drops caused about
+20-25% of one project's failed jobs. A worked configuration is in templates/recipes/qwen4/.
+**Worked recipe** (templates/recipes/qwen4/, an example a project copies, not loaded by the harness): the qwen4 lanes'
+per-candidate ABBA wrappers as one parameterized bench adapter (`qwen4_abba.py`: discarded warm-up leg, fresh server per
+leg, the pinned perf.py and c4_steady.py rows, `LOOM_PAIR` per pair, `--offset` continuing ABBA across looks, `--replay`
+over recorded per-leg logs), a gate adapter (`qwen4_gate.py`: full50 routing gate and check_pkg as `LOOM_GATE`), a
+stage script (`stage.sh`: a commit's pkg/ and scripts/ over ssh or through a lab CLI, weights linked, cached by commit),
+`recipe.json` (a Linux box over boxjob as `default`, a Windows machine over cli as `windows`) and a README for writing
+another project's.
+**Shadow replay** (lib/shadow.ts, tools/submit-shadow.mjs): before a lane is switched to a recipe, the recipe's keep
+rule is replayed over the lane's own past A/B results without running anything and compared with what the lane decided
+by hand. Each `loom_note kind:lever` row names its evidence files; per-project converters (`--converters`, a module
+exporting `converters`: `pairs(json, file)`, `gate(json, file)`, `related(file)`; the qwen4 ones are in
+templates/recipes/qwen4/shadow-converters.mjs) turn a file into pairs or a gate result; the verdict is decide() plus the
+recipe's `keep` (every primary metric resolved better, nothing down more than `maxRegressPct`, required gates; a metric
+set without the recipe's primaries is judged on all its own metrics). The report counts agreement under that rule,
+under decide() alone and under the lanes' rule of thumb (every pair up), and lists every disagreement and every lever the
+rule would have left inconclusive, with its numbers. `recipeVerdict` is a local reading of docs/submit.md's verdict; the
+replay should call loom_submit's own verdict function once it exists.
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then

@@ -1,0 +1,21 @@
+{
+ "summary": {
+  "rows": {
+   "1x448": {
+    "stack_reps": [
+     180.0,
+     181.0,
+     180.5
+    ],
+    "cand_reps": [
+     186.0,
+     187.0,
+     186.2
+    ],
+    "stack_med_ms": 180.5,
+    "cand_med_ms": 186.2,
+    "speedup_pct": -3.1
+   }
+  }
+ }
+}
