@@ -317,7 +317,7 @@ message is pending for the worker; a completion it reported is not announced aga
 on the whole context, usually uncached after a long wait, so one long wait beats several short ones; the long-tool
 watchdog does not count a `job_status` wait.
 
-**A box's own GPU runner** (lib/boxrun.ts, scripts/box-run.mjs; `boxes[].safeRun: {bg, wait, locks, denyOnFault}`).
+**A box's own GPU runner** (lib/boxrun.ts, lib/transport-saferun.ts runBoxStep, wrapped by scripts/box-run.mjs; `boxes[].safeRun: {bg, wait, locks, denyOnFault}`).
 On a box that has its own runner (qwen38dual's safe-run on dualrig: per-device flocks, HALT, DENY, health checks), `job_start
 box: NAME` runs through it: a preflight without the GPU (not halted; the scripts the command runs exist and pass
 `bash -n` or `py_compile`), the box's queue (the harness GPU lock for the box, by `priority`; `loom-pi gpu status BOX`;
@@ -389,6 +389,30 @@ the queue has been empty for idleMin again, so real work preempts fill at a run 
 wake the agent (its row is in box-runs.jsonl) and it is not one of the agent's running jobs. Not lib/autofeed.ts: that
 makes loom_try candidates for the trial runner, which the box-run lanes do not use. Why: dualrig sat idle 15 h in 63
 gaps of 5 min or more with an empty queue, while 258 lane-hours waited on it at other times (opus §1.3, P4).
+
+**loom_submit** (docs/submit.md; off unless loom-distro.json `recipes` names a recipe: then the tool is shown, the
+limits section of the prompt says to use it, and the `loom-submit` runner job exists). The lane submits a candidate
+(`loom_submit {lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes?}`) and keeps working; everything else is
+code. The front (lib/submit.ts submitRecipe) is loom_try's: pause, idea and lead rules, the same-failure streak, repeat
+and no-op checks, then freeze (the work tree, or the given commit under the trial ref) and enqueue with `input.recipe`;
+trial-run.mjs skips such items and scripts/submit-run.mjs drains them (lib/pause.ts starts it only for recipe items).
+The runner (lib/submitrun.ts) runs the recipe's steps as StepRequests through a transport (lib/transport.ts: local on
+this machine under the local GPU lock; safeRun, the box-run path; boxjob, the box-job path with a script preflight; a
+CLI transport for machines driven by an external tool): stage on this machine (the champion once per commit and
+machine), build, check, a reject-only screen, the bench in looks with `{pairs}`/`{offset}` (lib/pairs.ts parses its
+`LOOM_PAIR` lines into decide()'s rounds; judgeLook keeps only when every primary metric is better), gates only for a
+keep (`LOOM_GATE` lines), a profile after a keep. A failed step goes through the failure table (lib/submitclass.ts):
+infra reruns the step up to `retries` (backoff `retryWaitS` x the retry), compile/runtime/test go to the lane with the
+first error and the tail, a halt is never retried; a failing bench, screen or gate is run once on the champion first
+to tell the change's fault from the machine's. Floors come from the A/A calibration keyed `box[:device]`
+(`loom-pi submit calibrate`), else `keep.noiseFloorPct` and the verdict says uncalibrated. lib/conclude.ts records like
+loom_try (variant and lever rows, a closed door on a reject, git.adopt and the champion with `measuredOn` on a keep, the
+recipe memory line, events) and writes `STATE/submit/tN/verdict.json`; the result reaches the lane through the usual
+result poll. Every step is a box-runs.jsonl row. `loom-pi submit status|list|calibrate`. Recipes are generic: machines
+and devices come from `boxes`, metric names from the recipe; examples live in templates/recipes/. Why: no lane used
+loom_try since 12-04; every candidate cycle was assembled by hand from job_start, copied wrapper scripts (the largest
+cause of failed jobs) and by-eye verdicts, and about 38% of lane requests were polling, fetching and launching that a
+recipe makes code (round-3 submit study).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

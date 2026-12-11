@@ -69,3 +69,17 @@ test("filling: the step's values, the box's vars, the env as K=V words; the cali
   assert.equal(calibrationKey({ box: "box1", device: "d1" }), "box1:d1");
   assert.equal(calibrationKey({ box: "local" }), "local");
 });
+
+test("the lane's limits section names loom_submit only when the workspace has recipes", async () => {
+  const { limitsSection } = await import("../lib/prompt.ts");
+  assert.doesNotMatch(limitsSection(cfgOf({}), {}), /loom_submit/);
+  assert.match(limitsSection(cfgOf({ recipes: { default: { bench: { cmd: "b" } }, long: { bench: { cmd: "c" } } } }), {}), /- Recipes: default, long\. A candidate a recipe covers goes through loom_submit .*job_start is for work no recipe covers/);
+});
+
+test("the shipped example recipe parses", async () => {
+  const fs = await import("node:fs");
+  const raw = JSON.parse(fs.readFileSync(new URL("../templates/recipes/local-example/recipe.json", import.meta.url), "utf-8"));
+  const r = parseRecipe(cfgOf(raw));
+  assert.ok("recipe" in r, JSON.stringify(r));
+  assert.deepEqual([r.recipe.transport, r.recipe.keep.requireGates], ["local", ["exact"]]);
+});

@@ -1,6 +1,6 @@
 ---
 name: loom-distro
-description: "How to use the loom-distro harness tools when optimizing a Loom model port (loom_try, loom_status, loom_note, loom_queue, loom_ask_user, loom_lead, loom_revert, loom_finish, clone_block, replace_range, loom_symbol, loom_map, job_start, companion). Use whenever optimizing kernels or running benchmarks in a workspace with loom-distro.json."
+description: "How to use the loom-distro harness tools when optimizing a Loom model port (loom_try, loom_submit, loom_status, loom_note, loom_queue, loom_ask_user, loom_lead, loom_revert, loom_finish, clone_block, replace_range, loom_symbol, loom_map, job_start, companion). Use whenever optimizing kernels or running benchmarks in a workspace with loom-distro.json."
 ---
 
 # Working with the harness
@@ -12,6 +12,14 @@ Loop: edit, `loom_try`, read the verdict, decide the next edit. `loom_try` compa
 champion, runs the cheapest checks first, and keeps a win or rejects with a one-line cause; your working
 tree is left as you wrote it (a snapshot is saved). `loom_status` shows where things stand. If a try is
 refused, someone else is using the GPU or memory is short: wait, do not work around it.
+
+With recipes (loom-distro.json `recipes`; the tool `loom_submit` is there and the limits section names them): a
+candidate a recipe covers goes through `loom_submit {lever, hypothesis, family}` (or `commit`), never through job_start
+runs you assemble yourself. It queues at once; the harness stages, builds, benches in pairs against the champion,
+gates, decides and records, and retries busy machines and dropped connections without you. You are woken with the
+verdict (deltas with CIs, gates), a failure of your change (compile, runtime, test: the relevant log lines; repair and
+submit again), or "unmeasured" after its retries (not a verdict: submit it again as is later). Keep 2-3 candidates
+queued. Use `job_start` for what no recipe covers: profiles you read, microbenchmarks, bisects.
 
 Write things down with `loom_note`: findings and gotchas, decisions with their reason, and a conclusion
 with a measured reason for every lever. These survive compaction; your reasoning does not. When asked for

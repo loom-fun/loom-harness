@@ -11,6 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { HARNESS_ROOT, type LoomConfig } from "./config.ts";
+import { submitRecipes } from "./recipe.ts";
 
 export interface PromptSections {
   preamble: string;
@@ -53,9 +54,17 @@ export function limitsSection(cfg: LoomConfig, floors: Record<string, number>): 
     `- Stack: parked exact changes are measured together once their estimates reach ${cfg.stack.triggerMdes}x the MDE.`,
     `- Lever goals: an opportunity bound of ${cfg.opportunity.goalPct}% or more is a queue goal, closed only with the trials that measured it.`,
     cfg.measure.guards.length ? `- Guards (not worse than): ${cfg.measure.guards.map((g) => `${g.name} ${g.marginPct}%`).join(", ")}; uncertain ones get up to ${cfg.measure.guardMaxPairs} pairs.` : "",
+    submitLine(cfg),
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/** With loom_submit recipes (docs/submit.md): the lane submits candidates instead of assembling runs by hand. */
+function submitLine(cfg: LoomConfig): string {
+  const names = Object.keys(submitRecipes(cfg));
+  if (!names.length) return "";
+  return `- Recipes: ${names.join(", ")}. A candidate a recipe covers goes through loom_submit (one call: the harness stages, builds, benches in pairs, gates, decides and records; infra failures are retried without you). Never assemble its stage, bench or gate runs with job_start; job_start is for work no recipe covers (profiles you read, microbenchmarks, bisects). Keep 2-3 candidates queued; the verdict wakes you.`;
 }
 
 /** The pieces of pi's options this touches (pi's BuildSystemPromptOptions). */

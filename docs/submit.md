@@ -1,14 +1,17 @@
 # loom_submit: agents reason, scripts run
 
-Status: contract fixed 2026-12-10 (this file and `lib/transport.ts`); implementation in progress. Plan and evidence:
-`~/.cache/improve-round3/PLAN-deterministic.md` (outside the repo).
+Status: implemented 2026-12-10 (core: `lib/recipe.ts`, `lib/submitrun.ts`, `lib/submitclass.ts`, `lib/pairs.ts`,
+`lib/conclude.ts`, transports `lib/transport*.ts`, runner `scripts/submit-run.mjs`). Off unless loom-distro.json has a
+recipe: with no recipe the tool is hidden and nothing changes.
 
-A lane proposes and edits; the harness runs everything else. `loom_submit` takes a committed candidate and runs the
-project's recipe: stage it on the box, build, screen, paired bench against the champion, gates, verdict, record. The
-lane is woken only with a verdict (kept, rejected, inconclusive), a failure of its own change (compile, runtime, test,
-with the relevant log lines), or "unmeasured" after the harness's own retries. Infra failures (ssh, busy box, thermal,
-the champion failing too) are retried by the harness and never wake the lane. `job_start` by hand stays for work no
-recipe covers.
+A lane proposes and edits; the harness runs everything else. `loom_submit` takes a candidate and runs the project's
+recipe: stage it, build, screen, paired bench against the champion, gates, verdict, record. The lane is woken only with
+a verdict (kept, rejected, inconclusive), a failure of its own change (compile, runtime, test, with the relevant log
+lines), or "unmeasured" after the harness's own retries. Infra failures (ssh, busy machine, heat, the champion failing
+too) are retried by the harness and never wake the lane. `job_start` by hand stays for work no recipe covers.
+
+Nothing in the core knows a machine, vendor, model or metric: machines and devices come from `boxes`, metric names from
+the recipe and from the bench's own output lines.
 
 ## The tool
 
@@ -16,65 +19,146 @@ recipe covers.
 loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? }
 ```
 
-- `commit`: the candidate (default: commit the work tree's changes as the candidate).
-- `recipe`: a key of `recipes` (default: `recipes.default`).
-- `env`: extra env knobs for the candidate arm only (knob-only candidates need no commit).
-- Several calls queue back to back; the lane should keep 2-3 candidates queued.
-- Refusals reuse loom_try's: a closed door, streak and family rules, a repeat of a measured candidate.
+- `commit`: the candidate (default: the work tree as it is now, snapshotted under `refs/loom-distro/trials/tN`; the tree
+  itself is untouched).
+- `recipe`: a key of `recipes` (default: `default`).
+- `env`: env knobs for the candidate arm, merged onto the champion's (`{candEnv}`; `null` removes one).
+- `pairs`: the most bench pairs (the recipe's looks below it, then it).
+- Several calls queue back to back (at most 4 in flight); the lane should keep 2-3 candidates queued.
+- Refusals reuse loom_try's: a pause, idea and lead rules, the same-failure streak, a repeat of a measured candidate
+  (same tree, env and recipe), a no-op against the champion. Matching closed doors are shown, as with loom_try.
+- The reply is at once ("t12 ...: queued for recipe default on box-a:gpu1"); the verdict arrives later as a message
+  "Result of t12: ...".
+- `loom-pi submit status` (in flight, latest verdicts), `loom-pi submit list` (recipes, whether each can run, calibrated
+  or not), `loom-pi submit calibrate [RECIPE] [--pairs N]`.
 
 ## Recipe (loom-distro.json `recipes`)
+
+Every key of `recipes` is a recipe by name except `enabled` and `file`, which stay the switches of the cross-project
+recipe memory (lib/recipes.ts).
 
 ```jsonc
 "recipes": {
   "default": {
     "transport": "boxjob",                 // local | safeRun | boxjob | cli; default: local without a box, safeRun when the box has safeRun, else boxjob
-    "box": "mybox", "device": null,        // a boxes[].name (none: this machine); device: one GPU of boxes[].devices
-    "stage":   "...",                      // laptop: put {commit} on the box at {candDir} (champion likewise, cached by commit)
+    "box": "box-a", "device": "gpu1",      // a boxes[].name (none: this machine); device: one GPU of boxes[].devices
+    "stage":   "...",                      // this machine: put {commit} at {candDir} (run for the champion too, once per commit)
     "candDir": "~/submit/{lane}/{commit}",
-    "check":   "...",                      // optional, laptop: CPU tests of the candidate; failure = compile class
-    "build":   "...",                      // optional, box: build {candDir}; failure = compile class
-    "screen":  { "cmd": "...", "pairs": 1 },          // optional, reject-only (lib/screen.ts)
-    "bench":   { "cmd": "...", "looks": [2, 4, 6], "metrics": ["decode_tps_short"], "primary": ["decode_tps_short"],
-                 "lowerIsBetter": [] },
-    "gates":   [ { "name": "full50", "cmd": "...", "timeoutS": 3600 } ],     // run only when the bench says keep
-    "profile": { "cmd": "..." },           // optional, run after a keep (attribution); output kept for the agent
-    "keep":    { "noiseFloorPct": 0.5, "maxRegressPct": 2, "requireGates": ["full50"] },
-    "retries": 2,
-    "timeoutS": { "stage": 600, "build": 1800, "screen": 900, "bench": 3600 }
+    "check":   "...",                      // optional, this machine: CPU tests of the candidate ({src}: its exported tree); failure = compile
+    "build":   "...",                      // optional, the recipe's machine: build {candDir} (champion once per commit); failure = compile
+    "screen":  { "cmd": "...", "pairs": 1, "barPct": 0.5, "slackPct": 1 },   // optional, reject-only (lib/screen.ts rule)
+    "bench":   { "cmd": "...", "looks": [3, 6, 10], "metrics": ["tok_s", "ttft_ms"], "primary": ["tok_s"],
+                 "lowerIsBetter": ["ttft_ms"] },
+    "gates":   [ { "name": "exact", "cmd": "...", "timeoutS": 3600 } ],     // run only when the bench says keep
+    "profile": { "cmd": "..." },           // optional, after a keep (attribution); its log is kept for the agent
+    "keep":    { "noiseFloorPct": 0.5, "maxRegressPct": 2, "requireGates": ["exact"] },
+    "retries": 2, "retryWaitS": 60,
+    "timeoutS": { "stage": 600, "build": 1800, "screen": 900, "bench": 3600 },
+    "outDir": "{candDir}/loom-out/{trial}-{step}"
   }
 }
 ```
 
-Placeholders: `{commit}` `{champion}` (champion commit) `{candDir}` `{championDir}` `{trial}` `{lane}` `{pairs}`
-`{offset}` (pairs already run, so ABBA order continues across looks) `{out}` (the step's output dir on the box) and
-the box's `vars` (`{python}`, `{venv}`, ...). `{candEnv}` expands to the candidate's env knobs as `K=V` words.
+Defaults: `looks` [3, 6, 10]; `primary` empty means every metric is primary; `requireGates` every gate; `retries` 2;
+`retryWaitS` 60 (x the retry number); `noiseFloorPct` 1; `maxRegressPct` 2. On the local transport `stage` defaults to
+`git archive {commit}` into `{candDir}` (default `STATE/submit/cands/{commit}`), so a bench alone is a recipe. A metric is
+higher-is-better unless `bench.lowerIsBetter` names it (no guessing from names). `loom-pi submit list` shows a recipe's
+problems: an unknown box, device, transport or placeholder, bad looks, a `requireGates` name that is no gate.
 
-## Output contracts
+Placeholders: `{commit}` `{champion}` (champion commit) `{candDir}` `{championDir}` `{trial}` `{lane}` (the workspace's
+tag) `{pairs}` `{offset}` (pairs already run, so ABBA order continues across looks) `{out}` (the step's output dir,
+`outDir`) `{candEnv}` and `{champEnv}` (the arms' env knobs as `K=V` words) `{src}` (check: the candidate's exported tree)
+`{workspace}` `{box}` `{device}` `{step}` and the box's `vars`. A control run on the champion fills the candidate's
+placeholders with the champion's.
+
+## Transports (lib/transport.ts)
+
+| Transport | Where | Lock | Notes |
+|---|---|---|---|
+| local | this machine, no ssh | the local GPU lock for bench, screen, gate, profile | exit 99 = halt (incident) |
+| safeRun | a box with `boxes[].safeRun` (lib/transport-saferun.ts; box-run.mjs wraps it) | the device's lock | preflight, detached run, HALT fault report and DENY |
+| boxjob | a box without its own runner (lib/transport-boxjob.ts; box-job.mjs wraps it) | the box hold, the device's GPU lock with gpuLocks.enabled | script preflight on the box first; exit 99 = halt |
+| cli | a machine driven by an external CLI (its own module) | a lock-only GPU lock | |
+
+Every step of every transport writes a `box-runs.jsonl` row (stage, check, build, screen, bench, gate, profile) with
+its wait and hold seconds and its `LOOM_PHASE` markers. Stage and check always run on this machine.
+
+## Output contracts (lib/pairs.ts)
 
 - **bench** prints one line per pair: `LOOM_PAIR {"order":"AB"|"BA","champion":{"metric":v,...},"candidate":{...}}`.
-  An adapter may produce these from a script's own summary file; the line is the contract.
+  Pair i of the whole bench (`{offset}` + i) runs AB when even, BA when odd; the verdict notes pairs out of order.
+  An adapter may produce these lines from a script's own summary file; the line is the contract.
 - **screen** prints the same `LOOM_PAIR` lines (fewer pairs).
-- **gates** print `LOOM_GATE {"name":"full50","pass":true,"detail":"83/83 ..."}`; no line = crash.
+- **gates** print `LOOM_GATE {"name":"exact","pass":true,"detail":"48/48"}`; no line = crash.
 - Any step may print `LOOM_PHASE NAME EPOCH_S` (lib/boxruns.ts).
 
-## Verdict
+## Write a recipe for your hardware
 
-`decide()` (lib/measure.ts) over the pairs, looks as in `bench.looks`; noise floor from calibration keyed by
-`box:device` (A/A runs), else `keep.noiseFloorPct` and the verdict says "uncalibrated". Keep needs: every primary
-metric's CI above the floor, no metric down more than `maxRegressPct`, every `requireGates` gate passing. Anything
-undecided after the last look is inconclusive and goes to the agent to judge.
+You need one bench script that runs both arms and prints `LOOM_PAIR` lines, and (optionally) gate scripts that print
+`LOOM_GATE` lines. The harness does the rest: staging, the champion's build, looks, the statistics, retries, records.
+
+A bench script takes the two builds, how many pairs and where to start:
+
+```bash
+#!/bin/bash
+# bench.sh CHAMPION_DIR CANDIDATE_DIR PAIRS OFFSET: one LOOM_PAIR line per pair, ABBA order from OFFSET.
+measure() { "$1/run_benchmark" --json | jq -c '{tok_s: .tokens_per_s, ttft_ms: .ttft_ms}'; }
+for ((i = $4; i < $4 + $3; i++)); do
+  if ((i % 2 == 0)); then o=AB; a=$(measure "$1"); b=$(measure "$2"); else o=BA; b=$(measure "$2"); a=$(measure "$1"); fi
+  echo "LOOM_PAIR {\"order\":\"$o\",\"champion\":$a,\"candidate\":$b}"
+done
+```
+
+A minimal recipe for one workstation GPU (no boxes; stage defaults to exporting each commit):
+
+```jsonc
+"recipes": {
+  "default": {
+    "build": "make -C {candDir}",
+    "bench": { "cmd": "bash {workspace}/bench.sh {championDir} {candDir} {pairs} {offset}", "primary": ["tok_s"],
+               "lowerIsBetter": ["ttft_ms"] },
+    "keep": { "noiseFloorPct": 1 }
+  }
+}
+```
+
+Then calibrate the machine once (`loom-pi submit calibrate`: the champion on both arms) so the floors are what it can
+resolve. A worked example with a gate is in `templates/recipes/local-example/`. Recipes for a particular project and
+lab (boxes, devices, adapters for existing scripts) live under `templates/recipes/<project>/`.
+
+## Verdict (lib/submitrun.ts judgeLook)
+
+`decide()` (lib/measure.ts) over the pairs after each look in `bench.looks` (99% at interim looks, 95% at the last);
+noise floors from the A/A calibration keyed by `box` or `box:device` (`loom-pi submit calibrate`), else
+`keep.noiseFloorPct` and the verdict says "uncalibrated".
+- keep: every primary metric better (its interval above the floor), then every `requireGates` gate passing;
+- rejected: a primary metric worse, or any metric down more than `maxRegressPct` with its interval below zero, or every
+  primary resolved with none better (noise), or the screen's best bound under its bar, or a gate failing (test);
+- inconclusive: still open after the last look: the lane judges.
 
 ## Failure classes (lib/submitclass.ts)
 
 | Class | Examples | Who acts |
 |---|---|---|
-| infra | ssh 255, box busy / lock timeout, thermal, timeout on the champion arm, a gate or bench that fails on the champion too, a script outside the change missing | harness retries (`retries`), then "unmeasured" |
-| compile | stage/check/build non-zero, preflight error on a changed file | agent repairs |
-| runtime | candidate arm crashes while the champion arm runs | agent repairs |
-| test | a gate fails | agent repairs or drops |
-| halt | box HALT (exit 99) | never retried; incident to the overseer |
+| infra | ssh 255 or a dropped connection, busy / lock timeout (7, 96, 97), anything on the champion's arm, a bench or gate that fails on the champion too, a preflight refusal of a script outside the change, the harness unable to run a step | the harness reruns the step (`retries`, `retryWaitS`), then "unmeasured" |
+| compile | stage/check/build non-zero or timed out, a dry run, a preflight refusal of a file the change touched | the lane repairs |
+| runtime | the candidate's bench, screen or gate crashes while the champion's control runs | the lane repairs |
+| test | a required gate says fail while it passes on the champion | the lane repairs or drops (a closed door is recorded) |
+| halt | exit 99 (halted the box), 98 (the box is halted), 95 (DENY) | never retried; an incident goes to the overseer |
 
-## Record
+A bench, screen or gate that fails on the candidate is run once on the champion (one A/A pair for a bench) before it is
+classified. The lane's message carries only the relevant lines: the first error with a little context and the tail.
 
-On every outcome: ledger and lever rows, a box-runs row per step; on reject a closed door; on keep the champion
-(state.json: commit, env, metrics, measuredOn `box:device`) and a recipe line for other projects.
+## Record (lib/conclude.ts)
+
+The same APIs loom_try uses: a variant row (stages, rounds, metrics, verdict, conditions: hash, box, device, recipe,
+measuredOn), a lever row (kept, rejected, inconclusive; open for a compile or runtime failure; none when unmeasured), a
+closed door on a reject, and on a keep the champion commit (`git.adopt`), state.json's champion (commit, env, metrics,
+measuredOn `box[:device]`) and a line in the cross-project recipe memory when it is on. Events: kept, result, infra.
+Each submission's directory `STATE/submit/tN/` holds its step logs, the profile log after a keep and a one-line
+`verdict.json` (status, class, why, measuredOn, uncalibrated, pairs, retries, per-metric deltas with CIs, gates) for
+overseers. A candidate frozen on an older champion is rebased onto the current one first (loom_try's
+rebaseOntoChampion), or fails with what to take from the champion.
+
+Left out of v1 on purpose (loom_try has them): the stack of small exact changes, promotion batches, warm A/B, the kernel
+proxy, mechanism checks, needs-user rules, trial spread.
