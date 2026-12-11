@@ -17,6 +17,7 @@ import { track as findTrack, trackOf } from "../lib/tracks.ts";
 import { defaultRunner } from "../lib/exec.ts";
 import { JobStore } from "../lib/jobs.ts";
 import { Ledger } from "../lib/ledger.ts";
+import { analyseLever, leverAdvice } from "../lib/levernotes.ts";
 import { getTrace } from "../lib/shared.ts";
 import { withFeature } from "../lib/features.ts";
 
@@ -130,7 +131,11 @@ export default function (piBase: ExtensionAPI) {
       const m = store.start({ name: jobName, cmd: `node --disable-warning=ExperimentalWarning "${ROOT}/scripts/companion-run.mjs" "${reqFile}"`, cwd: w.workspace });
       ledger.append({ kind: "consult", label: `${c.name}:${c.model}${t ? `@${t.name}` : ""}`, text: String(p.task).slice(0, 300), evidence: prep.file, verdict: "started" });
       getTrace()?.emit("companion", { name: c.name, model: c.model, effort: c.effort, id: prep.id, background: true, pid: m.pid, ...(t ? { track: t.name } : {}) });
-      return text(`The implementer (${c.model}${c.effort ? ` ${c.effort}` : ""}) is working on it${on} in the background (job ${jobName}, up to ${Math.round(c.timeoutS / 60)} min). Its report will arrive as a message and is saved to ${prep.file}. Until then that tree is its own: give work on another track, do GPU-free analysis, or end your turn; do not poll.`, { job: jobName, id: prep.id, ...(t ? { track: t.name } : {}) });
+      // Before the build: the brief's closed doors, roof and lever rules (lib/levernotes.ts). Advice only; it has started.
+      const wl = new Ledger(w.ledgerPath);
+      const lp = { text: String(p.task), outcome: "open" } as const;
+      const advice = leverAdvice(w, wl, lp, analyseLever(w, wl, lp), { proposal: true, unknownRoof: false });
+      return text(`The implementer (${c.model}${c.effort ? ` ${c.effort}` : ""}) is working on it${on} in the background (job ${jobName}, up to ${Math.round(c.timeoutS / 60)} min). Its report will arrive as a message and is saved to ${prep.file}. Until then that tree is its own: give work on another track, do GPU-free analysis, or end your turn; do not poll.${advice.length ? `\nBefore it builds (advice; stop it with job_stop ${jobName} if this changes your mind):\n${advice.join("\n")}` : ""}`, { job: jobName, id: prep.id, ...(t ? { track: t.name } : {}) });
     },
   });
 

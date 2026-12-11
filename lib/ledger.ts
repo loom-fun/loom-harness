@@ -113,6 +113,13 @@ export interface LedgerEntry {
   supersedes?: string;
   lever?: string;
   outcome?: Outcome;
+  /** Lever notes (lib/levernotes.ts): family keys (@kernel stems, lever:prefix), source class, the target's
+   * %-of-roof when recorded, the stage it died at, and the end-to-end gain of a keep, percent. */
+  family?: string[];
+  sourceClass?: string;
+  roofPct?: number;
+  stage?: string;
+  gainPct?: number;
   reason?: string;
   evidence?: string;
   text?: string;

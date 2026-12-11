@@ -213,7 +213,18 @@ export interface NoteParams {
   metric?: string;
   /** The artifact backing a quality claim, hashed (lib/evidence.ts). */
   artifact?: { path: string; sha256: string; bytes: number };
+  /** Lever and idea notes (lib/levernotes.ts): family keys, source class, %-of-roof, new-mechanism paragraph, stage, gain. */
+  family?: string[];
+  sourceClass?: string;
+  roofPct?: number;
+  mechanism?: string;
+  stage?: string;
+  gainPct?: number;
 }
+
+/** The lever-note fields a row keeps, when set. */
+const leverFields = (p: NoteParams) =>
+  Object.fromEntries(Object.entries({ family: p.family, sourceClass: p.sourceClass, roofPct: p.roofPct, mechanism: p.mechanism, stage: p.stage, gainPct: p.gainPct }).filter(([, v]) => v !== undefined));
 
 const MAX_NOTE = 1200;
 const MAX_HANDOFF = 3000;
@@ -227,7 +238,7 @@ export function recordNote(ledger: Ledger, p: NoteParams): LedgerEntry {
     if ((outcome === "kept" || outcome === "rejected") && text.length < 10) {
       throw new Error(`a ${outcome} lever needs a measured reason in \`text\` (what number or failure decided it)`);
     }
-    return ledger.append({ kind: "lever", lever: p.lever, outcome, reason: text || undefined, evidence: p.evidence, ...(p.artifact ? { artifact: p.artifact } : {}) });
+    return ledger.append({ kind: "lever", lever: p.lever, outcome, reason: text || undefined, evidence: p.evidence, ...(p.artifact ? { artifact: p.artifact } : {}), ...leverFields(p) });
   }
   if (!text) throw new Error("`text` is required");
   if (p.kind === "ceiling" && (!p.target || !(typeof p.ceilingPct === "number" && p.ceilingPct > 0 && p.ceilingPct <= 150) || !p.evidence)) {
@@ -235,7 +246,7 @@ export function recordNote(ledger: Ledger, p: NoteParams): LedgerEntry {
   }
   const max = p.kind === "handoff" ? MAX_HANDOFF : MAX_NOTE;
   if (text.length > max) throw new Error(`${p.kind} notes are limited to ${max} characters (got ${text.length}); say it shorter`);
-  return ledger.append({ kind: "note", noteKind: p.kind, text, evidence: p.evidence, supersedes: p.supersedes, lever: p.lever, ...(p.target ? { target: p.target } : {}), ...(p.kind === "ceiling" ? { ceilingPct: p.ceilingPct } : {}), ...(p.expectedGainPct !== undefined ? { expectedGain: { metric: p.metric ?? "dec_tps", pct: p.expectedGainPct } } : {}), ...(p.artifact ? { artifact: p.artifact } : {}) });
+  return ledger.append({ kind: "note", noteKind: p.kind, text, evidence: p.evidence, supersedes: p.supersedes, lever: p.lever, ...(p.target ? { target: p.target } : {}), ...(p.kind === "ceiling" ? { ceilingPct: p.ceilingPct } : {}), ...(p.expectedGainPct !== undefined ? { expectedGain: { metric: p.metric ?? "dec_tps", pct: p.expectedGainPct } } : {}), ...(p.artifact ? { artifact: p.artifact } : {}), ...(p.kind === "idea" ? leverFields(p) : {}) });
 }
 
 /* ------------------------------------------------------------------------------------------ */

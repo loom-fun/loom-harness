@@ -39,6 +39,16 @@ export interface ClosedDoor {
   mechanism?: string;
   /** What was held fixed when the door closed (closedDoors.conditions): the SDK and the champion's related knobs. */
   held?: { sdk?: string; env: Record<string, string> };
+  /** Doors from lever notes or REJECTED.md (lib/levernotes.ts): where it came from, its family keys, the stage it
+   * died at, the effect (with CI when given), the target's %-of-roof, and the note's labelled lines. */
+  from?: "note" | "rejected-md";
+  familyKeys?: string[];
+  stage?: string;
+  effect?: string;
+  roofPct?: number;
+  heldFixed?: string;
+  negatives?: string;
+  disproof?: string;
 }
 
 /** The conditions now, to compare with a door's `held`. */
