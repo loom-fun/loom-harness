@@ -16,13 +16,15 @@ the recipe and from the bench's own output lines.
 ## The tool
 
 ```
-loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? }
+loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, primary?, notes? }
 ```
 
 - `commit`: the candidate (default: the work tree as it is now, snapshotted under `refs/loom-distro/trials/tN`; the tree
   itself is untouched).
 - `recipe`: a key of `submit.recipes` (default: `default`).
 - `env`: env knobs for the candidate arm, merged onto the champion's (`{candEnv}`; `null` removes one).
+- `primary`: the metrics this lever targets, judged instead of the recipe's primary ones (a prefill lever on the
+  prefill rows); names must be among `bench.metrics`.
 - `pairs`: the most bench pairs (the recipe's looks below it, then it).
 - Several calls queue back to back (at most 4 in flight); the lane should keep 2-3 candidates queued.
 - Refusals reuse loom_try's: a pause, idea and lead rules, the same-failure streak, a repeat of a measured candidate
@@ -147,7 +149,9 @@ noise floors from the A/A calibration keyed by `box` or `box:device` (`loom-pi s
 - rejected: a primary metric worse, or a confident regression of any metric (its interval's best end beyond
   `-maxRegressPct`; one noisy row never vetoes), or every primary resolved but not all better (noise), or the
   screen's best bound under its bar, or a required gate failing (test);
-- inconclusive: still open after the last look: the lane judges.
+- inconclusive: still open after the last look, or a gain the machine cannot resolve: a primary flat against a
+  calibrated floor above `keep.noiseFloorPct` with its estimate up and a worthwhile gain still inside its interval
+  (the floor is the box's resolution, not the smallest gain worth keeping): the lane judges from the numbers.
 
 ## Failure classes (lib/submitclass.ts)
 

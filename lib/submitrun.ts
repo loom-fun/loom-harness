@@ -68,7 +68,8 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   const parsed = parseRecipe(cfg, input.recipe ?? "default");
   const base: Omit<SubmitOutcome, "status" | "why"> = { rounds: [], gates: [], steps, retries: 0, uncalibrated: false, champion: { label: "?", commit: "" }, commit: frozen.commit, recipe: input.recipe ?? "default", measuredOn: "?", resultDir: dir };
   if ("errors" in parsed) return { ...base, status: "unmeasured", cls: "infra", why: `the recipe cannot run: ${parsed.errors.join("; ")}` };
-  const r = parsed.recipe;
+  // A lever judged on what it targets (loom_submit primary), else on the recipe's primary metrics.
+  const r = input.primary?.length ? { ...parsed.recipe, bench: { ...parsed.recipe.bench, primary: input.primary } } : parsed.recipe;
   const measuredOn = calibrationKey(r);
   // The champion: state.json's, else the commit the candidate was frozen on (the first submission in a workspace).
   const champState = readState(cfg.stateDir).champion;

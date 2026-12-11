@@ -35,7 +35,8 @@ export interface LookJudgment {
 /**
  * What the pairs so far say (pure). Keep needs every primary metric better (its interval above the floor); a primary
  * worse, or any metric confidently down more than maxRegressPct, rejects; every primary resolved but
- * not all better rejects as noise; anything open continues to the next look, and is inconclusive after the last.
+ * not all better rejects as noise, unless the machine cannot resolve a gain worth keeping (its calibrated floor is above
+ * keep.noiseFloorPct and the estimate is up); anything open continues to the next look, and is inconclusive after the last.
  * maxRegressPct vetoes only a confident regression (the interval's best end below -maxRegressPct), never one noisy row.
  */
 export function judgeLook(rounds: Round[], cfg: LoomConfig, r: Recipe, floors: Record<string, number>, last: boolean): LookJudgment {
@@ -56,6 +57,12 @@ export function judgeLook(rounds: Round[], cfg: LoomConfig, r: Recipe, floors: R
   if (pc.every(([, c]) => c.verdict === "better")) return { state: "keep", decided: all, why: pc.map(([k, c]) => `${k} ${fmtPct(c.deltaPct)} [${fmtPct(c.ciLowPct)}, ${fmtPct(c.ciHighPct)}]`).join(", ") };
   const open = pc.find(([, c]) => c.verdict === "inconclusive");
   if (open) return { state: last ? "inconclusive" : "continue", decided: all, why: p.reason };
+  // A flat primary whose floor is the machine's resolution (calibrated above keep.noiseFloorPct), with the estimate up and
+  // a worthwhile gain still inside its interval, is not resolved: more pairs, else the agent judges from the numbers.
+  // (The pilot's first verdict rejected +2.1% [-1.5, +5.7] on a 4.5% calibrated floor as "no gain".)
+  const best = (k: string, c: Decided["comparisons"][string]) => oriented(k, up(k) ? c.ciHighPct : c.ciLowPct);
+  const unresolved = pc.filter(([k, c]) => c.verdict === "noise" && (floors[k] ?? 0) > r.keep.noiseFloorPct && oriented(k, c.deltaPct) > 0 && best(k, c) > r.keep.noiseFloorPct);
+  if (unresolved.length) return { state: last ? "inconclusive" : "continue", decided: all, why: `not resolvable on this machine: ${unresolved.map(([k, c]) => `${k} ${fmtPct(c.deltaPct)} [${fmtPct(c.ciLowPct)}, ${fmtPct(c.ciHighPct)}] inside its ${floors[k]}% floor`).join(", ")}` };
   const flat = pc.filter(([, c]) => c.verdict === "noise").map(([k, c]) => `${k} ${fmtPct(c.deltaPct)}`);
   const won = pc.filter(([, c]) => c.verdict === "better").map(([k, c]) => `${k} ${fmtPct(c.deltaPct)}`);
   return { state: "noise", decided: all, why: won.length ? `not every primary metric gained: ${flat.join(", ")} (${won.join(", ")} did)` : `no gain beyond the floor on ${flat.join(", ")}` };

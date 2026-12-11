@@ -46,3 +46,17 @@ test("a metric missing from a pair is ignored for that pair, not a failure", () 
   assert.equal(j.decided.comparisons.lat_ms.pairs, 3);
   assert.equal(j.decided.comparisons.tok_s.pairs, 4);
 });
+
+test("a gain the machine cannot resolve (calibrated floor above keep.noiseFloorPct) is not a reject: more pairs, then the agent", () => {
+  const floors = { tok_s: 4.5 };
+  // An interval wider than the floor is open anyway; one inside the floor with the estimate up is the case here.
+  assert.equal(judgeLook(rounds([5.5, -1.2, 2.1]), cfg, recipe, floors, true).state, "inconclusive");
+  const up2 = rounds([2.0, 2.5, 1.8]);
+  assert.equal(judgeLook(up2, cfg, recipe, floors, false).state, "continue");
+  const j = judgeLook(up2, cfg, recipe, floors, true);
+  assert.equal(j.state, "inconclusive");
+  assert.match(j.why, /^not resolvable on this machine: tok_s \+2\.\d\d% .* inside its 4\.5% floor/);
+  // No sign of a gain (estimate down): still a reject as noise; the uncalibrated floor rule is unchanged.
+  assert.equal(judgeLook(rounds([-1.5, 1.0, -1.2]), cfg, recipe, floors, true).state, "noise");
+  assert.equal(judgeLook(rounds([0.01, -0.01, 0.0]), cfg, recipe, {}, true).state, "noise");
+});

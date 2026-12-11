@@ -163,6 +163,9 @@ export async function submitRecipe(d: SubmitRecipeDeps, input: TryInput & { reci
   const parsed = parseRecipe(d.cfg, input.recipe);
   if ("errors" in parsed) return { kind: "refused", text: `Not submitted: ${parsed.errors.join("; ")}.` };
   if (parsed.recipe.kind !== "bench") return { kind: "refused", text: `Not submitted: recipe ${input.recipe} is a ${parsed.recipe.kind} recipe; loom_submit runs bench recipes${parsed.recipe.kind === "shootout" ? " (use loom_shootout)" : ""}.` };
+  const known = parsed.recipe.bench.metrics;
+  const unknown = (input.primary ?? []).filter((m) => known.length && !known.includes(m));
+  if (unknown.length) return { kind: "refused", text: `Not submitted: primary ${unknown.join(", ")} is not a metric of recipe ${input.recipe} (${known.join(", ")}).` };
   input = withChampionEnv(d.cfg.stateDir, d.ledger, input) as TryInput & { recipe: string };
   const paused = holdsWork(d.cfg.stateDir);
   if (paused) return { kind: "refused", text: `Not submitted: ${pausedText(paused)}. Nothing was changed; end your turn.` };

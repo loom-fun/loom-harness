@@ -81,12 +81,12 @@ const BOX_RECIPE = {
 
 const boxWs = (recipe: Record<string, unknown> = BOX_RECIPE) => workspace(recipe, { boxes: [{ name: "box-a", host: "u@box-a" }] });
 
-async function submitAndRun(w: W, box: ReturnType<typeof fakeBox>, o: { lever?: string; edit?: string; now?: () => number } = {}) {
+async function submitAndRun(w: W, box: ReturnType<typeof fakeBox>, o: { lever?: string; edit?: string; now?: () => number; primary?: string[] } = {}) {
   await loadTransports();
   fs.writeFileSync(path.join(w.ws, "src", "k.txt"), o.edit ?? "v2\n");
   sh(w.ws, "git add -A && git -c user.name=t -c user.email=t@t commit -qm cand");
   const head = sh(w.ws, "git rev-parse HEAD");
-  const sub = await submitRecipe({ cfg: w.cfg, ledger: w.ledger, git: w.git, run: defaultRunner, startRunner: () => {} }, { lever: o.lever ?? "tile 128", hypothesis: "fewer passes", family: "tiling", recipe: "default" }, head);
+  const sub = await submitRecipe({ cfg: w.cfg, ledger: w.ledger, git: w.git, run: defaultRunner, startRunner: () => {} }, { lever: o.lever ?? "tile 128", hypothesis: "fewer passes", family: "tiling", recipe: "default", ...(o.primary ? { primary: o.primary } : {}) }, head);
   assert.equal(sub.kind, "queued", sub.text);
   const item = takeNext(w.cfg.stateDir, process.pid, (it) => !!it.input.recipe)!;
   const sleeps: number[] = [];
@@ -135,6 +135,23 @@ test("reject: a worse primary ends at the first look; no gate runs; a closed doo
   assert.equal(readClosedDoors(w.cfg).at(-1)!.lever, "tile 128");
   assert.equal(readState(w.cfg.stateDir).champion, undefined, "champion unchanged");
   assert.match(w.ledger.query({ kind: "variant" }).at(-1)!.verdict!, /^worse: /);
+});
+
+test("primary: a lever is judged on the metrics it targets; a metric the recipe does not measure is refused", async () => {
+  // m_tps (the recipe's primary) is flat; lat_ms (lower is better) is 3% lower in every pair.
+  const latPairs = (n: number, offset: number) =>
+    Array.from({ length: n }, (_, k) => `LOOM_PAIR ${JSON.stringify({ order: (offset + k) % 2 ? "BA" : "AB", champion: { m_tps: 100, lat_ms: 10 + k * 0.01 }, candidate: { m_tps: 100, lat_ms: (10 + k * 0.01) * 0.97 } })}`).join("\n");
+  const recipe = { ...BOX_RECIPE, bench: { ...BOX_RECIPE.bench, lowerIsBetter: ["lat_ms"] } };
+  const answer = (c: Call): Answer => (c.step === "bench" ? { rc: 0, tail: latPairs(c.pairs, c.offset) } : c.step === "gate" ? passGate(c) : { rc: 0, tail: "" });
+  const flat = await submitAndRun(boxWs(recipe), fakeBox(answer));
+  assert.notEqual(flat.status, "kept", "judged on m_tps, which did not move");
+  const w = boxWs(recipe);
+  const lat = await submitAndRun(w, fakeBox(answer), { primary: ["lat_ms"] });
+  assert.equal(lat.status, "kept", lat.summary);
+  fs.writeFileSync(path.join(w.ws, "src", "k.txt"), "v9\n");
+  const bad = await submitRecipe({ cfg: w.cfg, ledger: w.ledger, git: w.git, run: defaultRunner, startRunner: () => {} }, { lever: "x", hypothesis: "y", family: "z", recipe: "default", primary: ["ttft_ms"] });
+  assert.equal(bad.kind, "refused");
+  assert.match(bad.text, /primary ttft_ms is not a metric of recipe default \(m_tps, lat_ms\)/);
 });
 
 test("inconclusive: undecided after the last look; the looks continue the ABBA offset; the lane judges", async () => {

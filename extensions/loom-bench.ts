@@ -199,6 +199,7 @@ export default function (piBase: ExtensionAPI) {
       recipe: Type.Optional(Type.String({ description: "A key of submit.recipes (default: default)" })),
       env: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "Env knobs for the candidate arm, merged onto the champion's: only what this candidate changes (null removes one)" })),
       pairs: Type.Optional(Type.Number({ description: "The most bench pairs to run (default: the recipe's looks)" })),
+      primary: Type.Optional(Type.Array(Type.String(), { description: "The metrics this lever targets, judged instead of the recipe's primary ones (e.g. the prefill rows for a prefill lever); names from the recipe's bench metrics" })),
       notes: Type.Optional(Type.String({ description: "Anything to keep with the result" })),
     }),
     async execute(_id, p: any) {
@@ -206,7 +207,7 @@ export default function (piBase: ExtensionAPI) {
       const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
       const sub = await submitRecipe(
         { cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) },
-        { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe: p.recipe ?? "default", env: p.env, ...(p.pairs ? { pairs: Math.max(3, Math.round(p.pairs)) } : {}), ...(p.notes ? { notes: p.notes } : {}) },
+        { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe: p.recipe ?? "default", env: p.env, ...(p.pairs ? { pairs: Math.max(3, Math.round(p.pairs)) } : {}), ...(p.primary?.length ? { primary: p.primary } : {}), ...(p.notes ? { notes: p.notes } : {}) },
         p.commit,
       );
       getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe: p.recipe ?? "default" });
