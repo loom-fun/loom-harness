@@ -2,7 +2,7 @@
  * DevLab Always-Full Campaign Policy (P0 > P1 > P2 > P3), Refill Planner, and
  * Morning Report Generator with E7 self-discovery vs lead-fed per-GPU-hour breakdown.
  */
-import type { DevlabConfig } from "./config.ts";
+import { type DevlabConfig, type DevlabLaneCfg, defaultDevlabDevice, defaultDevlabLane, devlabLaneRole } from "./config.ts";
 import { canDispatchDevlab, devlabCapWindowPt, effectiveDevlabCaps, type DevlabRunRecord } from "./devlab.ts";
 import { isLaneDevlabAllowed, loadDiversionPolicy, type DiversionPolicy } from "./lanediversion.ts";
 
@@ -20,16 +20,18 @@ export interface DevlabPendingItem {
   id: string;
   jobClass: DevlabJobClass;
   source?: "own" | "lead" | "sweep";
-  lane?: "inkling2" | "qwen38" | "qwen4";
-  device?: "strix" | "r9700";
+  /** A devlab.lanes name; none: the first primary lane. */
+  lane?: string;
+  /** A devlab.devices name; none: the default device. */
+  device?: string;
   kind?: string;
   card?: string;       // must be 40-char SHA pinned before dispatch
   baseCard?: string;   // must be 40-char SHA pinned before dispatch
   label?: string;
 }
 
-/** Reserved DevLab running job floor for qwen38 whenever qwen38 has pending work (fair-share rule). */
-export function reservedQwenSlotsForWindow(win: "overnight" | "morning" | "rush"): number {
+/** Reserved DevLab running job floor for the shared lanes whenever they have pending work (fair-share rule). */
+export function reservedSharedSlotsForWindow(win: "overnight" | "morning" | "rush"): number {
   if (win === "overnight") return 2; // guaranteed floor of 2 (cap 4+4 when both lanes active)
   if (win === "morning") return 1;   // guaranteed floor of 1 (cap 3+3 when both lanes active)
   return 0;                          // rush: P0 only!
@@ -44,12 +46,12 @@ export function halfWindowCapForLane(
   return Math.max(1, Math.floor(maxRunningJobs / 2)); // overnight 4 of 8; morning 3 of 6
 }
 
-/** Highest-value Qwen jobs first: base-profile-hal > qwen-aa-cal-* > default-sampling-gates. */
-function qwenPriorityScore(item: DevlabPendingItem): number {
+/** A shared or priority lane's job rank within its class: its labelRank substrings, then gates > profile > the rest. */
+function laneJobScore(item: DevlabPendingItem, lane: DevlabLaneCfg | undefined): number {
   const lbl = String(item.label || item.id || "").toLowerCase();
-  if (lbl.includes("base-profile-hal")) return 30;
-  if (lbl.includes("qwen-aa-cal")) return 25;
-  if (lbl.includes("default-sampling-gates")) return 20;
+  for (const [sub, score] of Object.entries(lane?.labelRank ?? {}).sort((a, b) => b[1] - a[1])) {
+    if (lbl.includes(sub.toLowerCase())) return score;
+  }
   if (item.kind === "gates") return 15;
   if (item.kind === "profile") return 10;
   return 5;
@@ -67,6 +69,14 @@ export function allowedClassesInWindow(win: "overnight" | "morning" | "rush"): S
   return new Set(["P0", "CAL", "P1", "P2", "P3"]);
 }
 
+/** One PR's worth of jobs: one class, lane and device. */
+export interface DevlabBatch {
+  jobClass: DevlabJobClass;
+  lane?: string;
+  device?: string;
+  items: DevlabPendingItem[];
+}
+
 /**
  * Always-full refill planner (called every 3-5 min by the shared poller).
  * Computes remaining headroom under the active PT window cap (with pool-2 ceiling & courtesy backoff),
@@ -74,7 +84,7 @@ export function allowedClassesInWindow(win: "overnight" | "morning" | "rush"): S
  * and groups them into PR batches of <= 3 jobs per PR.
  */
 export function planRefillBatches(
-  cfg: Pick<DevlabConfig, "poolSize" | "overnightCaps" | "morningCaps" | "rushCaps" | "maxJobsPerPr">,
+  cfg: Pick<DevlabConfig, "poolSize" | "overnightCaps" | "morningCaps" | "rushCaps" | "maxJobsPerPr"> & Partial<Pick<DevlabConfig, "lanes" | "devices">>,
   activeRuns: DevlabRunRecord[],
   pending: DevlabPendingItem[],
   nowMs: number,
@@ -85,17 +95,20 @@ export function planRefillBatches(
   caps: { maxRunningJobs: number; maxQueuedJobs: number; poolCeiling: number; courtesyBackoff: number };
   runningJobs: number;
   queuedJobs: number;
-  qwenActiveJobs: number;
-  qwenReservedSlots: number;
+  sharedActiveJobs: number;
+  sharedReservedSlots: number;
   slotsToFill: number;
-  batches: Array<{ jobClass: DevlabJobClass; lane: "inkling2" | "qwen38" | "qwen4"; device?: "strix" | "r9700"; items: DevlabPendingItem[] }>;
+  batches: DevlabBatch[];
   deferredIds: string[];
 } {
   const policy = diversionPolicy || loadDiversionPolicy();
   const caps = effectiveDevlabCaps(cfg, nowMs, foreignStrixQueued);
   const allowed = allowedClassesInWindow(caps.window);
   const capCheck = canDispatchDevlab(activeRuns, 1, caps.maxRunningJobs, caps.maxQueuedJobs);
-  const qwenReservedSlots = reservedQwenSlotsForWindow(caps.window);
+  const lanes = cfg.lanes ?? {};
+  const role = (lane: string | undefined) => devlabLaneRole(lanes, lane);
+  const homeLane = defaultDevlabLane(lanes);
+  const sharedReserved = reservedSharedSlotsForWindow(caps.window);
   const halfCap = halfWindowCapForLane(caps.window, caps.maxRunningJobs);
 
   const isActiveRun = (r: DevlabRunRecord) =>
@@ -115,43 +128,43 @@ export function planRefillBatches(
       ? Math.max(0, r.liveQueuedJobs)
       : (r.status === "queued" ? Math.max(0, r.jobCount || 1) : 0);
 
-  let qwenRunningJobs = 0, qwenQueuedJobs = 0, qwenActiveJobs = 0;
-  let inkRunningJobs = 0, inkQueuedJobs = 0, inkActiveJobs = 0;
+  let sharedRunning = 0, sharedQueued = 0, sharedActive = 0;
+  let primRunning = 0, primQueued = 0, primActive = 0;
   for (const r of activeRuns.filter(isActiveRun)) {
-    const isQ = r.workspace === "qwen38";
+    const isShared = role(r.workspace) === "shared";
     const rj = runLiveRunning(r);
     const qj = runLiveQueued(r);
     const aj = runJobCount(r);
-    if (isQ) { qwenRunningJobs += rj; qwenQueuedJobs += qj; qwenActiveJobs += aj; }
-    else { inkRunningJobs += rj; inkQueuedJobs += qj; inkActiveJobs += aj; }
+    if (isShared) { sharedRunning += rj; sharedQueued += qj; sharedActive += aj; }
+    else { primRunning += rj; primQueued += qj; primActive += aj; }
   }
 
   const freeQueueSlots = Math.max(0, caps.maxQueuedJobs - capCheck.queuedJobs);
   const freeTotalSlots = Math.max(0, caps.maxRunningJobs + Math.max(0, caps.maxQueuedJobs - caps.maxRunningJobs) - capCheck.activeJobs);
   const slotsToFill = Math.min(freeQueueSlots, Math.max(freeTotalSlots, caps.maxRunningJobs - capCheck.runningJobs));
 
-  const qwenHasPending = pending.some((x) => x.lane === "qwen38") || qwenQueuedJobs > 0;
-  const inkHasPending = pending.some((x) => (x.lane || "inkling2") !== "qwen38") || inkQueuedJobs > 0;
-  const bothLanesHaveWork = qwenHasPending && inkHasPending;
+  const sharedHasPending = pending.some((x) => role(x.lane) === "shared") || sharedQueued > 0;
+  const primHasPending = pending.some((x) => role(x.lane) !== "shared") || primQueued > 0;
+  const bothLanesHaveWork = sharedHasPending && primHasPending;
 
-  // Symmetric fair-share hold-back (counts JOBS, never PRs!):
-  //  - Hold back Inkling non-P0 when qwen38 is queued with 0 live running jobs OR Inkling is already at halfCap while both lanes have work.
-  //  - Hold back Qwen38 non-P0 when Inkling has pending/queued work AND (qwen38 already >= halfCap OR (qwen38 >= qwenReservedSlots && Inkling running < halfCap))!
-  const holdBackInkNonP0 =
-    (qwenQueuedJobs > 0 && qwenRunningJobs === 0)
-    || (bothLanesHaveWork && inkActiveJobs >= halfCap);
-  const holdBackQwenNonP0 =
+  // Symmetric fair-share hold-back (counts JOBS, never PRs!); "prim" counts every lane that is not shared:
+  //  - Hold back primary non-P0 when shared work is queued with 0 live running jobs OR the rest is already at halfCap while both have work.
+  //  - Hold back shared non-P0 when the rest has pending/queued work AND (shared already >= halfCap OR (shared >= reserved && the rest running < halfCap))!
+  const holdBackPrimNonP0 =
+    (sharedQueued > 0 && sharedRunning === 0)
+    || (bothLanesHaveWork && primActive >= halfCap);
+  const holdBackSharedNonP0 =
     bothLanesHaveWork
-    && (qwenActiveJobs >= halfCap || (qwenRunningJobs >= qwenReservedSlots && inkRunningJobs < halfCap));
+    && (sharedActive >= halfCap || (sharedRunning >= sharedReserved && primRunning < halfCap));
 
   const eligible: DevlabPendingItem[] = [];
   const deferredIds: string[] = [];
   for (const item of pending) {
-    const lane: "inkling2" | "qwen38" | "qwen4" = item.lane === "qwen4" ? "qwen4" : (item.lane === "qwen38" ? "qwen38" : "inkling2");
-    const isQ38 = lane === "qwen38";
-    const isQ4 = lane === "qwen4";
+    const r = role(item.lane);
+    const isShared = r === "shared";
+    const isPrio = r === "priority";
     const isP0 = item.jobClass === "P0";
-    if (!isLaneDevlabAllowed(lane, { jobClass: item.jobClass, kind: item.kind, label: item.label }, policy)) {
+    if (!isLaneDevlabAllowed(r, { jobClass: item.jobClass, kind: item.kind, label: item.label }, policy)) {
       deferredIds.push(item.id);
       continue;
     }
@@ -159,83 +172,84 @@ export function planRefillBatches(
       deferredIds.push(item.id);
       continue;
     }
-    if (!isQ38 && !isQ4 && !isP0 && holdBackInkNonP0) {
+    if (!isShared && !isPrio && !isP0 && holdBackPrimNonP0) {
       deferredIds.push(item.id);
       continue;
     }
-    if (isQ38 && !isP0 && holdBackQwenNonP0 && !policy.qwen38FullDevlabShare) {
+    if (isShared && !isP0 && holdBackSharedNonP0 && !policy.sharedFullShare) {
       deferredIds.push(item.id);
       continue;
     }
     eligible.push(item);
   }
 
-  // 1. P0 strictly first (qwen4 P0 first under qwen4_full_priority, else Inkling P0 ahead of Qwen P0)!
-  const qwen4P0 = eligible.filter((x) => x.lane === "qwen4" && x.jobClass === "P0");
-  const inkP0 = eligible.filter((x) => (x.lane || "inkling2") === "inkling2" && x.jobClass === "P0");
-  const qwenP0 = eligible.filter((x) => x.lane === "qwen38" && x.jobClass === "P0");
+  // 1. P0 strictly first: priority lanes' P0, then primary P0 ahead of shared P0.
+  const score = (x: DevlabPendingItem) => laneJobScore(x, x.lane ? lanes[x.lane] : undefined);
+  const prioP0 = eligible.filter((x) => role(x.lane) === "priority" && x.jobClass === "P0");
+  const primP0 = eligible.filter((x) => role(x.lane) === "primary" && x.jobClass === "P0");
+  const sharedP0 = eligible.filter((x) => role(x.lane) === "shared" && x.jobClass === "P0");
   const rest = eligible.filter((x) => x.jobClass !== "P0");
-  const qwen4Pool = rest
-    .filter((x) => x.lane === "qwen4")
-    .sort((a, b) => (DEVLAB_CLASS_RANK[b.jobClass] - DEVLAB_CLASS_RANK[a.jobClass]) || (qwenPriorityScore(b) - qwenPriorityScore(a)));
-  const qwenPool = rest
-    .filter((x) => x.lane === "qwen38")
-    .sort((a, b) => (DEVLAB_CLASS_RANK[b.jobClass] - DEVLAB_CLASS_RANK[a.jobClass]) || (qwenPriorityScore(b) - qwenPriorityScore(a)));
-  const inkPool = rest
-    .filter((x) => (x.lane || "inkling2") === "inkling2")
+  const prioPool = rest
+    .filter((x) => role(x.lane) === "priority")
+    .sort((a, b) => (DEVLAB_CLASS_RANK[b.jobClass] - DEVLAB_CLASS_RANK[a.jobClass]) || (score(b) - score(a)));
+  const sharedPool = rest
+    .filter((x) => role(x.lane) === "shared")
+    .sort((a, b) => (DEVLAB_CLASS_RANK[b.jobClass] - DEVLAB_CLASS_RANK[a.jobClass]) || (score(b) - score(a)));
+  const primPool = rest
+    .filter((x) => role(x.lane) === "primary")
     .sort((a, b) => DEVLAB_CLASS_RANK[b.jobClass] - DEVLAB_CLASS_RANK[a.jobClass]);
 
   const picked: DevlabPendingItem[] = [];
   let rem = Math.max(0, slotsToFill);
-  let qCur = qwenActiveJobs;
-  let iCur = inkActiveJobs;
-  const laneCap = (policy.qwen38FullDevlabShare || policy.qwen4FullPriority || policy.mode === "qwen4_full_priority")
+  let qCur = sharedActive;
+  let iCur = primActive;
+  const laneCap = (policy.sharedFullShare || policy.priorityFull)
     ? caps.maxRunningJobs
     : (bothLanesHaveWork ? halfCap : caps.maxRunningJobs);
 
-  while (rem > 0 && qwen4P0.length > 0) {
-    picked.push(qwen4P0.shift()!);
+  while (rem > 0 && prioP0.length > 0) {
+    picked.push(prioP0.shift()!);
     rem -= 1;
   }
-  while (rem > 0 && inkP0.length > 0) {
-    picked.push(inkP0.shift()!);
+  while (rem > 0 && primP0.length > 0) {
+    picked.push(primP0.shift()!);
     iCur += 1;
     rem -= 1;
   }
-  while (rem > 0 && qwenP0.length > 0) {
-    picked.push(qwenP0.shift()!);
+  while (rem > 0 && sharedP0.length > 0) {
+    picked.push(sharedP0.shift()!);
     qCur += 1;
     rem -= 1;
   }
 
-  // 1b. Under qwen4_full_priority (or whenever qwen4 has work), give qwen4 full priority on remaining slots!
-  while (rem > 0 && qwen4Pool.length > 0) {
-    picked.push(qwen4Pool.shift()!);
+  // 1b. Priority lanes take the remaining slots first.
+  while (rem > 0 && prioPool.length > 0) {
+    picked.push(prioPool.shift()!);
     rem -= 1;
   }
 
-  // 2. Guarantee qwen38 its reserved floor (2 overnight, 1 morning) whenever qwen38 has pending jobs & room!
-  let qwenNeed = Math.max(0, Math.min(qwenReservedSlots, laneCap) - qCur);
-  while (rem > 0 && qwenNeed > 0 && qwenPool.length > 0) {
-    picked.push(qwenPool.shift()!);
+  // 2. Guarantee the shared lanes their reserved floor (2 overnight, 1 morning) whenever they have pending jobs & room!
+  let sharedNeed = Math.max(0, Math.min(sharedReserved, laneCap) - qCur);
+  while (rem > 0 && sharedNeed > 0 && sharedPool.length > 0) {
+    picked.push(sharedPool.shift()!);
     qCur += 1;
     rem -= 1;
-    qwenNeed -= 1;
+    sharedNeed -= 1;
   }
 
   // 3. Symmetric round-robin across remaining CAL/P1/P2/P3 respecting per-lane JOB cap (4+4 overnight, 3+3 morning)!
-  let turnInk = iCur <= qCur;
+  let turnPrim = iCur <= qCur;
   for (const cls of ["CAL", "P1", "P2", "P3"] as const) {
-    const qC = qwenPool.filter((x) => x.jobClass === cls);
-    const iC = inkPool.filter((x) => x.jobClass === cls);
+    const qC = sharedPool.filter((x) => x.jobClass === cls);
+    const iC = primPool.filter((x) => x.jobClass === cls);
     while (rem > 0 && ((qC.length > 0 && qCur < laneCap) || (iC.length > 0 && iCur < laneCap))) {
       const canI = iC.length > 0 && iCur < laneCap;
       const canQ = qC.length > 0 && qCur < laneCap;
-      if (turnInk && canI) {
+      if (turnPrim && canI) {
         picked.push(iC.shift()!);
         iCur += 1;
         rem -= 1;
-      } else if (!turnInk && canQ) {
+      } else if (!turnPrim && canQ) {
         picked.push(qC.shift()!);
         qCur += 1;
         rem -= 1;
@@ -250,20 +264,23 @@ export function planRefillBatches(
       } else {
         break;
       }
-      turnInk = !turnInk;
+      turnPrim = !turnPrim;
     }
   }
 
   const maxPerPr = Math.min(3, Math.max(1, cfg.maxJobsPerPr || 3));
-  const batches: Array<{ jobClass: DevlabJobClass; lane: "inkling2" | "qwen38" | "qwen4"; device?: "strix" | "r9700"; items: DevlabPendingItem[] }> = [];
+  const batches: DevlabBatch[] = [];
+  const devices = cfg.devices ?? {};
+  const defaultDevice = defaultDevlabDevice(devices);
   for (const item of picked) {
-    const lane: "inkling2" | "qwen38" | "qwen4" = item.lane === "qwen4" ? "qwen4" : (item.lane === "qwen38" ? "qwen38" : "inkling2");
-    const device: "strix" | "r9700" = item.device === "r9700" ? "r9700" : "strix";
+    const lane = item.lane ?? homeLane;
+    const device = item.device ?? defaultDevice;
     const last = batches[batches.length - 1];
-    if (last && last.jobClass === item.jobClass && last.lane === lane && (last.device || "strix") === device && last.items.length < maxPerPr) {
+    if (last && last.jobClass === item.jobClass && last.lane === lane && (last.device ?? defaultDevice) === device && last.items.length < maxPerPr) {
       last.items.push(item);
     } else {
-      batches.push({ jobClass: item.jobClass, lane, ...(device !== "strix" || lane === "qwen4" ? { device } : {}), items: [item] });
+      const tag = device !== undefined && (device !== defaultDevice || (lane !== undefined && lanes[lane]?.tagDevice));
+      batches.push({ jobClass: item.jobClass, ...(lane !== undefined ? { lane } : {}), ...(tag ? { device } : {}), items: [item] });
     }
   }
   return {
@@ -276,8 +293,8 @@ export function planRefillBatches(
     },
     runningJobs: capCheck.runningJobs,
     queuedJobs: capCheck.queuedJobs,
-    qwenActiveJobs,
-    qwenReservedSlots,
+    sharedActiveJobs: sharedActive,
+    sharedReservedSlots: sharedReserved,
     slotsToFill: picked.length,
     batches,
     deferredIds,
@@ -406,7 +423,8 @@ export interface OrphanOpenPr {
   number: number;
   headRefName: string;
   title: string;
-  lane: "inkling2" | "qwen38" | "qwen4";
+  /** The lane named in the branch or title (longest name first), else the first primary lane. */
+  lane?: string;
   ageMin: number;
   mergeable: string;
   mergeStateStatus: string;
@@ -418,8 +436,10 @@ export function findOrphanOpenPrs(
   openPrs: OpenPrSummary[],
   nowMs: number,
   minAgeMin = 30,
+  lanes: DevlabConfig["lanes"] = {},
 ): OrphanOpenPr[] {
   const out: OrphanOpenPr[] = [];
+  const byLength = Object.keys(lanes).sort((a, b) => b.length - a.length);
   for (const pr of openPrs) {
     if (!pr.headRefName.startsWith("exp/loom-distro-")) continue;
     if (pr.runCount > 0) continue;
@@ -427,16 +447,13 @@ export function findOrphanOpenPrs(
     if (!Number.isFinite(createdMs)) continue;
     const ageMin = Math.floor((nowMs - createdMs) / 60_000);
     if (ageMin < minAgeMin) continue;
-    const lane: "inkling2" | "qwen38" | "qwen4" =
-      pr.headRefName.includes("qwen4") || pr.title.toLowerCase().includes("qwen4")
-        ? "qwen4"
-        : (pr.headRefName.includes("qwen38") || pr.title.toLowerCase().includes("qwen38") ? "qwen38" : "inkling2");
+    const lane = byLength.find((n) => pr.headRefName.includes(n) || pr.title.toLowerCase().includes(n.toLowerCase())) ?? defaultDevlabLane(lanes);
     const mergeable = pr.mergeable || "UNKNOWN";
     const mergeStateStatus = pr.mergeStateStatus || "UNKNOWN";
     const reason = mergeable === "CONFLICTING" || mergeStateStatus === "DIRTY"
       ? `ORPHAN_NO_RUN_30M (${ageMin}m old, 0 workflow runs, mergeable=${mergeable}/${mergeStateStatus} — conflict vs origin/main prevented GitHub Actions trigger)`
       : `ORPHAN_NO_RUN_30M (${ageMin}m old, 0 workflow runs, mergeable=${mergeable}/${mergeStateStatus})`;
-    out.push({ number: pr.number, headRefName: pr.headRefName, title: pr.title, lane, ageMin, mergeable, mergeStateStatus, reason });
+    out.push({ number: pr.number, headRefName: pr.headRefName, title: pr.title, ...(lane !== undefined ? { lane } : {}), ageMin, mergeable, mergeStateStatus, reason });
   }
   return out;
 }
