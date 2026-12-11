@@ -20,7 +20,6 @@ import type { Git } from "./git.ts";
 import type { Ledger } from "./ledger.ts";
 import { type Calibration, computeCalibration, floorsFrom, readCalibration, writeCalibration } from "./calibrate.ts";
 import { type Decided, type Round, decide, fmtPct } from "./measure.ts";
-import { higherIsBetter } from "./stats.ts";
 import { screenVerdict } from "./screen.ts";
 import { workspaceTag } from "./lockroot.ts";
 import { readState } from "./state.ts";
@@ -49,8 +48,11 @@ export interface SubmitRunDeps {
 /** The result directory of a submission: step logs, profile output, verdict.json. */
 export const resultDir = (cfg: Pick<LoomConfig, "stateDir">, trial: string) => path.join(cfg.stateDir, "submit", trial);
 
-/** Is a metric better higher, for this recipe: its lowerIsBetter list, else by name (lib/stats.ts). */
-export const upFor = (r: Recipe) => (k: string) => (r.bench.lowerIsBetter.includes(k) ? false : higherIsBetter(k));
+/**
+ * Is a metric better higher, for this recipe: yes unless bench.lowerIsBetter names it. Never guessed from the name (the
+ * trial runner's suffix rule would read tok_s as seconds): a recipe's metrics are the project's own words.
+ */
+export const upFor = (r: Recipe) => (k: string) => !r.bench.lowerIsBetter.includes(k);
 
 /** The configuration decide() judges a recipe's pairs under: its primary metrics and noise floor, nothing else. */
 export function benchCfg(cfg: LoomConfig, r: Recipe, primaryOnly: boolean): LoomConfig {
@@ -124,7 +126,7 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, retries, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit });
   if (!champion) return out({ status: "unmeasured", cls: "infra", why: "no champion and no parent commit to compare with" });
   // A candidate frozen on an older champion is brought onto the current one (loom_try's rule), or the lane fixes it.
-  if (champState?.commit && frozen.base?.commit && frozen.base.commit !== champState.commit) {
+  if (champState?.commit && frozen.base?.commit !== champState.commit) {
     const rb = await rebaseOntoChampion(git, ledger, frozen, champState);
     if ("refuse" in rb) return out({ status: "failed", cls: "compile", why: rb.refuse });
     frozen = rb.frozen;
@@ -353,4 +355,31 @@ export async function calibrateRecipe(d: SubmitRunDeps, recipeName = "default", 
 function rawOf(r: Recipe): Record<string, unknown> {
   const { name: _n, ...rest } = r;
   return { ...rest, keep: { ...r.keep, requireGates: [] } };
+}
+
+/** `loom-pi submit list|status`: the recipes (and their problems), the candidates in flight, the latest verdicts. */
+export async function submitStatus(cfg: LoomConfig, what: "list" | "status", last = 8): Promise<string> {
+  const { submitRecipes } = await import("./recipe.ts");
+  const { queued, running } = await import("./queue.ts");
+  const lines: string[] = [];
+  if (what === "list") {
+    const names = Object.keys(submitRecipes(cfg));
+    if (!names.length) return "no recipes in loom-distro.json (docs/submit.md)";
+    for (const n of names) {
+      const p = parseRecipe(cfg, n);
+      lines.push("errors" in p ? `${n}: NOT RUNNABLE: ${p.errors.join("; ")}` : `${n}: ${p.recipe.transport} on ${calibrationKey(p.recipe)}, looks ${p.recipe.bench.looks.join("/")}, primary ${p.recipe.bench.primary.join(", ") || "(every metric)"}, gates ${p.recipe.gates.map((g) => g.name).join(", ") || "none"}${readCalibration(cfg.stateDir, calibrationKey(p.recipe)) ? ", calibrated" : ", uncalibrated"}`);
+    }
+    return lines.join("\n");
+  }
+  const flight = [...running(cfg.stateDir).map((i) => ({ i, s: "running" })), ...queued(cfg.stateDir).map((i) => ({ i, s: "queued" }))].filter((x) => x.i.input.recipe);
+  lines.push(flight.length ? `in flight: ${flight.map((x) => `${x.i.frozen.trial} ${x.i.input.lever} (${x.s}, recipe ${x.i.input.recipe})`).join("; ")}` : "nothing in flight");
+  const root = path.join(cfg.stateDir, "submit");
+  const verdicts = (fs.existsSync(root) ? fs.readdirSync(root) : [])
+    .map((t) => path.join(root, t, "verdict.json"))
+    .filter((f) => fs.existsSync(f))
+    .map((f) => JSON.parse(fs.readFileSync(f, "utf-8")))
+    .sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
+    .slice(-last);
+  for (const v of verdicts) lines.push(`${v.ts.slice(0, 16)} ${v.trial} ${v.lever}: ${v.status}${v.class ? ` (${v.class})` : ""} on ${v.measuredOn}, ${v.pairs} pairs: ${String(v.why).slice(0, 160)}`);
+  return lines.join("\n");
 }

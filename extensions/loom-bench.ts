@@ -23,7 +23,8 @@ import { getLastPayload, getTrace } from "../lib/shared.ts";
 import { budgetLeftMin, readState, updateState } from "../lib/state.ts";
 import { FINISH_JOB, budgetReminder, formatStatus, liveActivity, loomFinish, revert, statusFingerprint } from "../lib/status.ts";
 import { liveInFlight, takeResults } from "../lib/queue.ts";
-import { startRunners } from "../lib/pause.ts";
+import { startRunners, startSubmitRunner } from "../lib/pause.ts";
+import { hasRecipes } from "../lib/recipe.ts";
 import { stageLines } from "../lib/stages.ts";
 import { loomProfile } from "../lib/loomprofile.ts";
 import { championCheckDue } from "../lib/championcheck.ts";
@@ -35,7 +36,7 @@ import { closedDoorsForQueueItem } from "../lib/closeddoors.ts";
 import { formatQueueDepth, queueDepthPerGpu } from "../lib/fleetrunner.ts";
 import { formatSiblingLedger, siblingKeepsSince } from "../lib/siblings.ts";
 import { formatQueue, items } from "../lib/workqueue.ts";
-import { asyncMode, submitTrial } from "../lib/submit.ts";
+import { asyncMode, submitRecipe, submitTrial } from "../lib/submit.ts";
 import { PRINCIPLES, checkCandidate, loomTry } from "../lib/trial.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { withFeature } from "../lib/features.ts";
@@ -64,7 +65,7 @@ export default function (piBase: ExtensionAPI) {
     applyVenvToProcess(cfg.venv);
     // Tools whose feature is off cost no context: the lead pool (leads.tool, retired by research rounds) and the
     // research question tool (researchRounds.enabled).
-    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"])];
+    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(hasRecipes(cfg) ? [] : ["loom_submit"])];
     const active = (pi as any).getActiveTools?.() as string[] | undefined;
     if (active && hide.some((n) => active.includes(n))) (pi as any).setActiveTools(active.filter((n) => !hide.includes(n)));
     git = new Git(defaultRunner, cfg.workspace, cfg.source);
@@ -177,6 +178,34 @@ export default function (piBase: ExtensionAPI) {
         { lever: p.lever, hypothesis: p.hypothesis, principle: p.principle, mechanism: p.mechanism, env: p.env, kernels: p.kernels, lead: p.lead, fix: p.fix, perfExemptReason: p.perfExemptReason, focus: p.focus, box: p.box, spread: p.spread, summary: p.summary, credits: p.credits, idea: p.idea, predict: p.predict, dispatched: p.dispatched, exact: p.exact, minContextPos: p.minContextPos, profile: p.profile, ...(artifact ? { artifact } : {}) },
       );
       return text(r.summary, { status: r.status, trial: r.trial });
+    },
+  });
+
+  pi.registerTool({
+    name: "loom_submit",
+    label: "Loom submit",
+    description:
+      "Submit a candidate to the project's recipe (loom-distro.json recipes; docs/submit.md) and keep working: the harness stages it, builds it, screens it, benches it in pairs against the champion with looks, runs the gates when the bench says keep, decides, records the lever and the closed door or the new champion. You are woken only with the verdict (kept, rejected, inconclusive with per-metric deltas and CIs), a failure of your change (compile, runtime, test, with the relevant log lines) or 'unmeasured' after the harness's own retries; busy boxes, dropped connections and the champion failing too are retried without you. Queue the next candidate while one runs (2-3 queued keeps the machine busy). Use job_start only for work no recipe covers.",
+    parameters: Type.Object({
+      lever: Type.String({ description: "Short name of what you are trying, as in a lever note" }),
+      hypothesis: Type.String({ description: "What you expect and why (one sentence)" }),
+      family: Type.String({ description: "The lever's family (the kernel, subsystem or idea class), for closed doors and the streak and family rules" }),
+      commit: Type.Optional(Type.String({ description: "The commit to measure; default: the work tree as it is now (snapshotted, your tree is untouched)" })),
+      recipe: Type.Optional(Type.String({ description: "A key of recipes (default: default)" })),
+      env: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "Env knobs for the candidate arm, merged onto the champion's: only what this candidate changes (null removes one)" })),
+      pairs: Type.Optional(Type.Number({ description: "The most bench pairs to run (default: the recipe's looks)" })),
+      notes: Type.Optional(Type.String({ description: "Anything to keep with the result" })),
+    }),
+    async execute(_id, p: any) {
+      if (!hasRecipes(cfg)) return text("loom_submit needs a recipe in loom-distro.json (recipes; docs/submit.md). Nothing was queued.", { status: "refused" });
+      const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
+      const sub = await submitRecipe(
+        { cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) },
+        { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe: p.recipe ?? "default", env: p.env, ...(p.pairs ? { pairs: Math.max(3, Math.round(p.pairs)) } : {}), ...(p.notes ? { notes: p.notes } : {}) },
+        p.commit,
+      );
+      getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe: p.recipe ?? "default" });
+      return text(sub.text, { status: sub.kind, trial: sub.trial });
     },
   });
 

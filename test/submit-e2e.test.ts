@@ -269,3 +269,41 @@ test("runners: no recipes, no submit runner; with recipes the submit runner take
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(queued(w.cfg.stateDir).map((i) => i.frozen.trial), ["t9"]);
 });
+
+test("the loom_submit tool: hidden without recipes; with one it queues back to back, the submit runner job runs them and the verdicts arrive as messages; loom-pi submit list/status", async () => {
+  const bench = `bash {workspace}/bench.sh {pairs} {offset}`;
+  const w = workspace({ bench: { cmd: bench, looks: [3], primary: ["tok_s"] } });
+  fs.writeFileSync(path.join(w.ws, "bench.sh"), `for ((i=$2; i<$2+$1; i++)); do echo "LOOM_PAIR {\\"champion\\":{\\"tok_s\\":$((100 + i % 2))},\\"candidate\\":{\\"tok_s\\":$((106 + i % 2))}}"; done\n`);
+  const host = (cwd: string) => {
+    const tools: Record<string, any> = {};
+    const handlers: Record<string, Function[]> = {};
+    const sent: string[] = [];
+    let active = ["loom_try", "loom_submit", "loom_lead"];
+    const pi: any = { on: (e: string, f: Function) => (handlers[e] ??= []).push(f), registerTool: (t: any) => (tools[t.name] = t), registerCommand() {}, sendMessage: (m: any) => sent.push(m.content), getActiveTools: () => active, setActiveTools: (a: string[]) => (active = a), events: { on() {}, emit() {} } };
+    return { pi, tools, sent, active: () => active, start: async () => { for (const f of handlers.session_start ?? []) await f({}, { cwd }); }, stop: async () => { for (const f of handlers.session_shutdown ?? []) await f({}, {}); } };
+  };
+  const ext = (await import("../extensions/loom-bench.ts")).default;
+  const none = workspace({ bench: { cmd: "b" } });
+  fs.writeFileSync(path.join(none.ws, "loom-distro.json"), JSON.stringify({ workspace: none.ws }));
+  const h0 = host(none.ws);
+  ext(h0.pi);
+  await h0.start();
+  assert.ok(!h0.active().includes("loom_submit"), "no recipes: the tool costs no context");
+  const h = host(w.ws);
+  ext(h.pi);
+  await h.start();
+  assert.ok(h.active().includes("loom_submit"));
+  for (const v of ["v2", "v3"]) {
+    fs.writeFileSync(path.join(w.ws, "src", "k.txt"), `${v}\n`);
+    const r = await h.tools.loom_submit.execute("1", { lever: `edit ${v}`, hypothesis: "faster", family: "test" });
+    assert.match(r.content[0].text, /^t\d+ edit v\d: queued for recipe default on local/, r.content[0].text);
+  }
+  for (let i = 0; i < 600 && h.sent.length < 2; i++) await new Promise((res) => setTimeout(res, 100));
+  await h.stop();
+  assert.equal(h.sent.length, 2, h.sent.join("\n"));
+  assert.match(h.sent[0], /^Result of t1:\nt1 edit v2: KEPT vs HEAD \w+ on local/);
+  assert.match(h.sent[1], /^Result of t2:\nt2 edit v3: /);
+  const cli = (...a: string[]) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", new URL("../scripts/launch.mjs", import.meta.url).pathname, "submit", ...a], { cwd: w.ws, encoding: "utf-8", env: { ...process.env, LOOM_DISTRO_TEST: "1" } });
+  assert.match(cli("list").stdout, /^default: local on local, looks 3, primary tok_s, gates none, uncalibrated/);
+  assert.match(cli("status").stdout, /nothing in flight\n.* t1 edit v2: kept on local, 3 pairs/);
+});

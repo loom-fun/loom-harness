@@ -113,6 +113,10 @@ usage:
                               gpuLocks.lockOnly: run it as a job, its end says you hold it); run holds it for CMD;
                               halt-clear: a box runner's HALT, after a health check (lib/boxrun.ts); usage: per box
                               from box-runs.jsonl, busy %, wait/hold hours, empty-queue minutes (lib/boxruns.ts)
+  loom-pi submit status | list | calibrate [RECIPE] [--pairs N]
+                              loom_submit (docs/submit.md): candidates in flight and the latest verdicts; the recipes
+                              and whether each can run; an A/A run of a recipe's bench (the champion on both arms)
+                              that sets the noise floors for its machine (box or box:device)
   loom-pi lint PKG [--vs PKG | --all]
                               the static lint of a built package (lib/lint.ts): concurrent write/read hazards and
                               approximate math; findings new vs --vs (default: the champion's package), or --all;
@@ -154,7 +158,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options", "submit"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -1155,6 +1159,30 @@ export async function main(argv) {
     held.release();
     process.exitCode = code;
     return;
+  }
+  if (opts.cmd === "submit") {
+    // loom_submit's runner from the shell (docs/submit.md): the recipes, what is in flight, the A/A calibration.
+    const { loadConfig } = await import("../lib/config.ts");
+    const S = await import("../lib/submitrun.ts");
+    const o = options(opts.rest, ["--pairs"], []);
+    const [sub, recipe] = o._;
+    const cfg = loadConfig(findWorkspace(cwd));
+    if (sub === "list" || sub === "status" || !sub) return void console.log(await S.submitStatus(cfg, sub === "list" ? "list" : "status"));
+    if (sub === "calibrate") {
+      const { defaultRunner } = await import("../lib/exec.ts");
+      const { Git } = await import("../lib/git.ts");
+      const { Ledger } = await import("../lib/ledger.ts");
+      const { loadTransports } = await import("../lib/transport.ts");
+      await loadTransports();
+      const r = await S.calibrateRecipe({ cfg, ledger: new Ledger(cfg.ledgerPath), git: new Git(defaultRunner, cfg.workspace, cfg.source), log: (s) => process.stdout.write(s) }, recipe ?? "default", o["--pairs"] ? Number(o["--pairs"][0]) : undefined);
+      if (!r.ok) {
+        console.error(`calibration failed: ${r.why}`);
+        process.exitCode = 1;
+        return;
+      }
+      return void console.log(r.text);
+    }
+    throw new Error("usage: loom-pi submit status | list | calibrate [RECIPE] [--pairs N]");
   }
   if (opts.cmd === "lint") {
     const { loadConfig } = await import("../lib/config.ts");

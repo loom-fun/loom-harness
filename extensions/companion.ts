@@ -78,13 +78,15 @@ export default function (piBase: ExtensionAPI) {
   // While an implementer works on a tree, the main agent neither edits that tree nor freezes it into a trial. With
   // tracks, only the track the edit lands in is locked: the others stay free.
   pi.on("tool_call", (event: any, ctx: any) => {
-    if (!cfg || !["edit", "write", "replace_range", "clone_block", "loom_try"].includes(event.toolName)) return undefined;
+    if (!cfg || !["edit", "write", "replace_range", "clone_block", "loom_try", "loom_submit"].includes(event.toolName)) return undefined;
+    // A loom_submit of a given commit freezes nothing from the work tree.
+    if (event.toolName === "loom_submit" && event.input?.commit) return undefined;
     const target = event.toolName === "clone_block" ? event.input?.to?.path : event.input?.path;
-    const t = event.toolName === "loom_try" || typeof target !== "string" ? undefined : trackOf(cfg, ctx?.cwd ?? cfg.workspace, target);
+    const t = event.toolName === "loom_try" || event.toolName === "loom_submit" || typeof target !== "string" ? undefined : trackOf(cfg, ctx?.cwd ?? cfg.workspace, target);
     const j = implementing(t?.cfg ?? cfg);
     if (!j) return undefined;
     const on = t ? ` on track ${t.name}` : "";
-    return { block: true, reason: `The implementer is still working${on} (job ${j.name}): ${event.toolName === "loom_try" ? "a trial now would freeze its half-done edits" : "your edit could clash with its edits"}. Work on another track or do GPU-free analysis meanwhile, or end your turn: its report wakes you. To stop it: job_stop ${j.name}${t ? ` track ${t.name}` : ""}.` };
+    return { block: true, reason: `The implementer is still working${on} (job ${j.name}): ${event.toolName === "loom_try" || event.toolName === "loom_submit" ? "a trial now would freeze its half-done edits" : "your edit could clash with its edits"}. Work on another track or do GPU-free analysis meanwhile, or end your turn: its report wakes you. To stop it: job_stop ${j.name}${t ? ` track ${t.name}` : ""}.` };
   });
 
   pi.registerTool({
