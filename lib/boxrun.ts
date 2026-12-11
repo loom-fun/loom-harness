@@ -44,6 +44,8 @@ export interface BoxRunRequest {
   jobMeta?: string;
   /** The job's log, for the record. */
   log?: string;
+  /** A short paired perf screen to run first (boxRun.screen; lib/screen.ts): it can only reject. */
+  screen?: { cmd: string; timeoutS?: number };
 }
 
 export const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -258,6 +260,7 @@ export function describeExit(rc: number): string {
   if (rc === 3 || rc === 4) return "refused by the preflight (missing or broken script, path or interpreter)";
   if (rc === 6) return "refused by the preflight (the script rejects its arguments or cannot import)";
   if (rc === 5) return "refused: its dry run failed";
+  if (rc === 8) return "rejected by the screen (it only rejects; nothing was kept)";
   if (rc === 7) return "refused: this lane already has boxRun.maxQueuedPerLane runs queued for the box";
   if (rc === 124 || rc === 137) return "timed out";
   return `failed (exit ${rc})`;

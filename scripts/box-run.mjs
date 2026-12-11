@@ -105,9 +105,12 @@ const finish = (rc, extra = "") => {
 const othersTiming = () => gpuStatus(cfg.stateDir, boxName).holders.some((h) => h.timing && h.id !== lock?.id);
 const defer = !!cfg.boxRun.lookAhead && othersTiming();
 if (req.dryRun && !sr.dryRunEnv) finish(2, `: box ${boxName} has no safeRun.dryRunEnv (its scripts' dry-run variable)`);
+// The commands to check: the run's, and its screen's when the screen will run (each in its own shell, as they run).
+const cmds = [...(req.screen?.cmd && cfg.boxRun.screen.enabled ? [req.screen.cmd] : []), req.cmd];
+const deepScript = (o) => cmds.map((c) => `(${br.deepPreflightScript(sr, c, o)})`).join(" && ");
 const heavyChecks = (argCheck) => {
   if (argCheck) {
-    const p = ssh(br.deepPreflightScript(sr, req.cmd), { tries: 5 });
+    const p = ssh(deepScript({}), { tries: 5 });
     if (p.code !== 0) finish(p.code === 255 ? 255 : p.code);
   }
   if (req.dryRun) {
@@ -115,7 +118,7 @@ const heavyChecks = (argCheck) => {
     if (dry.code !== 0) finish(dry.code === 255 ? 255 : 5);
   }
 };
-const pre = ssh(cfg.boxRun.deepPreflight ? br.deepPreflightScript(sr, req.cmd, { argCheck: !defer }) : br.preflightScript(sr, br.scriptsOf(req.cmd)), { tries: 5 });
+const pre = ssh(cfg.boxRun.deepPreflight ? deepScript({ argCheck: !defer }) : br.preflightScript(sr, cmds.flatMap((c) => br.scriptsOf(c))), { tries: 5 });
 if (pre.code !== 0) finish(pre.code === 255 ? 255 : pre.code);
 if (defer) say(`${boxName} is measuring: the argument check${req.dryRun ? " and the dry run" : ""} wait for this run's turn`);
 else heavyChecks(false);
@@ -142,25 +145,46 @@ if (defer) {
   if (othersTiming()) say(`skipped the deferred checks: a timing run holds another device of ${boxName}`);
   else heavyChecks(!!cfg.boxRun.deepPreflight);
 }
-let rc = 1;
-try {
-  // 3. A detached run, then wait for it; a dropped connection does not lose it.
-  const start = ssh(br.startScript(sr, req), { tries: 5 });
+/** A detached run on the box, then the wait for it; a dropped connection does not lose it. */
+function runOnBox(r) {
+  const start = ssh(br.startScript(sr, r), { tries: 5 });
   if (start.code !== 0) finish(start.code, ": the run did not start");
-  say(`started ${req.tag} on ${boxName}`);
+  say(`started ${r.tag} on ${boxName}`);
   const maxS = test ? 2 : 600;
   for (;;) {
-    const w = ssh(br.waitScript(sr, req.tag, maxS), { tries: 30, quiet: true });
+    const w = ssh(br.waitScript(sr, r.tag, maxS), { tries: 30, quiet: true });
     if (w.code === 124) continue; // still running
     if (w.code === 255) {
-      say(`lost ${boxName} for good; the run ${req.tag} may still be going (${sr.wait} ${req.tag})`);
-      rc = 255;
-      break;
+      say(`lost ${boxName} for good; the run ${r.tag} may still be going (${sr.wait} ${r.tag})`);
+      return { rc: 255, out: "" };
     }
     process.stdout.write(w.out);
-    runOut = w.out;
-    rc = w.code;
-    break;
+    return { rc: w.code, out: w.out };
+  }
+}
+
+let rc = 1;
+try {
+  // 2b. The screen (boxRun.screen, lib/screen.ts): a short paired perf run first, under the same lock; it can only
+  // reject. A screen that fails, halts or prints no LOOM_SCREEN lines does not stop the full run.
+  if (req.screen?.cmd && cfg.boxRun.screen.enabled) {
+    const { parseScreen, screenVerdict } = await import("../lib/screen.ts");
+    const sres = runOnBox({ ...req, tag: `${req.tag}-screen`.slice(0, 100), cmd: req.screen.cmd, timeoutS: req.screen.timeoutS ?? req.timeoutS });
+    if (sres.rc === 99 || sres.rc === 255) {
+      rc = sres.rc;
+      runOut = sres.out;
+    } else {
+      const v = screenVerdict(parseScreen(sres.out), cfg.boxRun.screen);
+      if (v.pairs) screenRow = { verdict: v.verdict, bestUpperPct: v.bestUpperPct, barPct: v.barPct, pairs: v.pairs };
+      say(v.pairs ? `screen: ${v.verdict} (${v.pairs} pair(s); best bound ${v.metric} ${v.bestUpperPct}% vs bar ${v.barPct}%)` : `screen: no LOOM_SCREEN lines (exit ${sres.rc}); the full run decides`);
+      if (v.verdict === "reject") finish(8, `; best bound ${v.metric} ${v.bestUpperPct}% is under the bar ${v.barPct}%: the full run was not started`);
+    }
+  } else if (req.screen?.cmd) say("screen skipped: boxRun.screen is off; the full run decides");
+  // 3. The run.
+  if (rc !== 99 && rc !== 255) {
+    const res = runOnBox(req);
+    runOut = res.out;
+    rc = res.rc;
   }
 } finally {
   lock.release();

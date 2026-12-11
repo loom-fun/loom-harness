@@ -348,6 +348,20 @@ one holds the box at preflight time they wait for this run's own turn (under its
 with devices they are skipped if another device is still measuring then. The static checks (test, `bash -n`,
 py_compile) still run before the queue. Why: 149 lane-hours went to 2-30 min turnaround gaps, and a shared GPU box
 raises measurement variance even when it looks idle (opus §1.3, P4).
+**Perf screen** (lib/screen.ts, `boxRun.screen: {enabled, barPct, slackPct}`, default off, 0 and 1). A box-run
+request may carry `screen` (job_start `screen`: a command): a short paired perf run of 1-2 A/B pairs that runs first,
+in the same queue turn, printing one line per pair `LOOM_SCREEN METRIC=DELTA_PCT ...` (candidate vs base, percent,
+positive better). Per metric the optimistic bound is the best pair plus slackPct; when no metric's bound reaches barPct
+the full run (gates, guards, confirmation) is not started and the job ends with exit 8 ("rejected by the screen"). The
+screen only rejects: a pass keeps nothing, the full run decides. A screen that fails, halts or prints no LOOM_SCREEN
+lines does not stop the full run; its command is preflighted with the run's; the row in box-runs.jsonl carries the
+screen's verdict, bound, bar and pairs. Before turning it on, replay the rule on the lanes' ledgers:
+`node tools/screen-replay.mjs [--pairs 2] [--bar 0] [--slack 1] WS...` takes each experiments.jsonl's trial rows with
+rounds, applies the rule to their first pairs, and reports the kept rows it would have rejected (changed verdicts) and
+the rounds it would have saved on the others. On 2026-12-10 over every workspace under ~/Projects/loom/work: 424 rows,
+50 rejects at the defaults, 0 changed verdicts, 99 rounds saved (bar 0.5: 65 rejects, 0 changed, 160 rounds); with 1 pair or a 1% bar it would have dropped 2
+parked stack items. Why: 60% of rejects were perf regressions (87 by 5% or more) that paid the full gate battery
+first; gates took 106 of the 293 non-kept job-hours (opus §1.4, P5; neon C4).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

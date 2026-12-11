@@ -120,6 +120,7 @@ export default function (piBase: ExtensionAPI) {
       dryRun: Type.Optional(Type.Boolean({ description: "Box GPU work: run the command with the box's dry-run variable first (CPU only, GPUs hidden, no queue) and stop if it fails; for scripts that honor it" })),
       results: Type.Optional(Type.Array(Type.String(), { description: "Box GPU work: result files on the box (globs) to read when the run ends; their table (as loom_results) closes the job's message, e.g. the A/B legs of a gate" })),
       keys: Type.Optional(Type.String({ description: "With results: regex for the rows to show" })),
+      screen: Type.Optional(Type.String({ description: "Box GPU work: a short paired perf screen (1-2 A/B pairs) to run first under the same queue turn; it prints one line per pair `LOOM_SCREEN METRIC=DELTA_PCT ...` (positive is better) and, when no metric can reach the keep bar, the full run is not started (exit 8). It only rejects: a pass keeps nothing. Needs boxRun.screen" })),
       lever: Type.Optional(Type.String({ description: "Box GPU work: the lever (idea) this run measures, as you name it in loom_note kind lever; recorded with the run's stage, GPU and wait time in box-runs.jsonl" })),
       stage: Type.Optional(StringEnum(["screen", "gate", "guard", "profile", "release", "other"] as const, { description: "Box GPU work: what the run is, for the record (default other)" })),
       priority: Type.Optional(StringEnum(["release", "trial", "quality", "replay", "other"] as const, { description: "Box GPU work: its place in the box's queue (release > trial > quality > replay > other, then first come); loom-pi gpu status BOX shows the queue" })),
@@ -144,7 +145,7 @@ export default function (piBase: ExtensionAPI) {
           fs.mkdirSync(dir, { recursive: true });
           const tag = runTag(workspaceTag(w.cwd ?? cfg.workspace), p.name, Date.now().toString(36));
           const reqFile = path.join(dir, `${tag}.json`);
-          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, dryRun: !!p.dryRun, results: p.results, keys: p.keys, lever: p.lever, stage: p.stage, jobMeta: path.join(w.store.dir, `${p.name}.meta`), log: path.join(w.store.dir, `${p.name}.log`), who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
+          fs.writeFileSync(reqFile, JSON.stringify({ tag, cmd: p.cmd, priority: p.priority ?? "other", device: p.device, timeoutS: p.timeoutS, memMax: p.memMaxGiB ? `${p.memMaxGiB}G` : undefined, dryRun: !!p.dryRun, results: p.results, keys: p.keys, lever: p.lever, stage: p.stage, ...(p.screen ? { screen: { cmd: p.screen } } : {}), jobMeta: path.join(w.store.dir, `${p.name}.meta`), log: path.join(w.store.dir, `${p.name}.log`), who: `${workspaceTag(cfg.workspace)}${w.track ? `/${w.track}` : ""}` }));
           cmd = `node --disable-warning=ExperimentalWarning ${sq(path.join(HARNESS_ROOT, "scripts", "box-run.mjs"))} ${sq(cfg.workspace)} ${sq(p.box)} ${sq(reqFile)}`;
           // boxRun.lookAhead: the GPU is busy with this one; the agent's turnaround after it is what idles it next.
           if (cfg.boxRun.lookAhead)

@@ -746,9 +746,11 @@ export interface LoomConfig {
    * queueing, also check cd targets, interpreters, sourced files, scripts a shell script names and a python script's
    * arguments (lib/boxrun.ts deepPreflightScript); off: scripts exist and parse only. lookAhead (on): job_start box tells
    * the agent to prepare and queue its next candidate while this one runs, and box-run's CPU-loading checks (argument
-   * check, dry run) wait for the run's own turn while another timing run holds the box.
+   * check, dry run) wait for the run's own turn while another timing run holds the box. screen (off until the replay,
+   * tools/screen-replay.mjs, says it changes no verdict on the lanes' ledgers): a request's screen command runs first
+   * under the same lock and rejects (exit 8) when no metric's best pair + slackPct reaches barPct (lib/screen.ts).
    */
-  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean; lookAhead: boolean };
+  boxRun: { maxQueuedPerLane: number; shortS: number; deepPreflight: boolean; lookAhead: boolean; screen: { enabled: boolean; barPct: number; slackPct: number } };
   /**
    * Laptop <-> box traffic (home network data cap, user 2026-11-26; scripts/box-exec.mjs). delta: a new package or trial
    * tree is sent as an rsync delta against packages already on that box (and the last tree shipped there, kept as
@@ -1087,7 +1089,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     spill: { enabled: true, maxChars: 16_000, readMaxChars: 32_000, headChars: 6000, tailChars: 6000, errorLines: 40, ...(raw.spill ?? {}) },
     cost: { status: false, prices: {}, ...(raw.cost ?? {}) },
     gpuLocks: { enabled: false, share: false, maxWaitMin: 20, ...(raw.gpuLocks ?? {}) },
-    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}) },
+    boxRun: { maxQueuedPerLane: 2, shortS: 180, deepPreflight: true, lookAhead: true, ...(raw.boxRun ?? {}), screen: { enabled: false, barPct: 0, slackPct: 1, ...(raw.boxRun?.screen ?? {}) } },
     transfer: { delta: false, log: false, ...(raw.transfer ?? {}) },
     releaseTree: { enabled: false, copy: ["pub"], refuseGateFiles: true, ...(raw.releaseTree ?? {}) },
     finish: { dir: "bench/finish", ...(raw.finish ?? {}) },

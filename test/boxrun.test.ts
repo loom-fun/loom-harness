@@ -298,3 +298,50 @@ test("look-ahead: while another timing run holds the box, the argument check and
   assert.match(r.content[0].text, /Look ahead: while it runs, prepare your next candidate now .*never build on dualrig while it measures.*queue it with job_start box: dualrig right away.*at most 2 queued per lane/);
   for (const f of handlers.session_shutdown ?? []) await f({}, {});
 });
+
+test("screen: with boxRun.screen on, a screen whose best pair cannot reach the bar rejects (exit 8) without the full run; a passing one runs it; off, it is skipped", () => {
+  const on = { top: { boxRun: { screen: { enabled: true, barPct: 0, slackPct: 1 } } } };
+  const { ws, remote } = world(false, on);
+  const full = path.join(remote, "full-ran");
+  fs.writeFileSync(path.join(remote, "gates.sh"), `echo x >> ${full}\n`);
+  fs.writeFileSync(path.join(remote, "bad.sh"), "echo 'LOOM_SCREEN dec_tps=-4.1 pf16k_tps=-2.5'\necho 'LOOM_SCREEN dec_tps=-3.0 pf16k_tps=-1.2'\n");
+  const r = run(ws, { cmd: `bash ${remote}/gates.sh`, screen: { cmd: `bash ${remote}/bad.sh` }, lever: "w8a", stage: "gate" });
+  assert.equal(r.status, 8, r.stdout + r.stderr);
+  assert.match(r.stdout, /screen: reject \(2 pair\(s\); best bound pf16k_tps -0\.2% vs bar 0%\)[\s\S]*t1: rejected by the screen \(it only rejects; nothing was kept\); best bound/);
+  assert.equal(fs.existsSync(full), false, "the full run never started");
+  const row = JSON.parse(fs.readFileSync(path.join(ws, ".loom-distro", "box-runs.jsonl"), "utf-8").trim().split("\n").at(-1)!);
+  assert.deepEqual([row.exit, row.screen], [8, { verdict: "reject", bestUpperPct: -0.2, barPct: 0, pairs: 2 }]);
+  fs.writeFileSync(path.join(remote, "good.sh"), "echo 'LOOM_SCREEN dec_tps=-1.5 pf16k_tps=-0.4'\n");
+  const g = run(ws, { cmd: `bash ${remote}/gates.sh`, screen: { cmd: `bash ${remote}/good.sh` } });
+  assert.equal(g.status, 0, g.stdout);
+  assert.match(g.stdout, /screen: pass/);
+  assert.equal(fs.readFileSync(full, "utf-8"), "x\n");
+  // A screen with a missing script fails the preflight, before the queue.
+  assert.equal(run(ws, { cmd: `bash ${remote}/gates.sh`, screen: { cmd: `bash ${remote}/nope.sh` } }).status, 3);
+  const off = world();
+  fs.writeFileSync(path.join(off.remote, "gates.sh"), "true\n");
+  const o = run(off.ws, { cmd: `bash ${off.remote}/gates.sh`, screen: { cmd: `bash ${remote}/bad.sh` } });
+  assert.equal(o.status, 0);
+  assert.match(o.stdout, /screen skipped: boxRun\.screen is off/);
+});
+
+test("screen rule and replay: reject only when no metric's best pair + slack reaches the bar; the replay counts changed verdicts and saved rounds", async () => {
+  const { parseScreen, replay, screenVerdict } = await import("../lib/screen.ts");
+  const rule = { barPct: 0, slackPct: 1 };
+  assert.deepEqual(parseScreen("x\nLOOM_SCREEN a=+1.5 b=-2 junk\nLOOM_SCREEN a=0.5\n"), [{ a: 1.5, b: -2 }, { a: 0.5 }]);
+  assert.equal(screenVerdict([{ a: -3 }, { a: -0.5 }], rule).verdict, "pass", "one pair within the slack");
+  assert.equal(screenVerdict([{ a: -3, b: -1.1 }], rule).verdict, "reject");
+  assert.equal(screenVerdict([], rule).verdict, "pass", "nothing to judge by");
+  const round = (c: number, t: number, ms?: [number, number]) => ({ c: { dec_tps: c, ...(ms ? { step_ms: ms[0] } : {}) }, t: { dec_tps: t, ...(ms ? { step_ms: ms[1] } : {}) } });
+  const rows = [
+    { label: "t1", verdict: "worse: dec_tps -5%", rounds: [round(100, 95), round(100, 94), round(100, 95)] },
+    { label: "t2", verdict: "better: dec_tps +3%", rounds: [round(100, 97.5), round(100, 98.5), round(100, 110)] },
+    { label: "t3", verdict: "noise", rounds: [round(100, 95, [10, 9]), round(100, 95, [10, 9])] },
+    { label: "t4", verdict: "worse", rounds: [round(100, 90)] },
+  ];
+  const rep = replay(rows, rule, 2);
+  assert.equal(rep.rows, 3, "t4 has too few rounds");
+  assert.equal(rep.rejects, 2);
+  assert.deepEqual(rep.changed.map((c) => c.label), ["t2"], "a kept row screened out is a changed verdict");
+  assert.equal(rep.roundsSaved, 1, "t1's third round; t3 passes on its latency metric");
+});
