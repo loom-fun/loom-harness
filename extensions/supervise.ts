@@ -99,6 +99,8 @@ export default function (piBase: ExtensionAPI) {
   /** A blocking dialog in the pane (an extension's confirm or select): nobody away can answer it. */
   let dialog: { kind: string; title?: string; since: number; reported?: boolean } | undefined;
   const tools = new Map<string, Running>();
+  /** When the agent's last run ended (or the session started idle); none while it runs. */
+  let idleAt: number | undefined;
   const reported = new Set<string>();
   const jobs = new Map<string, { kind: "scout" | "overseer" | "ranker"; file?: string; ids?: string[] }>();
 
@@ -256,7 +258,10 @@ export default function (piBase: ExtensionAPI) {
       if (d.ctx?.isIdle?.() !== false && !d.ctx?.hasPendingMessages?.()) await settled(d.event, d.ctx);
     }
     if (!cfg) return;
-    heartbeat(cfg.stateDir);
+    // What the session is doing, for the digest's stall flags (lib/digest.ts): idle since, the longest tool call.
+    const inTool = [...tools.values()].filter((t) => !t.what.startsWith("loom_try") && !t.what.startsWith("job_status")).sort((a, b) => a.startedMs - b.startedMs)[0];
+    const pane = process.env.HERDR_PANE_ID ?? process.env.TMUX_PANE;
+    heartbeat(cfg.stateDir, Date.now(), { ...(ctxRef?.isIdle?.() && idleAt !== undefined ? { idleSince: idleAt } : {}), ...(inTool ? { tool: { what: inTool.what, since: inTool.startedMs } } : {}), ...(pane ? { pane } : {}) });
     // The autonomous release (lib/autorelease.ts): every 30 s, only in the worker's own session process, never while
     // paused. The worker is not asked; its steps report through events.
     // The config as it is on disk now: a blessed change (autoRelease off, holdWhileTesting) applies without a reload.
@@ -451,6 +456,7 @@ export default function (piBase: ExtensionAPI) {
         if (bad.length) emitEvent(cfg, "inputs", bad.map((c) => `${c.name}: ${c.detail}`).join("; ").slice(0, 600));
       })
       .catch(() => undefined);
+    idleAt = Date.now();
     clearInterval(timer);
     timer = setInterval(() => void tick().catch((e) => traceEmit("supervise", { error: String(e?.message ?? e).slice(0, 300) })), 3000);
     timer.unref();
@@ -487,6 +493,7 @@ export default function (piBase: ExtensionAPI) {
     askedUser = false;
     idleBecause = undefined;
     idleSinceMs = undefined;
+    idleAt = undefined;
   });
 
   // Standing rules belong to every run, in a restarted session too: in the system prompt, same text every run, so the
@@ -543,6 +550,7 @@ export default function (piBase: ExtensionAPI) {
     clearBackoff();
     ctxRef = ctx ?? ctxRef;
     idleSinceMs = Date.now();
+    idleAt ??= Date.now();
     // Pausing: the checkpoint turn has ended; compact (the cache is warm, the summary comes from the ledger) and hold.
     const pause = holdsWork(cfg.stateDir);
     if (pause?.phase === "checkpointing") {

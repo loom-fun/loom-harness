@@ -93,6 +93,9 @@ other nudges (continue, keep-fed, the compaction and reload resumes) wait until 
 Blocks (`loom_block`, lib/block.ts): one quiet `blocked` event per block, not per call; a re-block after a wake-up with
 no progress is the same block (its first time and text kept); a block older than `supervise.blockStaleMin` (30 min)
 raises one `stalled` (docs/supervision.md).
+`loom-pi digest` (lib/digest.ts) includes a main's track jobs and threshold-bucketed stall flags (OVERDUE job,
+STALE-BLOCK, idle / IDLE-NO-WORK, STUCK-TOOL; `supervise.digest`) read from the job stores, blocked.json and the
+session heartbeat (lib/pause.ts Beat: idleSince, the longest tool call, the pane).
 
 **Event-driven orchestrator** (lib/orchestrator.ts, `orchestrator.enabled`, default off; `loom-pi orchestrate`). Instead
 of a long-lived session woken by timers and messages, a job wakes on the events that need judgement (question, stalled,

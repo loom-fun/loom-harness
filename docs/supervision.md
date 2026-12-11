@@ -52,6 +52,16 @@ reads, two cron watchers polling every 10 minutes.
   quarter of its cache reads in the week of 2026-11-29, about 3.5 requests each at a ~540k context, mostly to learn
   that nothing had changed (docs/cost-analysis-2026-12.md). For lanes that run without the harness it has nothing to
   read; they still need `loom-pi pane state`.
+- The digest also flags stalls, which a line without clock readings could not show (a job 38 min on a test, a tool
+  call stuck 20 min, a lane 2 h blocked: humans caught these before the overseers did, 2026-12-07..10). A main's
+  line includes its tracks' running jobs (`track/job`). Flags, each naming the threshold it crossed and never the
+  elapsed time, so the line moves only when one is crossed (thresholds in `supervise.digest`, minutes, 0: off):
+  `OVERDUE job NAME (>30m)` past max(2x the median of its earlier runs, `jobOverdueMin` 30); `STALE-BLOCK (>30m)`
+  for a loom_block older than `supervise.blockStaleMin`; `idle, nothing running` once the agent has been idle
+  `idleWakeMin` (2) with no job, trial, block or pause, then `IDLE-NO-WORK (>15m)` at `idleMin`; `STUCK-TOOL CALL
+  (>15m)` for one tool call past `toolMin` (not job_status, a wait by design). Each steps up at 4x and 16x (30m, 2h,
+  8h). The session's heartbeat (session.json) carries what they need: idle since when, the longest tool call, its
+  pane.
 - Delivery never interrupts a tool call: `--now` arrives at the next turn boundary (pi's steer); the default waits for
   the run to end; `--after` waits until the current queue item is finished; `--wake` rides on the agent's next wake-up
   while it waits on a trial or job (at once if it is running or waiting on nothing, and after

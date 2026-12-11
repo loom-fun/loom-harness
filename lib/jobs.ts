@@ -278,12 +278,22 @@ export function jobDurationS(dir: string, s: JobStatus): number | undefined {
 /** The name without a trailing run number or date (bench-3, sweep_20261124): jobs that do the same work. */
 export const jobStem = (name: string) => name.replace(/[-_.]?\d+$/, "");
 
+/** Durations of earlier finished jobs with the same stem, sorted (seconds). */
+const earlierDurationsS = (dir: string, all: JobStatus[], s: JobStatus): number[] =>
+  all.filter((j) => j !== s && jobStem(j.name) === jobStem(s.name) && j.state === "done").map((j) => jobDurationS(dir, j)).filter((x): x is number => x !== undefined && x > 0).sort((a, b) => a - b);
+
+/** The median of earlier finished jobs with the same stem (seconds), if there are any. */
+export function jobMedianS(dir: string, all: JobStatus[], s: JobStatus): number | undefined {
+  const ds = earlierDurationsS(dir, all, s);
+  return ds.length ? ds[Math.floor(ds.length / 2)] : undefined;
+}
+
 /**
  * A running job's expected time left, from earlier finished jobs with the same stem (their median duration). The
  * agent polled job_status 43 times in one run; the answer says how long, and that it will be told.
  */
 export function jobEta(dir: string, all: JobStatus[], s: JobStatus): string {
-  const ds = all.filter((j) => j !== s && jobStem(j.name) === jobStem(s.name) && j.state === "done").map((j) => jobDurationS(dir, j)).filter((x): x is number => x !== undefined && x > 0).sort((a, b) => a - b);
+  const ds = earlierDurationsS(dir, all, s);
   const told = "you are told when it finishes: polling does not make it faster; do other work meanwhile";
   if (!ds.length) return `${told} (no earlier ${jobStem(s.name)} job to estimate from)`;
   const median = ds[Math.floor(ds.length / 2)];

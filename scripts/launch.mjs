@@ -766,7 +766,7 @@ export async function main(argv) {
       const memo = dg.readMemo(memoFile);
       const ds = (o._.length ? o._ : [cwd]).map((d) => {
         const c = loadConfig(findWorkspace(path.resolve(cwd, d)));
-        return dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex);
+        return dg.workspaceDigest(c.workspace, c.stateDir, memo[c.workspace]?.eventIndex, Date.now(), dg.digestOptions(c));
       });
       const r = dg.formatDigest(ds, memo, changed);
       // Only --changed moves the memo: a plain look does not hide changes from the next scheduled check.

@@ -464,6 +464,34 @@ test("watchdog: a tool call far past its time raises long-tool once", async () =
   }
 });
 
+test("heartbeat: says since when the agent is idle and which tool call runs longest, for the digest's stall flags", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
+  try {
+    const h = quietHarness();
+    await h.fire("session_start");
+    const beat = () => JSON.parse(fs.readFileSync(path.join(h.cfg.stateDir, "session.json"), "utf-8"));
+    await tick();
+    assert.equal(beat().idleSince, 1_000_000, "a session that starts idle is idle since its start");
+    await h.fire("agent_start");
+    h.ctx.idle = false;
+    await h.fire("tool_execution_start", { toolCallId: "w", toolName: "job_status", args: {} });
+    await h.fire("tool_execution_start", { toolCallId: "b", toolName: "bash", args: { command: "python bench.py" } });
+    await tick();
+    assert.equal(beat().idleSince, undefined);
+    assert.deepEqual(beat().tool, { what: "bash python bench.py", since: 1_000_000 + 3000 }, "a job_status wait is a wait by design");
+    await h.fire("tool_execution_end", { toolCallId: "b", toolName: "bash" });
+    await h.fire("tool_execution_end", { toolCallId: "w", toolName: "job_status" });
+    mock.timers.setTime(2_000_000);
+    h.ctx.idle = true;
+    await h.end("Nothing left.");
+    await tick();
+    assert.equal(beat().idleSince, 2_000_000);
+    assert.equal(beat().tool, undefined);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("reactions: a plateau starts the scouts once per interval, and their result is an event", async () => {
   mock.timers.enable({ apis: ["setInterval"] });
   try {
