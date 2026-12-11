@@ -130,3 +130,21 @@ test("pane restore: the caller's project's recorded agents that are not live sta
     await h.close();
   }
 });
+
+test("pane rename carries the record to the new name; close of a recorded agent that is gone only forgets it", async () => {
+  const s = setup();
+  recordAgent(s.reg, { name: "native", kind: "loom-pi", project: "qwen38dual", dir: "/w/native", args: ["--model", "gw/neon"], env: { LOOM_MAIL_ROLE: "native" }, pane: "w1:p9" });
+  recordAgent(s.reg, { name: "ghost", kind: "loom-pi", project: "qwen38dual", dir: "/w/ghost", args: [], env: {}, pane: "w1:p2" });
+  const h = await fakeHerdr({ "agent.list": { agents: [{ name: "native", agent: "pi", pane_id: "w1:p2", tab_id: "w1:t2", workspace_id: "w1" }] }, "workspace.list": { workspaces: [] }, "tab.list": { tabs: [] }, "pane.get": { pane: { tab_id: "w1:t2" } } });
+  const env = { LOOM_AGENTS_FILE: s.reg, HERDR_SOCKET_PATH: h.socket, FAKE_HERDR_LOG: s.log };
+  try {
+    const r = await pane(["rename", "native", "native2"], env);
+    assert.match(r.out, /w1:p2 is native2 \(was native; its mail role stays native until it is relaunched\)/);
+    assert.deepEqual(readRegistry(s.reg).map((e) => [e.name, e.dir]), [["ghost", "/w/ghost"], ["native2", "/w/native"]], "the gone agent's stale pane id is not mistaken for it");
+    assert.match((await pane(["close", "ghost"], env)).out, /ghost: not live; forgotten/);
+    assert.ok(!h.calls.some((c) => c.method === "pane.close"));
+    assert.deepEqual(readRegistry(s.reg).map((e) => e.name), ["native2"]);
+  } finally {
+    await h.close();
+  }
+});

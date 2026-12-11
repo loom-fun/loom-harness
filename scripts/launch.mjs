@@ -508,27 +508,27 @@ async function doPane(opts, cwd) {
   if (sub === "close") {
     // A deliberate close: the agent is forgotten too, so restore does not bring it back. A gone agent is only forgotten.
     const file = agents.registryFile();
-    const live = (await mux.herdrView()).agents.some((a) => a.name === target || a.pane_id === target);
-    if (!live) {
+    const live = (await mux.herdrView()).agents.find((a) => a.name === target || a.pane_id === target);
+    if (!live && !mux.isHerdrPaneId(target)) {
       if (agents.forgetAgent(file, target)) return void console.log(`${target}: not live; forgotten (restore will not start it)`);
       throw new Error(`herdr: no agent named ${target}`);
     }
     const pane = await mux.closePane(target);
-    const name = (agents.readRegistry(file).find((e) => e.name === target || e.pane === pane) ?? {}).name;
-    if (name) agents.forgetAgent(file, name);
-    return void console.log(`closed ${target} (${pane})${name ? `; ${name} forgotten` : ""}`);
+    const forgot = live?.name && agents.forgetAgent(file, live.name);
+    return void console.log(`closed ${target} (${pane})${forgot ? `; ${live.name} forgotten` : ""}`);
   }
   if (sub === "rename") {
     const name = text[0];
     if (!name) throw new Error("usage: loom-pi pane rename TARGET NAME");
+    const was = (await mux.herdrView()).agents.find((a) => a.name === target || a.pane_id === target)?.name;
     const pane = await mux.renameAgent(target, name);
     const file = agents.registryFile();
-    const old = agents.readRegistry(file).find((e) => e.name === target || e.pane === pane);
-    if (old && old.name !== name) {
+    const old = was && was !== name ? agents.readRegistry(file).find((e) => e.name === was) : undefined;
+    if (old) {
       agents.forgetAgent(file, old.name);
       agents.recordAgent(file, { ...old, name, pane });
     }
-    return void console.log(`${pane} is ${name}${old && old.name !== name ? ` (was ${old.name}; its mail role stays ${old.env.LOOM_MAIL_ROLE ?? old.name} until it is relaunched)` : ""}`);
+    return void console.log(`${pane} is ${name}${old ? ` (was ${old.name}; its mail role stays ${old.env.LOOM_MAIL_ROLE ?? old.name} until it is relaunched)` : ""}`);
   }
   if (sub === "move") {
     if (!text[0]) throw new Error("usage: loom-pi pane move TARGET WORKSPACE");
