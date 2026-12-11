@@ -50,7 +50,7 @@ a different thing.)
     "bench":   { "cmd": "...", "looks": [3, 6, 10], "metrics": ["tok_s", "ttft_ms"], "primary": ["tok_s"],
                  "lowerIsBetter": ["ttft_ms"] },
     "gates":   [ { "name": "exact", "cmd": "...", "timeoutS": 3600 } ],     // run only when the bench says keep
-    "profile": { "cmd": "..." },           // optional, after a keep (attribution); its log is kept for the agent
+    "profile": { "cmd": "...", "results": ["{out}/k.csv"], "parse": "...", "scenarios": ["dec"] },   // optional: loom_profile, and after a keep
     "keep":    { "noiseFloorPct": 0.5, "maxRegressPct": 2, "requireGates": ["exact"] },
     "retries": 2, "retryWaitS": 60,
     "timeoutS": { "stage": 600, "build": 1800, "screen": 900, "bench": 3600 },
@@ -68,7 +68,8 @@ problems: an unknown box, device, transport or placeholder, bad looks, a `requir
 Placeholders: `{commit}` `{champion}` (champion commit) `{candDir}` `{championDir}` `{trial}` `{lane}` (the workspace's
 tag) `{pairs}` `{offset}` (pairs already run, so ABBA order continues across looks) `{out}` (the step's output dir,
 `outDir`) `{candEnv}` and `{champEnv}` (the arms' env knobs as `K=V` words) `{src}` (check: the candidate's exported tree)
-`{workspace}` `{box}` `{device}` `{step}` and the machine's `vars` (a box's `boxes[].vars`; a CLI machine's
+`{workspace}` `{box}` `{device}` `{step}` `{variants}` (shootout) `{scenario}` (profile) `{dir}` `{log}` `{files}` (the
+profile's parser) and the machine's `vars` (a box's `boxes[].vars`; a CLI machine's
 `cli.machines[box].vars`). A control run on the champion fills the candidate's
 placeholders with the champion's.
 
@@ -192,6 +193,20 @@ Each variant is judged with loom_submit's rule at a last look (judgeLook, 95%): 
 `open`, `flat` (resolved, no gain) or `rejected`; ranked by state, then mean primary delta. The message lists them with
 deltas, CIs, commit and knobs, names the leader and the recipe to submit it to (`then`, default `default`). `verdict.json`
 has `verdict: "shootout"` and the ranking. An example is `templates/recipes/local-example/microbench.sh`.
+
+## Profile (lib/recipeprofile.ts, `loom_profile`)
+
+Running, fetching and parsing a profile are scripts; reading it is the agent's. With a recipe that has a `profile`,
+`loom_profile {scenario, recipe?, commit?}` starts a job (scripts/profile-run.mjs, `loom-profile-*`) that stages and
+builds the commit (default: the champion) like any candidate, runs `profile.cmd` with `{scenario}` on the recipe's
+machine through its transport (queued on its lock, infra retried), brings back `profile.results`, and runs
+`profile.parse` on this machine with `{dir}` (the step's local directory, with `step.log`), `{log}` and `{files}` (the
+fetched results, quoted). The parser's stdout, at most `profile.maxLines` (40) lines, is all the agent gets, when the
+job ends. Without a parser, `LOOM_HOTSPOT {"kernel":...,"pct":...,"calls":...,"ms":...}` lines in the step's log become
+the table (print those when the parser has to run where the traces are); without either, the log's last lines.
+`profile.scenarios` limits the scenarios (the first is the one profiled after a keep, whose table is in the verdict).
+Raw outputs stay under `STATE/submit/profiles/`. A workspace with a local `commands.profile` keeps the local profile
+unless `recipe` or `commit` is given. The example is `templates/recipes/local-example/profile.sh` and `hotspots.sh`.
 
 ## Record (lib/conclude.ts)
 

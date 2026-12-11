@@ -25,6 +25,7 @@ import { FINISH_JOB, budgetReminder, formatStatus, liveActivity, loomFinish, rev
 import { liveInFlight, takeResults } from "../lib/queue.ts";
 import { startRunners, startSubmitRunner } from "../lib/pause.ts";
 import { hasRecipes, recipesOfKind } from "../lib/recipe.ts";
+import { profileRecipe, startProfileJob } from "../lib/recipeprofile.ts";
 import { stageLines } from "../lib/stages.ts";
 import { loomProfile } from "../lib/loomprofile.ts";
 import { championCheckDue } from "../lib/championcheck.ts";
@@ -243,14 +244,22 @@ export default function (piBase: ExtensionAPI) {
     name: "loom_profile",
     label: "Loom profile",
     description:
-      "Profile the champion (or the baseline) in one scenario: GPU busy vs wall time (host and launch overhead), time and dispatches per step, kernel families with the bandwidth they achieve, the top kernels, and the change since the baseline. Scenarios: dec (short decode), pf2k, pf8k (prefill), long32k, long64k (prefill plus decode at that context), c4 (four concurrent requests); depth 0 profiles undrafted decode. Use it to decide what to work on; trials profile themselves. Not while a trial is running.",
+      "Profile a build in one scenario and get the hotspot table to read (kernel, time %, calls), never raw traces. With a recipe that has a profile step (submit.recipes; docs/submit.md \"Profile\"): the champion, or `commit`, is staged and built on the recipe's machine, profiled there through the queue, its outputs fetched and parsed by the recipe's parser; it runs as a job and the table arrives when it ends (do not poll, do not write your own profile scripts or parsers). Without one: the local profile (scenarios dec, pf2k, pf8k, long32k, long64k, c4; GPU busy vs wall time, kernel families, top kernels, change since the baseline; depth 0 profiles undrafted decode). Use it to decide what to work on.",
     parameters: Type.Object({
-      scenario: StringEnum(["dec", "pf2k", "pf8k", "long32k", "long64k", "c4"] as const),
-      depth: Type.Optional(Type.Number({ description: "Pin the draft depth (0: undrafted)" })),
-      reps: Type.Optional(Type.Number({ description: "Runs to merge (1-5); the spread shows which kernels are noisy" })),
+      scenario: Type.String({ description: "The scenario: one of the recipe's profile.scenarios, or for the local profile dec, pf2k, pf8k, long32k, long64k, c4" }),
+      recipe: Type.Optional(Type.String({ description: "The recipe whose profile step to run (default: default, else the first with one)" })),
+      commit: Type.Optional(Type.String({ description: "Recipe profile: the commit to profile (default: the champion)" })),
+      depth: Type.Optional(Type.Number({ description: "Local profile: pin the draft depth (0: undrafted)" })),
+      reps: Type.Optional(Type.Number({ description: "Local profile: runs to merge (1-5); the spread shows which kernels are noisy" })),
       target: Type.Optional(StringEnum(["champion", "baseline"] as const)),
     }),
     async execute(_id, p: any) {
+      // A recipe profile when asked for one, or when the workspace has no local profile command but a recipe has one.
+      const viaRecipe = !!(p.recipe || p.commit) || (!cfg.commands.profile && !("error" in profileRecipe(cfg)));
+      if (viaRecipe) {
+        const r = startProfileJob(cfg, new JobStore(path.join(cfg.stateDir, "jobs")), { scenario: String(p.scenario), ...(p.recipe ? { recipe: p.recipe } : {}), ...(p.commit ? { commit: p.commit } : {}) });
+        return text(r.text, { status: r.ok ? "started" : "refused", ...(r.job ? { job: r.job } : {}) });
+      }
       if (cfg.agent.location === "local") return text("With a local agent model the GPU memory is shared: profiles run inside loom_try (they follow its focus).");
       return text(await loomProfile({ cfg, run: defaultRunner, probe: systemProbe(cfg, defaultRunner), owned, trace: getTrace() }, p));
     },

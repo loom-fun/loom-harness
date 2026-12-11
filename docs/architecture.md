@@ -436,6 +436,15 @@ clearly worse variants get a rejected lever row and a closed door; nothing is ev
 with loom_submit. The queue item is a recipe item (`input.shootout`), run by the submit runner. Why: microbench
 shootouts and sweeps were 9% of jobs (38% in one kernel lane), each a bespoke sweep script and by-eye ranking.
 
+**Recipe profile** (lib/recipeprofile.ts, docs/submit.md "Profile"; used when a recipe has `profile` and the
+workspace has no local `commands.profile`, or when loom_profile names a recipe or commit). The profile step runs as a job
+(scripts/profile-run.mjs, `loom-profile-*`): the commit staged and built once (lib/recipesession.ts), `profile.cmd` with
+`{scenario}` on the recipe's machine, `profile.results` fetched, `profile.parse` run here; the agent receives only the
+parsed table (or a table of `LOOM_HOTSPOT` lines), in the job's end message (extensions/jobs.ts gives these jobs a 4.6k
+tail). The profile of a keep uses the same table in its verdict. Why: lanes hand-wrote profile launchers and trace
+parsers (struct.unpack over ssh) per candidate, about 4% of lane spend; the reading still produces the next idea, so it
+stays with the agent.
+
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
 compaction). Over maxChars the agent gets the first headChars (6000), up to errorLines (40) error lines from the middle

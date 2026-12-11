@@ -71,7 +71,8 @@ export function recipeSession(d: SessionDeps, r: Recipe, o: { trial: string; dir
   const steps: StageRecord[] = o.steps ?? [];
   /** Seconds each step waited for its machine's lock (reported in the verdict when it delayed the run). */
   const waits: Array<{ tag: string; waitS: number }> = [];
-  const s = { steps, waits, retries: 0, measuredOn, dirOf, armVars, runStep, settle, simple, prepare };
+  /** lastDir: the local directory of the last step run (its step.log and fetched results). */
+  const s = { steps, waits, retries: 0, lastDir: "", measuredOn, dirOf, armVars, runStep, settle, simple, prepare };
   let seq = 0;
 
   /** One step on its machine (stage and check: this one); a thrown transport error is rc -1. */
@@ -79,6 +80,7 @@ export function recipeSession(d: SessionDeps, r: Recipe, o: { trial: string; dir
     const label = extra.name ?? arm.name;
     const tag = `${o.trial}-${++seq}-${step}${label ? `-${label}` : ""}${arm.champion ? "-champ" : ""}`.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 100);
     const vars = { ...armVars(arm), ...(extra.pairs !== undefined ? { pairs: String(extra.pairs), offset: String(extra.offset ?? 0) } : { pairs: "0", offset: "0" }), step: tag, ...(extra.vars ?? {}) };
+    s.lastDir = path.join(o.dir, "steps", tag);
     const where: TransportName = step === "stage" || step === "check" || extra.where === "local" ? "local" : r.transport;
     const t0 = now();
     let res: StepResult;

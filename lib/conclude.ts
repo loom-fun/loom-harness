@@ -54,7 +54,8 @@ export interface SubmitOutcome {
   measuredOn: string;
   /** Pairs whose AB/BA order did not continue the bench's alternation (the script ignores {offset}). */
   misordered?: number;
-  profile?: { log: string; tail: string };
+  /** The profile of a keep: its log, and the parsed hotspot table when the recipe's profile makes one. */
+  profile?: { log: string; tail: string; table?: string };
   resultDir: string;
 }
 
@@ -75,7 +76,7 @@ export function submitSummary(item: QueueItem, o: SubmitOutcome): string {
   const deltas = Object.entries(o.decided?.comparisons ?? {}).map(([k, c]) => show(k, c));
   const gates = o.gates.length ? [`gates: ${o.gates.map((g) => `${g.name} ${g.pass ? "pass" : "FAIL"}${g.detail ? ` (${g.detail})` : ""}${g.required ? "" : " (informational)"}`).join("; ")}`] : [];
   const lines: string[] = [];
-  if (o.status === "kept") lines.push(`${head}: KEPT vs ${o.champion.label} ${where}, ${o.rounds.length} pairs: ${o.why}`, ...deltas, ...gates, "Committed as the new champion.", ...(o.profile ? [`profile: ${o.profile.log}`] : []));
+  if (o.status === "kept") lines.push(`${head}: KEPT vs ${o.champion.label} ${where}, ${o.rounds.length} pairs: ${o.why}`, ...deltas, ...gates, "Committed as the new champion.", ...(o.profile ? (o.profile.table ? [`profile (${o.profile.log}):`, o.profile.table] : [`profile: ${o.profile.log}`]) : []));
   else if (o.status === "rejected") lines.push(`${head}: REJECTED vs ${o.champion.label} ${where}: ${o.why}`, ...deltas, ...gates, ...(o.logLines && o.cls === "test" ? [o.logLines] : []), "Champion unchanged; a closed door was recorded.");
   else if (o.status === "inconclusive") lines.push(`${head}: INCONCLUSIVE vs ${o.champion.label} ${where} after ${o.rounds.length} pairs: ${o.why}`, ...deltas, "Not kept, not shown worse: you judge (a bigger change, or submit with more pairs).");
   else if (o.status === "failed") lines.push(`${head}: FAILED (${o.cls}): ${o.why}`, ...(o.logLines ? [o.logLines] : []), "Repair the change and submit again.");

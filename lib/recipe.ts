@@ -38,7 +38,13 @@ export interface Recipe {
   screen?: { cmd: string; pairs: number; barPct?: number; slackPct: number };
   bench: { cmd: string; looks: number[]; metrics: string[]; primary: string[]; lowerIsBetter: string[] };
   gates: Array<{ name: string; cmd: string; timeoutS?: number }>;
-  profile?: { cmd: string; timeoutS?: number };
+  /**
+   * The profile step (loom_profile, and after a keep): `cmd` on the recipe's machine with {scenario}; `results` are files
+   * the transport brings back; `parse`, on this machine, prints the compact hotspot table the agent reads ({dir}: the
+   * step's local directory, {log}: its log, {files}: the fetched results); without one, LOOM_HOTSPOT lines in the log
+   * make the table. `scenarios` limits {scenario} (the first is the one profiled after a keep).
+   */
+  profile?: { cmd: string; timeoutS?: number; results?: string[]; parse?: string; scenarios?: string[]; maxLines: number };
   keep: { noiseFloorPct: number; maxRegressPct: number; requireGates: string[] };
   /**
    * kind "shootout": the microbench prints `LOOM_PAIR {"variant":NAME,...}` per pair and variant ({variants}: the
@@ -58,7 +64,7 @@ export interface Recipe {
 const TIMEOUTS: Record<StepName, number> = { stage: 600, check: 1800, build: 1800, screen: 900, bench: 3600, gate: 3600, profile: 1800, shootout: 3600, release: 3600 };
 
 /** The placeholders a recipe template may use (besides the box's vars and {harness}). */
-export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step", "variants"] as const;
+export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step", "variants", "scenario", "dir", "log", "files"] as const;
 
 type RecipeCfg = Pick<LoomConfig, "submit" | "boxes" | "stateDir"> & { cli?: { machines?: Record<string, { vars?: Record<string, string> }> } };
 
@@ -145,7 +151,18 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
     ...(s?.cmd ? { screen: { cmd: String(s.cmd), pairs: num(s.pairs, 1), ...(s.barPct !== undefined ? { barPct: Number(s.barPct) } : {}), slackPct: num(s.slackPct, 1) } } : {}),
     bench: { cmd: String(b.cmd ?? ""), looks, metrics: strings(b.metrics), primary: strings(b.primary), lowerIsBetter: strings(b.lowerIsBetter) },
     gates,
-    ...(raw.profile?.cmd ? { profile: { cmd: String(raw.profile.cmd), ...(raw.profile.timeoutS ? { timeoutS: Number(raw.profile.timeoutS) } : {}) } } : {}),
+    ...(raw.profile?.cmd
+      ? {
+          profile: {
+            cmd: String(raw.profile.cmd),
+            ...(raw.profile.timeoutS ? { timeoutS: Number(raw.profile.timeoutS) } : {}),
+            ...(Array.isArray(raw.profile.results) && raw.profile.results.length ? { results: strings(raw.profile.results) } : {}),
+            ...(raw.profile.parse ? { parse: String(raw.profile.parse) } : {}),
+            ...(Array.isArray(raw.profile.scenarios) && raw.profile.scenarios.length ? { scenarios: strings(raw.profile.scenarios) } : {}),
+            maxLines: Math.max(5, Math.floor(num(raw.profile.maxLines, 40))),
+          },
+        }
+      : {}),
     keep: { noiseFloorPct: num(keepRaw.noiseFloorPct, 1), maxRegressPct: num(keepRaw.maxRegressPct, 2), requireGates },
     ...(so ? { shootout: { cmd: String(so.cmd ?? ""), pairs: looks[0], maxVariants: Math.max(1, Math.floor(num(so.maxVariants, 6))), ...(so.then ? { then: String(so.then) } : {}) } } : {}),
     retries: Math.max(0, Math.floor(num(raw.retries, 2))),
@@ -157,7 +174,7 @@ export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe 
   for (const m of recipe.bench.primary) if (recipe.bench.metrics.length && !recipe.bench.metrics.includes(m)) errors.push(`bench.primary ${m} is not in bench.metrics`);
   // Every template with dummy values: an unknown placeholder is a config error now, not a failed step later.
   const dummy = Object.fromEntries(PLACEHOLDERS.map((p) => [p, "x"])) as Record<string, string>;
-  const templates: Array<[string, string | undefined]> = [["stage", recipe.stage], ["candDir", recipe.candDir], ["check", recipe.check], ["build", recipe.build], ["screen", recipe.screen?.cmd], ["bench", recipe.bench.cmd], ["profile", recipe.profile?.cmd], ["outDir", recipe.outDir], ...gates.map((g: { name: string; cmd: string }): [string, string] => [`gate ${g.name}`, g.cmd])];
+  const templates: Array<[string, string | undefined]> = [["stage", recipe.stage], ["candDir", recipe.candDir], ["check", recipe.check], ["build", recipe.build], ["screen", recipe.screen?.cmd], ["bench", recipe.bench.cmd], ["profile", recipe.profile?.cmd], ["profile.parse", recipe.profile?.parse], ...(recipe.profile?.results ?? []).map((f): [string, string] => ["profile.results", f]), ["outDir", recipe.outDir], ...gates.map((g: { name: string; cmd: string }): [string, string] => [`gate ${g.name}`, g.cmd])];
   for (const [what, tpl] of templates) {
     if (!tpl) continue;
     try {

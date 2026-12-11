@@ -32,7 +32,18 @@
           "noiseFloorPct": 1,
           "maxRegressPct": 2
         },
-        "retries": 2
+        "retries": 2,
+        "profile": {
+          "cmd": "bash {workspace}/profile.sh {candDir} {scenario} {out}",
+          "results": [
+            "{out}/kernels.csv"
+          ],
+          "parse": "bash {workspace}/hotspots.sh {files}",
+          "scenarios": [
+            "decode",
+            "prefill"
+          ]
+        }
       },
       "shootout": {
         "kind": "shootout",

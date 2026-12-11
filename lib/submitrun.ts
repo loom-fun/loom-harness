@@ -187,10 +187,13 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   // 6. The profile of a keep: attribution for the agent; it never changes the verdict.
   let profile: SubmitOutcome["profile"];
   if (r.profile) {
-    const res = await runStep("profile", candArm, r.profile.cmd, r.profile.timeoutS ? { timeoutS: r.profile.timeoutS } : {});
+    const scenario = r.profile.scenarios?.[0] ?? "default";
+    const res = await runStep("profile", candArm, r.profile.cmd, { vars: { scenario }, ...(r.profile.results ? { results: r.profile.results } : {}), ...(r.profile.timeoutS ? { timeoutS: r.profile.timeoutS } : {}) });
     const file = path.join(dir, "profile.log");
     fs.writeFileSync(file, res.tail);
-    profile = { log: file, tail: res.tail.slice(-1500) };
+    const { profileTable } = await import("./recipeprofile.ts");
+    const table = res.rc === 0 ? await profileTable(r, { dir: ses.lastDir, log: res.tail, files: res.files, vars: { ...ses.armVars(candArm), scenario }, cwd: cfg.workspace, ...(d.spawn ? { spawn: d.spawn } : {}) }).catch(() => undefined) : undefined;
+    profile = { log: file, tail: res.tail.slice(-1500), ...(table ? { table } : {}) };
   }
   return out({ status: "kept", why: j.why, ...measured, gates, ...(profile ? { profile } : {}) });
 }

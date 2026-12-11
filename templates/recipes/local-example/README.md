@@ -10,5 +10,8 @@ No boxes: every step runs on this machine through the local transport, timed ste
 - `microbench.sh CHAMPION_DIR VARIANTS_JSON PAIRS`: the `shootout` recipe's command (loom_shootout): every variant
   against the champion in one run, one `LOOM_PAIR {"variant":...}` line per pair and variant.
 
+- `profile.sh BUILD_DIR SCENARIO OUT_DIR` and `hotspots.sh KERNELS_CSV`: the `profile` step (loom_profile, and the
+  profile of a keep) and its parser, which turns the fetched CSV into the table the agent reads.
+
 Then `loom-pi submit list` (is it runnable?), `loom-pi submit calibrate` (the champion on both arms: the floors this
 machine can resolve), and the lane uses `loom_submit`. See docs/submit.md.
