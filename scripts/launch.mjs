@@ -40,6 +40,10 @@ usage:
                               after --heartbeat MIN (180) with nothing, "nothing actionable in N h". --project NAME:
                               the project's registered lanes and their tracks, and its mail. Each caller has its own
                               memo (by $LOOM_MAIL_ROLE and mode) unless --memo names one
+  loom-pi overseer install-hooks DIR [--state FILE]...
+                              print (never write) the Claude Code SessionStart hook for DIR/.claude/settings.json that
+                              prints OVERSEER.md and OVERSEER_STATE.md (or the --state files, or $LOOM_OVERSEER_STATE)
+                              back into an overseer's context after a compaction or resume
   loom-pi tell [--now | --next | --after | --wake | --rule] TEXT
                               message the running agent without touching its pane: with its next wake-up while it
                               waits on a trial or job, else when its run ends (default, --wake: waking an idle agent
@@ -157,7 +161,7 @@ export function parseArgs(argv) {
     args.length = dd;
   }
   const first = args[0];
-  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options"].includes(first)) {
+  if (["init", "doctor", "trace", "stats", "headless", "leads", "scout", "tell", "queue", "events", "release", "reload", "bless", "status", "targets", "pause", "resume", "rank", "unregister", "approve", "decline", "numeric", "orchestrate", "decide", "lint", "gpu", "devlab", "research", "pane", "digest", "options", "overseer"].includes(first)) {
     out.cmd = first;
     args.shift();
   }
@@ -986,6 +990,25 @@ export async function main(argv) {
     const roles = ["overseer", ...(process.env.LOOM_MAIL_ROLE ? [process.env.LOOM_MAIL_ROLE] : [])];
     const r = await dg.waitDigest({ cfgs, memoFile, mail: { root, roles }, heartbeatMs: Number(o["--heartbeat"]?.[0] ?? waitMin ?? 180) * 60_000, everyMs: Number(o["--every"]?.[0] ?? 60) * 1000, paneStatus });
     return void console.log(r.text);
+  }
+  if (opts.cmd === "overseer") {
+    // loom-pi overseer install-hooks DIR [--state FILE]...: print the Claude Code hook that re-reads the state (lib/overseer.ts).
+    const [sub, ...more] = opts.rest;
+    if (sub !== "install-hooks") throw new Error("usage: loom-pi overseer install-hooks DIR [--state FILE]...");
+    const o = options(more, ["--state"], []);
+    const dir = path.resolve(cwd, o._[0] ?? ".");
+    const files = o["--state"] ?? ["OVERSEER.md", "OVERSEER_STATE.md"];
+    const { installHooksText } = await import("../lib/overseer.ts");
+    let existing;
+    try {
+      existing = fs.readFileSync(path.join(dir, ".claude", "settings.json"), "utf-8");
+    } catch {
+      existing = undefined;
+    }
+    console.log(installHooksText(dir, files, existing).join("\n"));
+    for (const f of files.map((f) => path.resolve(dir, f)).filter((f) => path.basename(f).endsWith("STATE.md") && !fs.existsSync(f)))
+      console.log(`# ${f} does not exist yet: start it from ${path.join(ROOT, "templates", "overseer", "OVERSEER_STATE.md")}`);
+    return;
   }
   if (opts.cmd === "status") {
     const { loadConfig } = await import("../lib/config.ts");

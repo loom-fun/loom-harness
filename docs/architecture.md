@@ -510,6 +510,13 @@ caller's herdr workspace, Claude with its folder pre-trusted and its own session
 `~/.cache/loom-harness/agents.json` (lib/agents.ts). `pane list|close|rename|move|keys|answer|relaunch|restore` work
 from that registry and herdr's `agent.list`, reconciled on every read; relaunch and restore never start a live agent
 twice and name an unnamed one again instead. Overseers' cheat sheet: claude/skills/loom-overseer/SKILL.md.
+Overseer state (lib/overseer.ts, templates/overseer/): a Claude Code overseer keeps OVERSEER_STATE.md (user rules,
+goals, lanes, decisions, open questions, merge state, machines, one-off next checks; template
+templates/overseer/OVERSEER_STATE.md). A SessionStart hook with matcher `compact|resume` (Claude Code's sources:
+startup, resume, clear, compact, fork; a hook's stdout enters the context) prints each file of `$LOOM_OVERSEER_STATE`
+(colon-separated), else the folder's OVERSEER.md and OVERSEER_STATE.md. `loom-pi overseer install-hooks DIR [--state
+FILE]...` prints the fragment for DIR/.claude/settings.json and, when that file exists, the merged result (an earlier
+harness hook replaced, everything else kept); it writes nothing. Snippet: templates/overseer/claude-hooks.json.
 
 ## What the worker sees
 
