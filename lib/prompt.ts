@@ -60,11 +60,32 @@ export function limitsSection(cfg: LoomConfig, floors: Record<string, number>): 
     .join("\n");
 }
 
-/** With loom_submit recipes (docs/submit.md): the lane submits candidates instead of assembling runs by hand. */
-function submitLine(cfg: LoomConfig): string {
-  const names = Object.keys(submitRecipes(cfg));
+/**
+ * With loom_submit recipes (docs/submit.md): the lane submits candidates instead of assembling runs by hand, and the
+ * other recipe tools (shootout, profile, release) replace the job_start scripts it would write for them. Agents reason,
+ * scripts run: the lane edits, proposes and reads; the harness stages, queues, measures, decides, records and waits.
+ */
+export function submitLine(cfg: LoomConfig): string {
+  const all = submitRecipes(cfg);
+  const names = Object.keys(all);
   if (!names.length) return "";
-  return `- Recipes: ${names.join(", ")}. A candidate a recipe covers goes through loom_submit (one call: the harness stages, builds, benches in pairs, gates, decides and records; infra failures are retried without you). Never assemble its stage, bench or gate runs with job_start; job_start is for work no recipe covers (profiles you read, microbenchmarks, bisects). Keep 2-3 candidates queued; the verdict wakes you.`;
+  const kind = (k: string) => names.filter((n) => (k === "bench" ? !all[n].kind || all[n].kind === "bench" : all[n].kind === k));
+  const bench = kind("bench");
+  const shoot = kind("shootout");
+  const rel = kind("release");
+  const prof = names.filter((n) => !!(all[n].profile as { cmd?: string } | undefined)?.cmd);
+  const uses = [
+    bench.length ? "a candidate goes through loom_submit (one call: the harness stages, builds, benches in pairs, gates, decides and records; infra failures are retried without you)" : "",
+    shoot.length ? `variants of one idea (tile sizes, knob sets) go through loom_shootout (${shoot.join(", ")}: one locked microbench run, ranked; submit the leader)` : "",
+    prof.length ? "a profile goes through loom_profile (you get the hotspot table, not the traces)" : "",
+    rel.length ? `a release goes through loom_release (${rel.join(", ")}; publishing waits for a person's approval, never ask for it by hand)` : "",
+  ].filter(Boolean);
+  return [
+    `- Recipes: ${names.join(", ")}. Agents reason, scripts run: ${uses.join("; ")}.`,
+    "  Do not write per-candidate wrapper, sweep, profile or parse scripts for what a recipe covers, and do not assemble its runs with job_start; job_start is for work no recipe covers (bisects, one-off probes).",
+    "  Do not poll: no job_status loops, gpu status, HALT checks or inbox checks while candidates run. Each verdict wakes you, says how long it waited for the lock, and carries the mail that came meanwhile.",
+    `  ${bench.length ? "Keep 2-3 candidates queued: while one measures, prepare and submit the next." : "Keep the queue busy: prepare the next while one runs."}`,
+  ].join("\n");
 }
 
 /** The pieces of pi's options this touches (pi's BuildSystemPromptOptions). */

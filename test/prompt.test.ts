@@ -39,3 +39,20 @@ test("the agent's name comes from config (agent.name): two workspaces' agents ca
   assert.match(loadPrompt(DEFAULT_PROMPT)!.preamble, /^You are Neon, /);
   assert.match(loadPrompt(DEFAULT_PROMPT, { agentName: "Neon-Qwen" })!.preamble, /^You are Neon-Qwen, /);
 });
+
+test("the recipe line: loom_submit and only the recipe tools this workspace has; no wrapper scripts, no polling, 2-3 queued", async () => {
+  const { resolveConfig } = await import("../lib/config.ts");
+  const { submitLine } = await import("../lib/prompt.ts");
+  const cfgOf = (recipes: Record<string, unknown>) => resolveConfig({ workspace: "/w", submit: { recipes } }, { cwd: "/w", home: "/h" });
+  assert.equal(submitLine(cfgOf({})), "");
+  const bench = submitLine(cfgOf({ default: { bench: { cmd: "b" } } }));
+  assert.match(bench, /^- Recipes: default\. Agents reason, scripts run: a candidate goes through loom_submit/);
+  assert.doesNotMatch(bench, /loom_shootout|loom_profile|loom_release/, "only tools this workspace has");
+  assert.match(bench, /Do not write per-candidate wrapper, sweep, profile or parse scripts/);
+  assert.match(bench, /Do not poll: no job_status loops, gpu status, HALT checks or inbox checks/);
+  assert.match(bench, /Keep 2-3 candidates queued/);
+  const all = submitLine(cfgOf({ default: { bench: { cmd: "b" }, profile: { cmd: "p" } }, sweep: { kind: "shootout", shootout: { cmd: "m" } }, rel: { kind: "release", release: { steps: [] } } }));
+  assert.match(all, /loom_shootout \(sweep: one locked microbench run, ranked; submit the leader\)/);
+  assert.match(all, /a profile goes through loom_profile \(you get the hotspot table, not the traces\)/);
+  assert.match(all, /a release goes through loom_release \(rel; publishing waits for a person's approval/);
+});

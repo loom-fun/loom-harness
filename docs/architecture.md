@@ -403,7 +403,11 @@ makes loom_try candidates for the trial runner, which the box-run lanes do not u
 gaps of 5 min or more with an empty queue, while 258 lane-hours waited on it at other times (opus §1.3, P4).
 
 **loom_submit** (docs/submit.md; off unless loom-distro.json `submit.recipes` names a recipe: then the tool is shown, the
-limits section of the prompt says to use it, and the `loom-submit` runner job exists). The lane submits a candidate
+limits section of the prompt says to use it, and the `loom-submit` runner job exists). The limits line (lib/prompt.ts
+submitLine) names only the recipe tools the workspace has (loom_submit, loom_shootout, loom_profile, loom_release) and
+says plainly: no per-candidate wrapper, sweep, profile or parse scripts for what a recipe covers, no polling (job_status
+loops, gpu status, HALT or inbox checks: the verdict carries waits and mail), keep 2-3 candidates queued; the
+loom-distro skill and prompts/system.md say the same. The lane submits a candidate
 (`loom_submit {lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes?}`) and keeps working; everything else is
 code. The front (lib/submit.ts submitRecipe) is loom_try's: pause, idea and lead rules, the same-failure streak, repeat
 and no-op checks, then freeze (the work tree, or the given commit under the trial ref) and enqueue with `input.recipe`;

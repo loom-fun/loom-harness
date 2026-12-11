@@ -32,6 +32,11 @@ loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? 
 - `loom-pi submit status` (in flight, latest verdicts), `loom-pi submit list` (recipes, whether each can run, calibrated
   or not), `loom-pi submit calibrate [RECIPE] [--pairs N]`.
 
+What lanes are told (lib/prompt.ts submitLine, the loom-distro skill): agents reason, scripts run. With a recipe, a
+candidate is one loom_submit call, variants one loom_shootout, a profile one loom_profile, a release one loom_release;
+no per-candidate wrapper, sweep, profile or parse scripts; no polling (the verdict says how long it waited and carries
+the mail); 2-3 candidates queued.
+
 ## Recipe (loom-distro.json `submit.recipes`)
 
 Recipes live under `submit.recipes`, by name. (Top-level `recipes` is the cross-project recipe memory, lib/recipes.ts,
