@@ -1063,6 +1063,7 @@ export async function main(argv) {
         console.error(`digest: skipping ${d}: ${e.message}`);
       }
     }
+    if (!cfgs.length) throw new Error("no workspace to look at: name workspaces or --project NAME");
     const paneStatus = async (p) => (await import("../lib/mux.ts")).paneStatus(p);
     if (!wait) {
       const changed = !!o["--changed"];
