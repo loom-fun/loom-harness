@@ -23,6 +23,7 @@ import { readState, updateState } from "./state.ts";
 import { championEnv, formatEnvDiff } from "./envmerge.ts";
 import { findPriorAttempts, formatPriorAttempts } from "./closeddoors.ts";
 import { formatQueueDepth, queueDepthPerGpu } from "./fleetrunner.ts";
+import { gpuStatus } from "./gpulock.ts";
 
 export function asyncMode(cfg: LoomConfig): { async: boolean; why: string } {
   const mode = cfg.trial.async;
@@ -161,6 +162,7 @@ export async function submitRecipe(d: SubmitRecipeDeps, input: TryInput & { reci
   const { parseRecipe, calibrationKey } = await import("./recipe.ts");
   const parsed = parseRecipe(d.cfg, input.recipe);
   if ("errors" in parsed) return { kind: "refused", text: `Not submitted: ${parsed.errors.join("; ")}.` };
+  if (parsed.recipe.kind !== "bench") return { kind: "refused", text: `Not submitted: recipe ${input.recipe} is a ${parsed.recipe.kind} recipe; loom_submit runs bench recipes${parsed.recipe.kind === "shootout" ? " (use loom_shootout)" : ""}.` };
   input = withChampionEnv(d.cfg.stateDir, d.ledger, input) as TryInput & { recipe: string };
   const paused = holdsWork(d.cfg.stateDir);
   if (paused) return { kind: "refused", text: `Not submitted: ${pausedText(paused)}. Nothing was changed; end your turn.` };
@@ -206,6 +208,79 @@ export async function submitRecipe(d: SubmitRecipeDeps, input: TryInput & { reci
   return {
     kind: "queued",
     trial: frozen.trial,
-    text: `${frozen.trial} ${input.lever}: queued for recipe ${input.recipe} on ${calibrationKey(parsed.recipe)}${ahead ? `, behind ${ahead}` : ""} (${commit ? `commit ${frozen.commit.slice(0, 10)}` : "the work tree as it is now"}). The verdict arrives as a message; infra failures are retried without you. Keep the next candidate coming: 2-3 queued keeps the machine busy.${prior ? `\n${prior}` : ""}`,
+    text: `${frozen.trial} ${input.lever}: queued for recipe ${input.recipe} on ${calibrationKey(parsed.recipe)}${ahead ? `, behind ${ahead}` : ""} (${commit ? `commit ${frozen.commit.slice(0, 10)}` : "the work tree as it is now"}). The verdict arrives as a message; infra failures are retried without you. Keep the next candidate coming: 2-3 queued keeps the machine busy.${lockNote(d.cfg, parsed.recipe)}${prior ? `\n${prior}` : ""}`,
   };
+}
+
+/**
+ * Queue a shootout (lib/shootout.ts): variants of one idea against the champion in one microbench run, ranked for the
+ * agent. Refused while paused, for a recipe that is not a shootout, for more variants than the recipe allows, for a
+ * commit that does not resolve, or for a quote in an env value ({variants} is one single-quoted word). Variants without
+ * a commit use the work tree as it is now (snapshotted); "champion" names the champion's commit.
+ */
+export async function submitShootout(d: SubmitRecipeDeps, input: TryInput & { recipe: string }, variants: Array<{ name?: string; commit?: string; env?: Record<string, string | null> }>): Promise<Submitted> {
+  const { parseRecipe, calibrationKey } = await import("./recipe.ts");
+  const parsed = parseRecipe(d.cfg, input.recipe);
+  if ("errors" in parsed) return { kind: "refused", text: `Not submitted: ${parsed.errors.join("; ")}.` };
+  const r = parsed.recipe;
+  if (r.kind !== "shootout" || !r.shootout) return { kind: "refused", text: `Not submitted: recipe ${input.recipe} is not a shootout recipe (kind "shootout").` };
+  const paused = holdsWork(d.cfg.stateDir);
+  if (paused) return { kind: "refused", text: `Not submitted: ${pausedText(paused)}. Nothing was changed; end your turn.` };
+  if (!variants.length || variants.length > r.shootout.maxVariants) return { kind: "refused", text: `Not submitted: give 1 to ${r.shootout.maxVariants} variants (got ${variants.length}).` };
+  const names = variants.map((v, i) => v.name ?? `v${i + 1}`);
+  const badName = names.find((n) => !/^[\w.-]{1,40}$/.test(n) || n === "champion");
+  if (badName !== undefined) return { kind: "refused", text: `Not submitted: variant name ${JSON.stringify(badName)}: use letters, digits, ".", "_" or "-" (and not "champion").` };
+  if (new Set(names).size !== names.length) return { kind: "refused", text: "Not submitted: variant names must differ." };
+  const quoted = variants.find((v) => Object.entries(v.env ?? {}).some(([k, x]) => /'/.test(k) || (typeof x === "string" && /'/.test(x))));
+  if (quoted) return { kind: "refused", text: "Not submitted: an env knob of a variant contains a single quote; {variants} is passed as one single-quoted word." };
+  const flight = inFlight(d.cfg.stateDir);
+  const mine = flight.filter((i) => !!i.input.recipe);
+  if (mine.length >= SUBMIT_MAX_IN_FLIGHT) return { kind: "full", text: `${mine.length} submissions are already in flight (${mine.map((i) => `${i.frozen.trial} ${i.input.lever}`).join("; ")}). Their results arrive as messages.` };
+  const st = readState(d.cfg.stateDir);
+  const resolved: Array<{ name: string; commit?: string; env: Record<string, string> }> = [];
+  for (const [i, v] of variants.entries()) {
+    let commit: string | undefined;
+    if (v.commit === "champion") commit = st.champion?.commit ?? (await d.git.head());
+    else if (v.commit) {
+      const c = await d.run("git", ["rev-parse", "--verify", "-q", `${v.commit}^{commit}`], { cwd: d.cfg.workspace });
+      if (c.code !== 0) return { kind: "refused", text: `Not submitted: variant ${names[i]}: ${v.commit} is not a commit in ${d.cfg.workspace}.` };
+      commit = c.stdout.trim();
+    }
+    const env = Object.fromEntries(Object.entries(v.env ?? {}).filter(([, x]) => x !== null)) as Record<string, string>;
+    resolved.push({ name: names[i], ...(commit ? { commit } : {}), env });
+  }
+  // The work tree is frozen only when a variant uses it; otherwise the trial id points at the first variant's commit.
+  const hash = (await import("node:crypto")).createHash("sha256").update(JSON.stringify(["shootout", input.recipe, resolved])).digest("hex");
+  let frozen: Frozen;
+  if (resolved.some((v) => !v.commit)) frozen = await freeze(d, input, hash, d.now ?? Date.now);
+  else {
+    const s2 = updateState(d.cfg.stateDir, (s) => {
+      s.trialSeq = (s.trialSeq ?? 0) + 1;
+    });
+    const trial = `t${s2.trialSeq}`;
+    await d.git.setRef(`refs/loom-distro/trials/${trial}`, resolved[0].commit!);
+    // Without a champion the variants are compared with HEAD as it is now (lib/shootout.ts).
+    const head = await d.git.head();
+    frozen = { trial, hash, commit: resolved[0].commit!, ...(head ? { head } : {}), env: {}, submittedAt: new Date((d.now ?? Date.now)()).toISOString(), ...(s2.champion ? { base: { label: s2.champion.label, commit: s2.champion.commit } } : {}) };
+  }
+  enqueue(d.cfg.stateDir, { frozen, input: { ...input, shootout: resolved } });
+  d.startRunner();
+  return {
+    kind: "queued",
+    trial: frozen.trial,
+    text: `${frozen.trial} shootout ${input.lever}: ${resolved.length} variant(s) (${resolved.map((v) => v.name).join(", ")}) queued for recipe ${input.recipe} on ${calibrationKey(r)}${mine.length ? `, behind ${mine.length}` : ""}, ${r.shootout.pairs} pair(s) each in one run. The ranking arrives as a message; nothing is kept by a shootout. Keep working meanwhile.${lockNote(d.cfg, r)}`,
+  };
+}
+
+/** Who holds the recipe's machine lock right now, so the lane need not ask (`gpu status`); "" when it is free. */
+export function lockNote(cfg: LoomConfig, r: { box: string; device?: string; transport: string }): string {
+  try {
+    const name = r.device ? `${r.box}:${r.device}` : r.box;
+    const st = gpuStatus(cfg.stateDir, name);
+    if (!st.holders.length) return "";
+    const h = st.holders[0];
+    return ` The lock on ${name} is held now (${h.who}: ${String(h.purpose).slice(0, 60)}${st.waiters.length ? `; ${st.waiters.length} waiting` : ""}): it queues; the result says how long it waited. No need to poll gpu status.`;
+  } catch {
+    return "";
+  }
 }

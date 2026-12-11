@@ -175,6 +175,8 @@ export interface TryInput {
   notes?: string;
   /** loom_submit: the most bench pairs to run (the recipe's looks up to it, then it). */
   pairs?: number;
+  /** loom_shootout (lib/shootout.ts): the variants measured against the champion; no commit = the frozen one. */
+  shootout?: Array<{ name: string; commit?: string; env?: Record<string, string> }>;
 }
 
 export interface StageRecord {

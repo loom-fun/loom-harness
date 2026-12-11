@@ -24,7 +24,10 @@ import { budgetLeftMin, readState, updateState } from "../lib/state.ts";
 import { FINISH_JOB, budgetReminder, formatStatus, liveActivity, loomFinish, revert, statusFingerprint } from "../lib/status.ts";
 import { liveInFlight, takeResults } from "../lib/queue.ts";
 import { startRunners, startSubmitRunner } from "../lib/pause.ts";
-import { hasRecipes } from "../lib/recipe.ts";
+import { hasRecipes, recipesOfKind } from "../lib/recipe.ts";
+import { profileRecipe, startProfileJob } from "../lib/recipeprofile.ts";
+import { startReleaseJob } from "../lib/releaserecipe.ts";
+import { foldedMail } from "../lib/submitmail.ts";
 import { stageLines } from "../lib/stages.ts";
 import { loomProfile } from "../lib/loomprofile.ts";
 import { championCheckDue } from "../lib/championcheck.ts";
@@ -36,7 +39,7 @@ import { closedDoorsForQueueItem } from "../lib/closeddoors.ts";
 import { formatQueueDepth, queueDepthPerGpu } from "../lib/fleetrunner.ts";
 import { formatSiblingLedger, siblingKeepsSince } from "../lib/siblings.ts";
 import { formatQueue, items } from "../lib/workqueue.ts";
-import { asyncMode, submitRecipe, submitTrial } from "../lib/submit.ts";
+import { asyncMode, submitRecipe, submitShootout, submitTrial } from "../lib/submit.ts";
 import { PRINCIPLES, checkCandidate, loomTry } from "../lib/trial.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { withFeature } from "../lib/features.ts";
@@ -65,7 +68,7 @@ export default function (piBase: ExtensionAPI) {
     applyVenvToProcess(cfg.venv);
     // Tools whose feature is off cost no context: the lead pool (leads.tool, retired by research rounds) and the
     // research question tool (researchRounds.enabled).
-    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(hasRecipes(cfg) ? [] : ["loom_submit"])];
+    const hide = [...(cfg.leads.tool ? [] : ["loom_lead"]), ...(cfg.researchRounds.enabled ? [] : ["loom_ask_research"]), ...(recipesOfKind(cfg, "bench").length ? [] : ["loom_submit"]), ...(recipesOfKind(cfg, "shootout").length ? [] : ["loom_shootout"]), ...(recipesOfKind(cfg, "release").length ? [] : ["loom_release"])];
     const active = (pi as any).getActiveTools?.() as string[] | undefined;
     if (active && hide.some((n) => active.includes(n))) (pi as any).setActiveTools(active.filter((n) => !hide.includes(n)));
     git = new Git(defaultRunner, cfg.workspace, cfg.source);
@@ -73,7 +76,9 @@ export default function (piBase: ExtensionAPI) {
     clearInterval(poll);
     poll = setInterval(() => {
       for (const r of takeResults(cfg.stateDir)) {
-        pi.sendMessage({ customType: "loom-trial", content: `Result of ${r.trial}:\n${r.report.summary}`, display: true }, { deliverAs: cfg.trial.deliverAs, triggerTurn: true });
+        // A recipe verdict carries the mail that arrived while it ran (lib/submitmail.ts): one wake, not one per mail.
+        const mail = foldedMail(cfg, r.trial);
+        pi.sendMessage({ customType: "loom-trial", content: `Result of ${r.trial}:\n${r.report.summary}${mail ? `\n\n${mail}` : ""}`, display: true }, { deliverAs: cfg.trial.deliverAs, triggerTurn: true });
       }
     }, 3000);
     poll.unref();
@@ -210,17 +215,72 @@ export default function (piBase: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "loom_shootout",
+    label: "Loom shootout",
+    description:
+      "Measure several variants of one idea (commits, env knob sets, or both) against the champion in ONE locked microbench run (a shootout recipe in submit.recipes; docs/submit.md), and get them ranked: per variant the primary deltas with CIs and leads / open / flat / rejected. It never keeps anything: you pick what deserves a full measurement and loom_submit it. Variants clearly worse than the champion get a closed door. Use it instead of writing a sweep script; the ranking arrives as a message, do not poll.",
+    parameters: Type.Object({
+      lever: Type.String({ description: "The idea the variants explore" }),
+      hypothesis: Type.String({ description: "What you expect and why (one sentence)" }),
+      family: Type.String({ description: "The lever's family, for closed doors" }),
+      variants: Type.Array(
+        Type.Object({
+          name: Type.Optional(Type.String({ description: "Short name (letters, digits, . _ -); default v1, v2, ..." })),
+          commit: Type.Optional(Type.String({ description: "A commit, or \"champion\"; default: the work tree as it is now (snapshotted)" })),
+          env: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "Env knobs for this variant, on top of the champion's" })),
+        }),
+        { description: "The variants (at most the recipe's maxVariants, default 6)" },
+      ),
+      recipe: Type.Optional(Type.String({ description: "A shootout recipe of submit.recipes (default: the first one)" })),
+    }),
+    async execute(_id, p: any) {
+      const names = recipesOfKind(cfg, "shootout");
+      if (!names.length) return text("loom_shootout needs a shootout recipe in loom-distro.json (submit.recipes, kind \"shootout\"; docs/submit.md). Nothing was queued.", { status: "refused" });
+      const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
+      const recipe = p.recipe ?? names[0];
+      const sub = await submitShootout({ cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) }, { lever: p.lever, hypothesis: p.hypothesis, family: p.family, recipe }, p.variants ?? []);
+      getTrace()?.emit("submit", { kind: sub.kind, trial: sub.trial, lever: p.lever, recipe, shootout: (p.variants ?? []).length });
+      return text(sub.text, { status: sub.kind, trial: sub.trial });
+    },
+  });
+
+  pi.registerTool({
+    name: "loom_release",
+    label: "Loom release",
+    description:
+      "Run the project's release recipe (submit.recipes, kind \"release\"; docs/submit.md \"Release\") for a commit (default: the champion): the harness runs its steps in order (verify the candidate, build the card and artifacts, gates) as a job; the outcome arrives when it ends. Publishing to a public hub never happens without a person's approval of that exact commit: without one it stops before publishing and tells the overseer. Use it instead of release scripts of your own; do not poll.",
+    parameters: Type.Object({
+      recipe: Type.Optional(Type.String({ description: "A release recipe of submit.recipes (default: the first one)" })),
+      commit: Type.Optional(Type.String({ description: "The commit to release (default: the champion)" })),
+    }),
+    async execute(_id, p: any) {
+      const names = recipesOfKind(cfg, "release");
+      if (!names.length) return text("loom_release needs a release recipe in loom-distro.json (submit.recipes, kind \"release\"). Nothing was started.", { status: "refused" });
+      const r = startReleaseJob(cfg, new JobStore(path.join(cfg.stateDir, "jobs")), { recipe: p.recipe ?? names[0], ...(p.commit ? { commit: p.commit } : {}) });
+      return text(r.text, { status: r.ok ? "started" : "refused", ...(r.job ? { job: r.job } : {}) });
+    },
+  });
+
+  pi.registerTool({
     name: "loom_profile",
     label: "Loom profile",
     description:
-      "Profile the champion (or the baseline) in one scenario: GPU busy vs wall time (host and launch overhead), time and dispatches per step, kernel families with the bandwidth they achieve, the top kernels, and the change since the baseline. Scenarios: dec (short decode), pf2k, pf8k (prefill), long32k, long64k (prefill plus decode at that context), c4 (four concurrent requests); depth 0 profiles undrafted decode. Use it to decide what to work on; trials profile themselves. Not while a trial is running.",
+      "Profile a build in one scenario and get the hotspot table to read (kernel, time %, calls), never raw traces. With a recipe that has a profile step (submit.recipes; docs/submit.md \"Profile\"): the champion, or `commit`, is staged and built on the recipe's machine, profiled there through the queue, its outputs fetched and parsed by the recipe's parser; it runs as a job and the table arrives when it ends (do not poll, do not write your own profile scripts or parsers). Without one: the local profile (scenarios dec, pf2k, pf8k, long32k, long64k, c4; GPU busy vs wall time, kernel families, top kernels, change since the baseline; depth 0 profiles undrafted decode). Use it to decide what to work on.",
     parameters: Type.Object({
-      scenario: StringEnum(["dec", "pf2k", "pf8k", "long32k", "long64k", "c4"] as const),
-      depth: Type.Optional(Type.Number({ description: "Pin the draft depth (0: undrafted)" })),
-      reps: Type.Optional(Type.Number({ description: "Runs to merge (1-5); the spread shows which kernels are noisy" })),
+      scenario: Type.String({ description: "The scenario: one of the recipe's profile.scenarios, or for the local profile dec, pf2k, pf8k, long32k, long64k, c4" }),
+      recipe: Type.Optional(Type.String({ description: "The recipe whose profile step to run (default: default, else the first with one)" })),
+      commit: Type.Optional(Type.String({ description: "Recipe profile: the commit to profile (default: the champion)" })),
+      depth: Type.Optional(Type.Number({ description: "Local profile: pin the draft depth (0: undrafted)" })),
+      reps: Type.Optional(Type.Number({ description: "Local profile: runs to merge (1-5); the spread shows which kernels are noisy" })),
       target: Type.Optional(StringEnum(["champion", "baseline"] as const)),
     }),
     async execute(_id, p: any) {
+      // A recipe profile when asked for one, or when the workspace has no local profile command but a recipe has one.
+      const viaRecipe = !!(p.recipe || p.commit) || (!cfg.commands.profile && !("error" in profileRecipe(cfg)));
+      if (viaRecipe) {
+        const r = startProfileJob(cfg, new JobStore(path.join(cfg.stateDir, "jobs")), { scenario: String(p.scenario), ...(p.recipe ? { recipe: p.recipe } : {}), ...(p.commit ? { commit: p.commit } : {}) });
+        return text(r.text, { status: r.ok ? "started" : "refused", ...(r.job ? { job: r.job } : {}) });
+      }
       if (cfg.agent.location === "local") return text("With a local agent model the GPU memory is shared: profiles run inside loom_try (they follow its focus).");
       return text(await loomProfile({ cfg, run: defaultRunner, probe: systemProbe(cfg, defaultRunner), owned, trace: getTrace() }, p));
     },

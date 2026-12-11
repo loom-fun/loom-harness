@@ -403,7 +403,11 @@ makes loom_try candidates for the trial runner, which the box-run lanes do not u
 gaps of 5 min or more with an empty queue, while 258 lane-hours waited on it at other times (opus §1.3, P4).
 
 **loom_submit** (docs/submit.md; off unless loom-distro.json `submit.recipes` names a recipe: then the tool is shown, the
-limits section of the prompt says to use it, and the `loom-submit` runner job exists). The lane submits a candidate
+limits section of the prompt says to use it, and the `loom-submit` runner job exists). The limits line (lib/prompt.ts
+submitLine) names only the recipe tools the workspace has (loom_submit, loom_shootout, loom_profile, loom_release) and
+says plainly: no per-candidate wrapper, sweep, profile or parse scripts for what a recipe covers, no polling (job_status
+loops, gpu status, HALT or inbox checks: the verdict carries waits and mail), keep 2-3 candidates queued; the
+loom-distro skill and prompts/system.md say the same. The lane submits a candidate
 (`loom_submit {lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes?}`) and keeps working; everything else is
 code. The front (lib/submit.ts submitRecipe) is loom_try's: pause, idea and lead rules, the same-failure streak, repeat
 and no-op checks, then freeze (the work tree, or the given commit under the trial ref) and enqueue with `input.recipe`;
@@ -426,6 +430,43 @@ and devices come from `boxes`, metric names from the recipe; examples live in te
 loom_try since 12-04; every candidate cycle was assembled by hand from job_start, copied wrapper scripts (the largest
 cause of failed jobs) and by-eye verdicts, and about 38% of lane requests were polling, fetching and launching that a
 recipe makes code (round-3 submit study).
+
+**loom_shootout** (lib/shootout.ts, docs/submit.md "Shootout"; shown only when a `kind: "shootout"` recipe exists).
+Variants of one idea (commits, env knob sets) against the champion in ONE run of the recipe's microbench, one hold of
+the machine's lock: lib/recipesession.ts stages and builds each distinct commit once (a failing one drops its variants),
+the command gets `{variants}` as JSON and prints `LOOM_PAIR {"variant":...}` lines, lib/pairs.ts parseVariantPairs
+groups them, rankVariants judges each with judgeLook at a last look and ranks leads, open, flat, rejected. Reject-only:
+clearly worse variants get a rejected lever row and a closed door; nothing is ever kept; the agent submits the leader
+with loom_submit. The queue item is a recipe item (`input.shootout`), run by the submit runner. Why: microbench
+shootouts and sweeps were 9% of jobs (38% in one kernel lane), each a bespoke sweep script and by-eye ranking.
+
+**Recipe profile** (lib/recipeprofile.ts, docs/submit.md "Profile"; used when a recipe has `profile` and the
+workspace has no local `commands.profile`, or when loom_profile names a recipe or commit). The profile step runs as a job
+(scripts/profile-run.mjs, `loom-profile-*`): the commit staged and built once (lib/recipesession.ts), `profile.cmd` with
+`{scenario}` on the recipe's machine, `profile.results` fetched, `profile.parse` run here; the agent receives only the
+parsed table (or a table of `LOOM_HOTSPOT` lines), in the job's end message (extensions/jobs.ts gives these jobs a 4.6k
+tail). The profile of a keep uses the same table in its verdict. Why: lanes hand-wrote profile launchers and trace
+parsers (struct.unpack over ssh) per candidate, about 4% of lane spend; the reading still produces the next idea, so it
+stays with the agent.
+
+**Release recipe** (lib/releaserecipe.ts, docs/submit.md "Release"; `loom_release` shown only when a `kind: "release"`
+recipe exists; `loom-pi submit release|approve-release`). The steps of a release of one commit run in order through the
+recipe's transport (lib/recipesession.ts), each marked done per commit; publish steps (`publish: true`, last) run only
+with an approval of that exact commit: a person's `release.approve` entry in the protected config, or a recorded
+decision `approve release RECIPE COMMIT`. The lane's guard (lib/guard.ts approvesRelease) refuses recording one from a
+lane's bash or job_start. Without approval the run stops before publishing with a `ready-for-release` event; `released`
+and `release-failed` events report the rest. Why: release and RC work (card benches, HF dev pushes, smoke checks) was
+3% of jobs and 15% in one lane, scripted by hand each time, with pushes that need the user's OK.
+
+**Routine work folded into verdict wakes** (lib/submitmail.ts, `submit.foldMail`, default on, `submit.mailHoldMaxMin`
+240; docs/submit.md "Mail and locks while a submission runs"). While a recipe item (loom_submit, loom_shootout) is in
+flight or its verdict waits for delivery, extensions/mail.ts holds non-urgent mail up to mailHoldMaxMin (instead of
+supervise.wakeMaxHoldMin), and extensions/loom-bench.ts appends it to the verdict message as a compact summary (count,
+senders, urgent whole, the rest cut), marking it delivered and read: one wake for both. Urgent mail is unchanged.
+Verdicts (and the shootout, profile and release outcomes) say how long the run waited in the queue and for the lock
+(lib/recipesession.ts records each step's lock wait); the queued reply names the lock's current holder; a halt verdict
+points at loom_block on halt. Why: mail handling was 6.6% of lane requests and lock, HALT and GPU-status polling 5.5%,
+plus the narration turns those wakes caused (round-3 submit study).
 
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k

@@ -81,7 +81,7 @@ test("filling: the step's values, the box's vars, the env as K=V words; the cali
 test("the lane's limits section names loom_submit only when the workspace has recipes", async () => {
   const { limitsSection } = await import("../lib/prompt.ts");
   assert.doesNotMatch(limitsSection(cfgOf({}), {}), /loom_submit/);
-  assert.match(limitsSection(cfgOf({ submit: { recipes: { default: { bench: { cmd: "b" } }, long: { bench: { cmd: "c" } } } } }), {}), /- Recipes: default, long\. A candidate a recipe covers goes through loom_submit .*job_start is for work no recipe covers/);
+  assert.match(limitsSection(cfgOf({ submit: { recipes: { default: { bench: { cmd: "b" } }, long: { bench: { cmd: "c" } } } } }), {}), /- Recipes: default, long\. Agents reason, scripts run: a candidate goes through loom_submit [\s\S]*job_start is for work no recipe covers/);
 });
 
 test("the shipped example recipe parses", async () => {
@@ -90,6 +90,7 @@ test("the shipped example recipe parses", async () => {
   const r = parseRecipe(cfgOf(raw));
   assert.ok("recipe" in r, JSON.stringify(r));
   assert.deepEqual([r.recipe.transport, r.recipe.keep.requireGates], ["local", ["exact"]]);
+  assert.deepEqual(recipeErrors(cfgOf(raw)), [], "every example recipe (bench, shootout, ...) is runnable");
 });
 
 test("the qwen4 example recipes validate against the example workspace config (boxes and a CLI machine)", async () => {

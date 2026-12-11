@@ -207,3 +207,34 @@ export function posts(root = mailRoot(), o: { role?: string; limit?: number } = 
 }
 
 export const formatPost = (p: Post) => `${p.ts.slice(5, 16).replace("T", " ")} [${p.kind}] ${p.from} -> ${p.to.join(",")}: ${p.text}`;
+
+/* ------------------------------------------------------------------------------------------ */
+/* mail folded into a submit verdict (docs/submit.md "Mail and locks while a submission runs")  */
+
+/** Whether this process knows its mail project (extensions/mail.ts sets $LOOM_MAIL_PROJECT once herdr names it). */
+export const mailReady = (env: NodeJS.ProcessEnv = process.env) => !!(env.LOOM_MAIL_PROJECT || env.LOOM_MAIL_ROOT || env.HERDR_ENV !== "1");
+
+/**
+ * The mail that arrived while a submission ran, as a few lines for its verdict (pure): the count and senders, urgent
+ * mail in full, the rest cut to `cut` characters each (the whole message: loom-pi mail inbox --all).
+ */
+export function foldMailSummary(ms: Mail[], cut = 240): string {
+  if (!ms.length) return "";
+  const by = new Map<string, number>();
+  for (const m of ms) by.set(m.from, (by.get(m.from) ?? 0) + 1);
+  const one = (m: Mail) => {
+    const t = m.text.replace(/\s+/g, " ").trim();
+    return `- ${m.from}${m.urgent ? " (urgent)" : ""} [${m.id}]: ${m.urgent || t.length <= cut ? t : `${t.slice(0, cut)}...`}`;
+  };
+  return [`Mail while it ran (${ms.length}: ${[...by].map(([f, n]) => `${f} ${n}`).join(", ")}):`, ...ms.map(one), "(Whole messages: loom-pi mail inbox --all. Reply: loom-pi mail send ROLE \"...\")"].join("\n");
+}
+
+/** Take this role's undelivered mail for a verdict: marked delivered and read, as extensions/mail.ts would. */
+export function takeMailForVerdict(role: string, root = mailRoot(), now = new Date()): Mail[] {
+  const ms = inbox(role, { undelivered: true }, root);
+  for (const m of ms) {
+    markDelivered(role, m.id, root, now);
+    ack(role, m.id, root, now);
+  }
+  return ms;
+}

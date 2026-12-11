@@ -170,6 +170,11 @@ export function requeueRunning(stateDir: string): string[] {
 }
 
 /** Results not yet delivered to the agent; each is returned once. */
+/** Finished trials whose results wait for delivery (not taken). */
+export function pendingResults(stateDir: string): string[] {
+  return list(dirs(stateDir).results).map((f) => f.replace(/\.json$/, ""));
+}
+
 export function takeResults(stateDir: string): Delivered[] {
   const { results } = dirs(stateDir);
   const out: Delivered[] = [];

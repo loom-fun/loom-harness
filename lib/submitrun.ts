@@ -21,14 +21,14 @@ import type { Ledger } from "./ledger.ts";
 import { type Calibration, computeCalibration, floorsFrom, readCalibration, writeCalibration } from "./calibrate.ts";
 import { type Round, fmtPct } from "./measure.ts";
 import { screenVerdict } from "./screen.ts";
-import { workspaceTag } from "./lockroot.ts";
 import { readState } from "./state.ts";
 import { rebaseOntoChampion } from "./trial.ts";
 import type { QueueItem } from "./queue.ts";
-import { type Recipe, type StepName, calibrationKey, envWords, fillStep, machineVars, parseRecipe } from "./recipe.ts";
+import { type Recipe, calibrationKey, parseRecipe } from "./recipe.ts";
+import { type Arm, type RecipeSession, type StepOutcome, recipeSession, waitNote } from "./recipesession.ts";
 import { type GateLine, nextLook, parseGates, parsePairs } from "./pairs.ts";
-import { type FailureClass, type StepFailure, classify, relevantLines } from "./submitclass.ts";
-import { type SpawnFn, type StepResult, type Transport, type TransportName, getTransport } from "./transport.ts";
+import { relevantLines } from "./submitclass.ts";
+import { type SpawnFn, type Transport, type TransportName, getTransport } from "./transport.ts";
 import { type SubmitOutcome, conclude } from "./conclude.ts";
 import { type LookJudgment, benchCfg, judgeLook, upFor } from "./submitverdict.ts";
 
@@ -51,8 +51,6 @@ export interface SubmitRunDeps {
 /** The result directory of a submission: step logs, profile output, verdict.json. */
 export const resultDir = (cfg: Pick<LoomConfig, "stateDir">, trial: string) => path.join(cfg.stateDir, "submit", trial);
 
-type StepOutcome = { ok: true; r: StepResult } | { ok: false; cls: FailureClass; why: string; tail: string };
-
 /** Run one queued candidate to an outcome (nothing recorded yet: conclude() does that). */
 export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<SubmitOutcome> {
   const { cfg, ledger, git } = d;
@@ -66,7 +64,7 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   const dir = resultDir(cfg, trial);
   fs.mkdirSync(dir, { recursive: true });
   const steps: StageRecord[] = [];
-  let retries = 0;
+  let ses: RecipeSession | undefined;
   const parsed = parseRecipe(cfg, input.recipe ?? "default");
   const base: Omit<SubmitOutcome, "status" | "why"> = { rounds: [], gates: [], steps, retries: 0, uncalibrated: false, champion: { label: "?", commit: "" }, commit: frozen.commit, recipe: input.recipe ?? "default", measuredOn: "?", resultDir: dir };
   if ("errors" in parsed) return { ...base, status: "unmeasured", cls: "infra", why: `the recipe cannot run: ${parsed.errors.join("; ")}` };
@@ -75,7 +73,10 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   // The champion: state.json's, else the commit the candidate was frozen on (the first submission in a workspace).
   const champState = readState(cfg.stateDir).champion;
   const champion = champState?.commit ? { label: champState.label, commit: champState.commit } : frozen.head ? { label: `HEAD ${frozen.head.slice(0, 8)}`, commit: frozen.head } : undefined;
-  const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, retries, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit, ...(frozen.head ? { head: frozen.head } : {}), env: frozen.env });
+  // How long it waited before it ran (behind other submissions, or while the runner was paused): said in the verdict.
+  const queuedS = Math.max(0, (now() - Date.parse(frozen.submittedAt)) / 1000);
+  const delays = () => [queuedS >= 600 ? `waited ${Math.round(queuedS / 60)} min in the queue before it started` : "", ses ? waitNote(ses.waits, measuredOn) : ""].filter(Boolean).join("; ");
+  const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, ...(delays() ? { waited: delays() } : {}), retries: ses?.retries ?? 0, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit, ...(frozen.head ? { head: frozen.head } : {}), env: frozen.env });
   if (!champion) return out({ status: "unmeasured", cls: "infra", why: "no champion and no parent commit to compare with" });
   // A candidate frozen on an older champion is brought onto the current one (loom_try's rule), or the lane fixes it.
   if (champState?.commit && frozen.base?.commit !== champState.commit) {
@@ -85,100 +86,27 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
     if (rb.note) log(`${trial}: ${rb.note}\n`);
   }
   const changed = await git.changedBetween(champion.commit, frozen.commit).catch(() => [] as string[]);
-  const champEnv = champState?.env ?? {};
-  const lane = workspaceTag(cfg.workspace);
-  const boxVars = machineVars(cfg, r);
-  const common = { trial, lane, workspace: cfg.workspace, box: r.box, device: r.device ?? "", champion: champion.commit, championDir: fillStep(r.candDir, { commit: champion.commit, lane, trial, workspace: cfg.workspace, box: r.box }, boxVars), champEnv: envWords(champEnv) };
-  const armVars = (arm: "candidate" | "champion") =>
-    arm === "candidate"
-      ? { ...common, commit: frozen.commit, candDir: fillStep(r.candDir, { commit: frozen.commit, lane, trial, workspace: cfg.workspace, box: r.box }, boxVars), candEnv: envWords(frozen.env) }
-      : { ...common, commit: champion.commit, candDir: common.championDir, candEnv: common.champEnv };
-  let seq = 0;
-
-  /** One step on its machine (stage and check: this one); a thrown transport error is rc -1. */
-  const runStep = async (step: StepName, arm: "candidate" | "champion", tpl: string, extra: { pairs?: number; offset?: number; name?: string; timeoutS?: number } = {}): Promise<StepResult> => {
-    const tag = `${trial}-${++seq}-${step}${extra.name ? `-${extra.name}` : ""}${arm === "champion" ? "-champ" : ""}`.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 100);
-    const vars = { ...armVars(arm), ...(extra.pairs !== undefined ? { pairs: String(extra.pairs), offset: String(extra.offset ?? 0) } : { pairs: "0", offset: "0" }), step: tag };
-    const where: TransportName = step === "stage" || step === "check" ? "local" : r.transport;
-    const t0 = now();
-    let res: StepResult;
-    try {
-      const outDir = fillStep(r.outDir, vars, boxVars);
-      let src: string | undefined;
-      if (/\{src\}/.test(tpl)) {
-        src = path.join(cfg.stateDir, "trees", `${trial}-submit`);
-        fs.rmSync(src, { recursive: true, force: true });
-        await git.exportTo(arm === "candidate" ? frozen.commit : champion.commit, src);
-      }
-      const cmd = fillStep(tpl, { ...vars, out: outDir, ...(src ? { src } : {}) }, boxVars);
-      log(`${tag}: ${cmd.slice(0, 300)}\n`);
-      res = await tr(where).run(
-        cfg,
-        { box: where === "local" ? "local" : r.box, ...(where !== "local" && r.device ? { device: r.device } : {}), cmd, tag, stage: step, lever: input.lever, who: lane, priority: "trial", timeoutS: extra.timeoutS ?? r.timeoutS[step], localDir: path.join(dir, "steps", tag), changed },
-        { ...(d.spawn ? { spawn: d.spawn } : {}), now, sleep, out: (s) => log(s) },
-      );
-    } catch (e) {
-      res = { rc: -1, tail: String((e as Error).message ?? e), files: {}, phases: {}, waitS: 0, holdS: 0 };
-    }
-    steps.push({ name: `${step}${extra.name ? `:${extra.name}` : ""}${arm === "champion" ? " (champion)" : ""}`, ok: res.rc === 0, seconds: (now() - t0) / 1000, ...(res.rc !== 0 ? { detail: `exit ${res.rc}` } : {}) });
-    // The whole log when the transport left it (STEP/step.log): output lines are read from it, not from a tail.
-    const full = path.join(dir, "steps", tag, "step.log");
-    try {
-      if (fs.existsSync(full)) return { ...res, tail: fs.readFileSync(full, "utf-8") };
-    } catch {
-      // the tail it returned
-    }
-    return res;
-  };
-
-  /**
-   * A step until it succeeds or fails for good: `run` returns the result and, if it failed, the failure; `control`
-   * runs the same step on the champion when the table asks. Infra is retried within the submission's budget.
-   */
-  const settle = async (run: () => Promise<{ r: StepResult; fail?: Omit<StepFailure, "changed"> }>, control?: () => Promise<boolean>): Promise<StepOutcome> => {
-    for (;;) {
-      const { r: res, fail } = await run();
-      if (!fail) return { ok: true, r: res };
-      let c = classify({ ...fail, changed });
-      if (c.cls === "control") c = classify({ ...fail, changed, controlOk: control ? await control() : false });
-      if (c.cls === "control") c = { cls: "infra", why: c.why };
-      if (c.cls === "infra" && retries < r.retries) {
-        retries++;
-        log(`${trial}: ${c.why}; retry ${retries}/${r.retries}\n`);
-        await sleep(r.retryWaitS * retries * 1000);
-        continue;
-      }
-      return { ok: false, cls: c.cls as FailureClass, why: c.why, tail: fail.tail };
-    }
-  };
+  const champArm: Arm = { commit: champion.commit, env: champState?.env ?? {}, champion: true };
+  const candArm: Arm = { commit: frozen.commit, env: frozen.env };
+  ses = recipeSession({ ...d, now, sleep, log, transport: tr }, r, { trial, dir, lever: input.lever, champion: champArm, changed, steps });
+  const { runStep, settle, simple } = ses;
   const failed = (s: Extract<StepOutcome, { ok: false }>): SubmitOutcome => {
     const logLines = relevantLines(s.tail);
+    const retries = ses!.retries;
     if (s.cls === "infra") return out({ status: "unmeasured", cls: "infra", why: retries ? `after ${retries} retr${retries === 1 ? "y" : "ies"}: ${s.why}` : s.why, logLines });
     if (s.cls === "halt") return out({ status: "unmeasured", cls: "halt", why: s.why, logLines });
     if (s.cls === "test") return out({ status: "rejected", rejectKind: "test", cls: "test", why: s.why, logLines });
     return out({ status: "failed", cls: s.cls, why: s.why, logLines });
   };
-  const simple = (step: StepName, arm: "candidate" | "champion", tpl: string) => settle(async () => {
-    const res = await runStep(step, arm, tpl);
-    return { r: res, ...(res.rc !== 0 ? { fail: { step, arm, rc: res.rc, tail: res.tail } } : {}) };
-  });
 
   // 1. Stage and build: the champion once per commit and machine (a marker), then the candidate.
-  const prepared = (commit: string) => path.join(cfg.stateDir, "submit", "prepared", `${r.name}-${measuredOn.replace(/[^\w.-]/g, "_")}`, commit);
-  for (const arm of ["champion", "candidate"] as const) {
-    const commit = arm === "champion" ? champion.commit : frozen.commit;
-    if (fs.existsSync(prepared(commit))) continue;
-    for (const [step, tpl] of [["stage", r.stage], ["build", r.build]] as const) {
-      if (!tpl) continue;
-      const s = await simple(step, arm, tpl);
-      if (!s.ok) return failed(s);
-    }
-    fs.mkdirSync(path.dirname(prepared(commit)), { recursive: true });
-    fs.writeFileSync(prepared(commit), new Date(now()).toISOString());
+  for (const arm of [champArm, candArm]) {
+    const p = await ses.prepare(arm);
+    if (p && !p.ok) return failed(p);
   }
   // 2. CPU checks of the candidate on this machine.
   if (r.check) {
-    const s = await simple("check", "candidate", r.check);
+    const s = await simple("check", candArm, r.check);
     if (!s.ok) return failed(s);
   }
   const up = upFor(r);
@@ -190,13 +118,13 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
       run: () =>
         settle(
           async () => {
-            const res = await runStep(step, "candidate", tpl, { pairs, offset });
+            const res = await runStep(step, candArm, tpl, { pairs, offset });
             got = parsePairs(res.tail, { metrics: r.bench.metrics, offset, at: new Date(now()).toISOString() });
             const ok = res.rc === 0 && got.rounds.length > 0;
             return { r: res, ...(ok ? {} : { fail: { step, arm: "candidate" as const, rc: res.rc === 0 ? 1 : res.rc, tail: res.rc === 0 ? `${res.tail}\n(${step} printed no LOOM_PAIR lines)` : res.tail } }) };
           },
           async () => {
-            const c = await runStep(step, "champion", tpl, { pairs: 1, offset: 0 });
+            const c = await runStep(step, champArm, tpl, { pairs: 1, offset: 0 });
             return c.rc === 0 && parsePairs(c.tail, { metrics: r.bench.metrics }).rounds.length > 0;
           },
         ),
@@ -244,14 +172,14 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
     };
     const s = await settle(
       async () => {
-        const res = await runStep("gate", "candidate", g.cmd, { name: g.name, ...(g.timeoutS ? { timeoutS: g.timeoutS } : {}) });
+        const res = await runStep("gate", candArm, g.cmd, { name: g.name, ...(g.timeoutS ? { timeoutS: g.timeoutS } : {}) });
         line = lineOf(res.tail);
         if (line?.pass || (!required && line)) return { r: res };
         if (!required) return { r: res };
         return { r: res, fail: { step: "gate" as const, arm: "candidate" as const, rc: res.rc, tail: res.tail, ...(line ? { gateFailed: true } : res.rc === 0 ? { rc: 1 } : {}) } };
       },
       async () => {
-        const c = await runStep("gate", "champion", g.cmd, { name: g.name, ...(g.timeoutS ? { timeoutS: g.timeoutS } : {}) });
+        const c = await runStep("gate", champArm, g.cmd, { name: g.name, ...(g.timeoutS ? { timeoutS: g.timeoutS } : {}) });
         return !!lineOf(c.tail)?.pass;
       },
     );
@@ -262,16 +190,29 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   // 6. The profile of a keep: attribution for the agent; it never changes the verdict.
   let profile: SubmitOutcome["profile"];
   if (r.profile) {
-    const res = await runStep("profile", "candidate", r.profile.cmd, r.profile.timeoutS ? { timeoutS: r.profile.timeoutS } : {});
+    const scenario = r.profile.scenarios?.[0] ?? "default";
+    const res = await runStep("profile", candArm, r.profile.cmd, { vars: { scenario }, ...(r.profile.results ? { results: r.profile.results } : {}), ...(r.profile.timeoutS ? { timeoutS: r.profile.timeoutS } : {}) });
     const file = path.join(dir, "profile.log");
     fs.writeFileSync(file, res.tail);
-    profile = { log: file, tail: res.tail.slice(-1500) };
+    const { profileTable } = await import("./recipeprofile.ts");
+    const table = res.rc === 0 ? await profileTable(r, { dir: ses.lastDir, log: res.tail, files: res.files, vars: { ...ses.armVars(candArm), scenario }, cwd: cfg.workspace, ...(d.spawn ? { spawn: d.spawn } : {}) }).catch(() => undefined) : undefined;
+    profile = { log: file, tail: res.tail.slice(-1500), ...(table ? { table } : {}) };
   }
   return out({ status: "kept", why: j.why, ...measured, gates, ...(profile ? { profile } : {}) });
 }
 
 /** Run, record and deliver one queued candidate; a harness error is an unmeasured result, never a lost one. */
 export async function processItem(d: SubmitRunDeps, item: QueueItem): Promise<{ status: string; summary: string }> {
+  if (item.input.shootout) {
+    const { runShootout, concludeShootout } = await import("./shootout.ts");
+    let so: Awaited<ReturnType<typeof runShootout>>;
+    try {
+      so = await runShootout(d, item);
+    } catch (e) {
+      so = { status: "unmeasured", cls: "infra", why: `the harness failed: ${(e as Error).message}`.slice(0, 500), variants: [], champion: { label: "?", commit: "" }, recipe: item.input.recipe ?? "shootout", measuredOn: "?", uncalibrated: false, retries: 0, steps: [], resultDir: resultDir(d.cfg, item.frozen.trial) };
+    }
+    return concludeShootout(d, item, so);
+  }
   let o: SubmitOutcome;
   try {
     o = await runSubmission(d, item);
@@ -290,6 +231,7 @@ export async function calibrateRecipe(d: SubmitRunDeps, recipeName = "default", 
   const parsed = parseRecipe(cfg, recipeName);
   if ("errors" in parsed) return { ok: false, why: parsed.errors.join("; ") };
   const r = parsed.recipe;
+  if (r.kind !== "bench") return { ok: false, why: `recipe ${recipeName} is a ${r.kind} recipe: calibrate a bench recipe` };
   const champ = readState(cfg.stateDir).champion;
   const commit = champ?.commit ?? (await d.git.head());
   if (!commit) return { ok: false, why: "no champion and no HEAD commit to calibrate with" };
@@ -326,7 +268,7 @@ export async function submitStatus(cfg: LoomConfig, what: "list" | "status", las
     if (!names.length) return "no submit.recipes in loom-distro.json (docs/submit.md)";
     for (const n of names) {
       const p = parseRecipe(cfg, n);
-      lines.push("errors" in p ? `${n}: NOT RUNNABLE: ${p.errors.join("; ")}` : `${n}: ${p.recipe.transport} on ${calibrationKey(p.recipe)}, looks ${p.recipe.bench.looks.join("/")}, primary ${p.recipe.bench.primary.join(", ") || "(every metric)"}, gates ${p.recipe.gates.map((g) => g.name).join(", ") || "none"}${readCalibration(cfg.stateDir, calibrationKey(p.recipe)) ? ", calibrated" : ", uncalibrated"}`);
+      lines.push("errors" in p ? `${n}: NOT RUNNABLE: ${p.errors.join("; ")}` : p.recipe.kind !== "bench" ? `${n}: ${p.recipe.kind}, ${p.recipe.transport} on ${calibrationKey(p.recipe)}` : `${n}: ${p.recipe.transport} on ${calibrationKey(p.recipe)}, looks ${p.recipe.bench.looks.join("/")}, primary ${p.recipe.bench.primary.join(", ") || "(every metric)"}, gates ${p.recipe.gates.map((g) => g.name).join(", ") || "none"}${readCalibration(cfg.stateDir, calibrationKey(p.recipe)) ? ", calibrated" : ", uncalibrated"}`);
     }
     return lines.join("\n");
   }
@@ -339,6 +281,6 @@ export async function submitStatus(cfg: LoomConfig, what: "list" | "status", las
     .map((f) => JSON.parse(fs.readFileSync(f, "utf-8")))
     .sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
     .slice(-last);
-  for (const v of verdicts) lines.push(`${v.ts.slice(0, 16)} ${v.trial} ${v.lever}: ${v.status}${v.class ? ` (${v.class})` : ""} on ${v.measuredOn}, ${v.pairs} pairs: ${String(v.why).slice(0, 160)}`);
+  for (const v of verdicts) lines.push(`${v.ts.slice(0, 16)} ${v.trial} ${v.lever}: ${v.verdict === "shootout" ? "shootout" : v.status}${v.class ? ` (${v.class})` : ""} on ${v.measuredOn}, ${v.pairs ?? v.variants?.length ?? 0} ${v.pairs === undefined ? "variants" : "pairs"}: ${String(v.why).slice(0, 160)}`);
   return lines.join("\n");
 }

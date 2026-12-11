@@ -32,6 +32,11 @@ loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? 
 - `loom-pi submit status` (in flight, latest verdicts), `loom-pi submit list` (recipes, whether each can run, calibrated
   or not), `loom-pi submit calibrate [RECIPE] [--pairs N]`.
 
+What lanes are told (lib/prompt.ts submitLine, the loom-distro skill): agents reason, scripts run. With a recipe, a
+candidate is one loom_submit call, variants one loom_shootout, a profile one loom_profile, a release one loom_release;
+no per-candidate wrapper, sweep, profile or parse scripts; no polling (the verdict says how long it waited and carries
+the mail); 2-3 candidates queued.
+
 ## Recipe (loom-distro.json `submit.recipes`)
 
 Recipes live under `submit.recipes`, by name. (Top-level `recipes` is the cross-project recipe memory, lib/recipes.ts,
@@ -50,7 +55,7 @@ a different thing.)
     "bench":   { "cmd": "...", "looks": [3, 6, 10], "metrics": ["tok_s", "ttft_ms"], "primary": ["tok_s"],
                  "lowerIsBetter": ["ttft_ms"] },
     "gates":   [ { "name": "exact", "cmd": "...", "timeoutS": 3600 } ],     // run only when the bench says keep
-    "profile": { "cmd": "..." },           // optional, after a keep (attribution); its log is kept for the agent
+    "profile": { "cmd": "...", "results": ["{out}/k.csv"], "parse": "...", "scenarios": ["dec"] },   // optional: loom_profile, and after a keep
     "keep":    { "noiseFloorPct": 0.5, "maxRegressPct": 2, "requireGates": ["exact"] },
     "retries": 2, "retryWaitS": 60,
     "timeoutS": { "stage": 600, "build": 1800, "screen": 900, "bench": 3600 },
@@ -68,7 +73,8 @@ problems: an unknown box, device, transport or placeholder, bad looks, a `requir
 Placeholders: `{commit}` `{champion}` (champion commit) `{candDir}` `{championDir}` `{trial}` `{lane}` (the workspace's
 tag) `{pairs}` `{offset}` (pairs already run, so ABBA order continues across looks) `{out}` (the step's output dir,
 `outDir`) `{candEnv}` and `{champEnv}` (the arms' env knobs as `K=V` words) `{src}` (check: the candidate's exported tree)
-`{workspace}` `{box}` `{device}` `{step}` and the machine's `vars` (a box's `boxes[].vars`; a CLI machine's
+`{workspace}` `{box}` `{device}` `{step}` `{variants}` (shootout) `{scenario}` (profile) `{dir}` `{log}` `{files}` (the
+profile's parser) and the machine's `vars` (a box's `boxes[].vars`; a CLI machine's
 `cli.machines[box].vars`). A control run on the champion fills the candidate's
 placeholders with the champion's.
 
@@ -155,6 +161,107 @@ noise floors from the A/A calibration keyed by `box` or `box:device` (`loom-pi s
 
 A bench, screen or gate that fails on the candidate is run once on the champion (one A/A pair for a bench) before it is
 classified. The lane's message carries only the relevant lines: the first error with a little context and the tail.
+
+## Shootout (lib/shootout.ts, `loom_shootout`)
+
+Several variants of one idea (commits, env knob sets, or both) against the champion in one locked microbench run,
+ranked for the agent. A shootout never keeps anything: the agent reads the ranking and submits what deserves a full
+measurement with `loom_submit {commit, env}`. It only rejects: a variant clearly worse (a primary metric confidently down,
+or any metric confidently down more than `keep.maxRegressPct`) gets a rejected lever row (`LEVER [NAME]`) and a closed
+door, so nobody tries it again by hand.
+
+```
+loom_shootout { lever, hypothesis, family, variants: [{ name?, commit?, env? }], recipe? }
+```
+
+- `commit`: a commit, `champion`, or nothing (the work tree as it is now, snapshotted once for the whole shootout).
+- `env`: knobs on top of the champion's. A single quote in a knob is refused (`{variants}` is one single-quoted word).
+- At most `shootout.maxVariants` (default 6) variants; names default to v1, v2, ...; `champion` is reserved.
+
+```jsonc
+"shootout": {
+  "kind": "shootout",
+  "build": "make -C {candDir}",                    // stage/build/check as in a bench recipe, once per commit
+  "shootout": { "cmd": "bash {workspace}/microbench.sh {championDir} {variants} {pairs}", "pairs": 3, "maxVariants": 6,
+                "metrics": ["us"], "primary": ["us"], "lowerIsBetter": ["us"], "then": "default" },
+  "keep": { "noiseFloorPct": 1, "maxRegressPct": 2 }
+}
+```
+
+The harness stages and builds the champion and each distinct commit (a variant whose stage, build or check fails is
+dropped and shown with its log lines), then runs `shootout.cmd` ONCE, one hold of the machine's lock, with `{variants}`:
+`[{"name","commit","dir","env","envWords"}, ...]`. The command prints `LOOM_PAIR {"variant":NAME,"order":...,"champion":
+{...},"candidate":{...}}` per pair and variant (each variant's ABBA order from 0). No pairs at all is checked on the
+champion (`{variants}` holding one variant named `champion`): failing there too is infra, retried, then unmeasured.
+
+Each variant is judged with loom_submit's rule at a last look (judgeLook, 95%): `leads` (every primary better),
+`open`, `flat` (resolved, no gain) or `rejected`; ranked by state, then mean primary delta. The message lists them with
+deltas, CIs, commit and knobs, names the leader and the recipe to submit it to (`then`, default `default`). `verdict.json`
+has `verdict: "shootout"` and the ranking. An example is `templates/recipes/local-example/microbench.sh`.
+
+## Profile (lib/recipeprofile.ts, `loom_profile`)
+
+Running, fetching and parsing a profile are scripts; reading it is the agent's. With a recipe that has a `profile`,
+`loom_profile {scenario, recipe?, commit?}` starts a job (scripts/profile-run.mjs, `loom-profile-*`) that stages and
+builds the commit (default: the champion) like any candidate, runs `profile.cmd` with `{scenario}` on the recipe's
+machine through its transport (queued on its lock, infra retried), brings back `profile.results`, and runs
+`profile.parse` on this machine with `{dir}` (the step's local directory, with `step.log`), `{log}` and `{files}` (the
+fetched results, quoted). The parser's stdout, at most `profile.maxLines` (40) lines, is all the agent gets, when the
+job ends. Without a parser, `LOOM_HOTSPOT {"kernel":...,"pct":...,"calls":...,"ms":...}` lines in the step's log become
+the table (print those when the parser has to run where the traces are); without either, the log's last lines.
+`profile.scenarios` limits the scenarios (the first is the one profiled after a keep, whose table is in the verdict).
+Raw outputs stay under `STATE/submit/profiles/`. The boxjob transport brings no files back (safeRun and cli do): on such a
+box, parse where the traces are (the profile command prints `LOOM_HOTSPOT` lines or its own table, and `parse` may read
+`{log}`). A workspace with a local `commands.profile` keeps the local profile
+unless `recipe` or `commit` is given. The example is `templates/recipes/local-example/profile.sh` and `hotspots.sh`.
+
+## Release (lib/releaserecipe.ts, `loom_release`, `loom-pi submit release`)
+
+A recipe of kind `release` lists what makes a release of one commit (default: the champion), in order: verify the
+candidate, build the card and artifacts, the gates, and last the publish steps (a push to a public hub). The harness
+runs them through the recipe's transport (`where: "local"` runs a step on this machine); each must exit 0 and any
+`LOOM_GATE` line it prints must pass. A failing step stops the release (`release-failed` event); infra is retried.
+
+```jsonc
+"release": {
+  "kind": "release", "build": "make -C {candDir}",
+  "release": { "steps": [
+      { "name": "verify", "cmd": "bash {workspace}/release.sh verify {candDir} {commit}" },
+      { "name": "card",   "cmd": "bash {workspace}/release.sh card {candDir} {commit}", "where": "local" },
+      { "name": "gates",  "cmd": "bash {workspace}/gate.sh {candDir}" },
+      { "name": "publish", "cmd": "bash {workspace}/release.sh publish {candDir} {commit}", "publish": true } ],
+    "approve": [] }
+}
+```
+
+**Publishing is never automatic.** A publish step runs only when that exact commit is approved for that recipe: a commit
+(7 to 40 hex characters) a person wrote into `release.approve`, or a recorded decision `approve release RECIPE COMMIT`
+(`loom-pi submit approve-release RECIPE COMMIT [--by NAME]`, which the user or an overseer runs; it is a
+`loom-pi decide` decision). The lane's guard refuses both commands from a lane's shell or jobs, and loom-distro.json is a
+protected file. Without an approval the run stops before the first publish step, says "awaiting approval" with the
+command, and raises a `ready-for-release` event for the overseer. Each finished step is marked under
+`STATE/submit/releases/RECIPE/COMMIT/`, so running the release again after the approval runs only what is left, and a
+publish step that succeeded never runs again for that commit. Lanes start it with `loom_release {recipe?, commit?}` (a
+`loom-release-*` job whose end carries the outcome); overseers with `loom-pi submit release [RECIPE] [--commit C]`.
+
+## Mail and locks while a submission runs (lib/submitmail.ts, `submit.foldMail`)
+
+Routine work rides on the verdict instead of waking the lane on its own (`submit.foldMail`, default on; it only acts
+while a recipe item is in flight):
+
+- **Mail.** While a loom_submit or shootout item is queued or running, or its verdict waits for delivery, non-urgent
+  mail waits up to `submit.mailHoldMaxMin` (240 min; `supervise.wakeMaxHoldMin` otherwise). The verdict message ends
+  with `Mail while it ran (N: sender n, ...)`: urgent mail whole, the rest cut to 240 characters, all marked delivered
+  and read. Urgent mail is never held (it is steered in at the next turn boundary, as before), and mail from a lane
+  the agent is blocked on is not held either.
+- **Locks and queue.** The queued reply names who holds the recipe machine's lock now ("it queues; the result says how
+  long it waited"), and the verdict says how long the run waited in the queue (10 min or more) and for the lock (a
+  minute or more): `note: waited 45 min in the queue before it started; waited 30 min for the lock on box-a ...`
+  (`waited` in verdict.json). Shootout, profile and release outcomes say the same.
+- **HALT.** A halted box is a halt verdict (never retried, an incident for the overseer); the message tells the lane to
+  `loom_block {on: "halt"}` if it has nothing else to do, which wakes it when the halt is cleared.
+
+So a lane never needs `gpu status`, HALT checks or mail polling while its candidates run.
 
 ## Record (lib/conclude.ts)
 
