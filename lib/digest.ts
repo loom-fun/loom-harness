@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { formatBlock, readBlock } from "./block.ts";
 import type { LoomConfig } from "./config.ts";
 import { readEvents } from "./events.ts";
+import type { AgentState } from "./mux.ts";
 import { pending } from "./inbox.ts";
 import { JobStore, jobMedianS } from "./jobs.ts";
 import { readBeat, readPause, sessionAlive } from "./pause.ts";
@@ -54,6 +55,23 @@ export interface DigestOptions {
   /** A main's tracks (lib/tracks.ts): their running jobs count as the workspace's. */
   tracks?: Array<{ name: string; stateDir: string }>;
   thresholds?: Partial<DigestThresholds>;
+  /** The state of the session's pane (lib/mux.ts paneStatus, via paneStates): blocked is a dialog nobody away can answer. */
+  pane?: AgentState;
+}
+
+/**
+ * The pane state of each workspace whose live session said which pane it is in (its heartbeat), by `status` (lib/mux.ts
+ * paneStatus; injected, so the digest needs no herdr or tmux to run). A pane that cannot be read has no state.
+ */
+export async function paneStates(ws: Array<{ workspace: string; stateDir: string }>, status: (pane: string) => Promise<{ state: AgentState }>, now = Date.now()): Promise<Record<string, AgentState | undefined>> {
+  const out: Record<string, AgentState | undefined> = {};
+  await Promise.all(
+    ws.map(async (w) => {
+      const pane = sessionAlive(w.stateDir, now) ? readBeat(w.stateDir)?.pane : undefined;
+      if (pane) out[w.workspace] = await status(pane).then((r) => r.state, () => undefined);
+    }),
+  );
+  return out;
 }
 
 /** The digest options for a workspace's config: its tracks and its thresholds (supervise.digest, blockStaleMin). */
@@ -113,6 +131,7 @@ export function workspaceDigest(workspace: string, stateDir: string, fromEvent?:
   const idleAge = idleFor !== undefined ? bucket(idleFor, t.idleMin) : undefined;
   if (idleAge) flags.push(`IDLE-NO-WORK (${idleAge})`);
   const toolAge = beat?.tool ? bucket(now - beat.tool.since, t.toolMin) : undefined;
+  if (o.pane === "blocked") flags.push("DIALOG (the pane waits on a decision)");
   if (toolAge) flags.push(`STUCK-TOOL ${beat!.tool!.what.split("\n")[0].slice(0, 80)} (${toolAge})`);
   const parts = [
     alive ? "session up" : "session down",
@@ -179,12 +198,12 @@ export function formatDigest(ds: WorkspaceDigest[], memo: DigestMemo, changed: b
  * turn each at a 440-860k context, and 80% of them found nothing to do (2026-12-06..10: 699 checks).
  * `look` returns undefined when nothing moved.
  */
-export async function waitForChange(look: () => string | undefined, o: { everyMs: number; maxMs: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<{ text: string; changed: boolean }> {
+export async function waitForChange(look: () => string | undefined | Promise<string | undefined>, o: { everyMs: number; maxMs: number; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<{ text: string; changed: boolean }> {
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const t0 = now();
   for (;;) {
-    const text = look();
+    const text = await look();
     if (text !== undefined) return { text, changed: true };
     if (now() - t0 >= o.maxMs) return { text: `no changes in ${Math.round((now() - t0) / 60_000)} min (heartbeat)`, changed: false };
     await sleep(Math.min(o.everyMs, Math.max(0, o.maxMs - (now() - t0))));

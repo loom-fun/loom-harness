@@ -75,6 +75,11 @@ reads, two cron watchers polling every 10 minutes.
   (>15m)` for one tool call past `toolMin` (not job_status, a wait by design). Each steps up at 4x and 16x (30m, 2h,
   8h). The session's heartbeat (session.json) carries what they need: idle since when, the longest tool call, its
   pane.
+- `digest --wait` therefore also wakes when a lane goes from working to idle with nothing running ("idle, nothing
+  running", after `idleWakeMin`), and on a dialog in a lane's pane: where the live session's heartbeat names its pane
+  (HERDR_PANE_ID or TMUX_PANE), the digest reads it with lib/mux.ts `paneStatus` and flags `DIALOG (the pane waits
+  on a decision)` when it is blocked. A pane that cannot be read is skipped; lanes without a heartbeat are not read.
+  This replaces the hand-written watch scripts overseers re-armed 167 times.
 - Delivery never interrupts a tool call: `--now` arrives at the next turn boundary (pi's steer); the default waits for
   the run to end; `--after` waits until the current queue item is finished; `--wake` rides on the agent's next wake-up
   while it waits on a trial or job (at once if it is running or waiting on nothing, and after
