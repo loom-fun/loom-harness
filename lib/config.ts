@@ -734,7 +734,11 @@ export interface LoomConfig {
    * gpus: the lock names (default: local plus every configured box).
    */
   /** maxWaitMin: a waiter waiting longer goes ahead of higher priorities (lib/gpulock.ts; 0: off). */
-  gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[] };
+  /**
+   * lockOnly: machines without a box entry or a runner (the Windows win-rig-02..05) that lanes still queue for, through
+   * `loom-pi gpu acquire|release|status NAME`, instead of claiming them by broadcast mail (neon A4).
+   */
+  gpuLocks: { enabled: boolean; share: boolean; maxWaitMin: number; gpus?: string[]; lockOnly?: string[] };
   /**
    * job_start box: on a safeRun box (scripts/box-run.mjs). maxQueuedPerLane (2; 0 off): a lane's queued runs per box
    * device, more are refused at once (exit 7) instead of flooding the queue. shortS (180): a run with timeoutS at or
@@ -1210,11 +1214,14 @@ export function assertGpuEnabled(cfg: Pick<LoomConfig, "boxes">, gpu: string | u
   }
 }
 
-/** The active GPU lock names (lib/gpulock.ts): gpuLocks.gpus (excluding disabled boxes), else local plus enabled boxes. */
+/**
+ * The active GPU lock names (lib/gpulock.ts): gpuLocks.gpus (excluding disabled boxes), else local plus enabled boxes;
+ * then gpuLocks.lockOnly (machines the harness cannot run on, only queue for).
+ */
 export function gpuNames(cfg: Pick<LoomConfig, "gpuLocks" | "boxes">): string[] {
   const disabled = new Set(cfg.boxes.filter((b) => !b.enabled).map((b) => b.name));
   const raw = cfg.gpuLocks.gpus?.length ? cfg.gpuLocks.gpus : ["local", ...cfg.boxes.map((b) => b.name)];
-  return raw.filter((name) => !disabled.has(name));
+  return [...new Set([...raw, ...(cfg.gpuLocks.lockOnly ?? [])])].filter((name) => !disabled.has(name));
 }
 
 /** A box's declared devices (boxes[].devices), sorted, or undefined (one lock for the whole box). */

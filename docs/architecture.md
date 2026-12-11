@@ -381,6 +381,12 @@ once (box-run exit 7, "queue it again when one of them has started") rather than
 most shortS goes ahead of longer runs of its own priority (never across priorities); a longer one that has waited past
 `gpuLocks.maxWaitMin` still goes ahead of it, so sweeps are never starved. Why: on dualrig one lane queued 10+ long
 sweeps and two lanes' runs were killed after 72-95 min still in the queue (neon C3).
+**Lock-only machines** (`gpuLocks.lockOnly`: names without a box entry or a runner, e.g. the Windows win-rig-02..05).
+They are GPU lock names like any other, so lanes queue for them instead of claiming them by broadcast mail (neon A4):
+`loom-pi gpu acquire NAME --purpose TEXT --who LANE [--hold-min N] [--priority P]` waits its turn (lanes run it as a
+job, whose end wakes them holding the lock), then holds a detached lock (lib/gpulock.ts detachHolder) for N minutes
+(default 240) or until `loom-pi gpu release NAME ID`; `loom-pi gpu status NAME` shows holder and queue. `lock
+--hold-min N` does the same without waiting. The lanes' system prompt says so.
 Autonomous release (`autoRelease`, default off; lib/autorelease.ts, ticked every 30 s by the worker's session process,
 never while paused): when the champion changes and the policy allows (minHours since the last dev release, or a primary
 metric up minGainPct), the harness runs the finish stages on the champion's exact package (job autorelease-finish), then

@@ -302,3 +302,21 @@ test("queue fairness: a lane's queued jobs are capped per device; a short job go
   assert.equal(gpuStatus(sd, "dualrig:igpu").waiters[0].id, first.id);
   assert.ok(!tryAcquire(sd, "dualrig:igpu", { ...req("kernels", "trial", true), short: true }, { ...cap, id: short.id }).ok, "its own place is kept (no cap on a retry)");
 });
+
+test("lock-only machines (gpuLocks.lockOnly): acquire waits its turn and then holds detached until release; status shows it", () => {
+  const ws = tmp("ws-");
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ".", gpuLocks: { lockOnly: ["win-rig-04"] } }));
+  const cli = (...a: string[]) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", new URL("../scripts/launch.mjs", import.meta.url).pathname, "gpu", ...a], { cwd: ws, encoding: "utf-8" });
+  const a = cli("acquire", "win-rig-04", "--purpose", "rung d head_q6 mb", "--who", "qwen4-prof", "--hold-min", "90");
+  assert.equal(a.status, 0, a.stderr);
+  const id = a.stdout.split("\n")[0];
+  assert.match(a.stdout, /holding win-rig-04 until \d\d:\d\d UTC \(release it when done: loom-pi gpu release win-rig-04 /);
+  // The CLI process has exited: the lock is still held.
+  assert.match(cli("status", "win-rig-04").stdout, /win-rig-04: held by qwen4-prof \(other: rung d head_q6 mb/);
+  const busy = cli("acquire", "win-rig-04", "--purpose", "other lane", "--wait", "0");
+  assert.equal(busy.status, 2);
+  assert.match(busy.stderr, /held by qwen4-prof/);
+  assert.match(cli("release", "win-rig-04", id).stdout, /released/);
+  assert.match(cli("status").stdout, /win-rig-04: free/);
+  assert.match(cli("acquire", "win-rig-05", "--purpose", "x").stderr, /unknown GPU win-rig-05/);
+});

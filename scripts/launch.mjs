@@ -83,9 +83,13 @@ usage:
                               research rounds (lib/researchround.ts): --question records a question for the next round;
                               --once runs one round now; otherwise starts the scheduled loop (job supervise-research)
   loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority P] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait S]
-              | unlock GPU ID | run GPU [lock options] -- CMD... | halt-clear BOX --reason TEXT
-                              one lock per GPU (lib/gpulock.ts): waiters by priority (trial, quality, replay, other)
-                              then first come; lock follows --pid (default: the calling shell); run holds it for CMD;
+              [--hold-min N] | acquire GPU --purpose TEXT [lock options] | unlock|release GPU ID | run GPU [lock options] -- CMD...
+              | halt-clear BOX --reason TEXT
+                              one lock per GPU (lib/gpulock.ts; GPU:DEV for a box's device): waiters by priority
+                              (trial, quality, replay, other) then first come; lock follows --pid (default: the calling
+                              shell), or with --hold-min outlives it for N minutes; acquire waits for its turn and then
+                              holds it N (--hold-min, default 240) minutes or until release (lock-only machines such as
+                              gpuLocks.lockOnly: run it as a job, its end says you hold it); run holds it for CMD;
                               halt-clear: a box runner's HALT, after a health check (lib/boxrun.ts)
   loom-pi lint PKG [--vs PKG | --all]
                               the static lint of a built package (lib/lint.ts): concurrent write/read hazards and
@@ -891,7 +895,7 @@ export async function main(argv) {
     const [sub, gpu, ...rest] = opts.rest;
     // GPU:DEV (dualrig:igpu) names one device of a box with boxes[].devices; its GPU is the part before the colon.
     const base = gpu ? G.parseLockName(gpu).gpu : gpu;
-    const usage = `usage: loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority ${G.PRIORITIES.join("|")}] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait SECONDS] | unlock GPU ID | run GPU [lock options] -- CMD... | halt-clear BOX --reason TEXT`;
+    const usage = `usage: loom-pi gpu status [GPU] | lock GPU --purpose TEXT [--priority ${G.PRIORITIES.join("|")}] [--timing] [--eta MIN] [--who NAME] [--pid PID] [--wait SECONDS] [--hold-min N] | acquire GPU --purpose TEXT [lock options] | unlock|release GPU ID | run GPU [lock options] -- CMD... | halt-clear BOX --reason TEXT`;
     if (sub === "status") {
       assertGpuEnabled(cfg, base);
       return void console.log(G.formatGpuLocks(cfg.stateDir, gpu ? [gpu] : names, Date.now(), (g) => boxDevices(cfg, g)).join("\n"));
@@ -920,15 +924,16 @@ export async function main(argv) {
       process.exitCode = r.status ?? 1;
       return;
     }
-    if (!["lock", "unlock", "run"].includes(sub)) throw new Error(usage);
-    if (sub !== "unlock") assertGpuEnabled(cfg, base);
+    if (!["lock", "acquire", "unlock", "release", "run"].includes(sub)) throw new Error(usage);
+    const unlock = sub === "unlock" || sub === "release";
+    if (!unlock) assertGpuEnabled(cfg, base);
     if (!names.includes(base)) throw new Error(`${gpu ? `unknown GPU ${gpu}` : "no GPU named"}: use one of ${names.join(", ")}\n${usage}`);
-    if (sub === "unlock") {
+    if (unlock) {
       if (!rest[0]) throw new Error(usage);
       return void console.log(G.release(cfg.stateDir, gpu, rest[0]) ? `released ${rest[0]} on ${gpu}` : `${rest[0]} holds nothing on ${gpu}`);
     }
     // parseArgs puts everything after -- in piArgs: here it is the command to run.
-    const o = options(rest, ["--purpose", "--priority", "--eta", "--who", "--pid", "--wait"], ["--timing"]);
+    const o = options(rest, ["--purpose", "--priority", "--eta", "--who", "--pid", "--wait", "--hold-min"], ["--timing"]);
     const cmd = opts.piArgs ?? [];
     if (sub === "run" && !cmd.length) throw new Error(usage);
     const priority = o["--priority"]?.[0] ?? "other";
@@ -938,7 +943,10 @@ export async function main(argv) {
     const req = { who: o["--who"]?.[0] ?? `${process.env.USER ?? "user"} cli`, purpose, priority, timing: !!o["--timing"], ...(o["--eta"] ? { etaMin: Number(o["--eta"][0]) } : {}),
       // lock: the lock lives as long as the calling shell (or --pid); run: as long as this process.
       pid: sub === "run" ? process.pid : Number(o["--pid"]?.[0] ?? process.ppid) };
-    const waitS = o["--wait"] ? Number(o["--wait"][0]) : sub === "run" ? undefined : 0;
+    // acquire: wait for the turn (default without limit), then hold detached for --hold-min (default 240) minutes.
+    const waitS = o["--wait"] ? Number(o["--wait"][0]) : sub === "lock" ? 0 : undefined;
+    const holdMin = o["--hold-min"] ? Number(o["--hold-min"][0]) : sub === "acquire" ? 240 : undefined;
+    if (holdMin !== undefined && !(holdMin > 0)) throw new Error("--hold-min is a number of minutes > 0");
     const onWait = (why, pos) => console.error(`waiting for ${gpu}: ${why}${pos > 0 ? ` (position ${pos + 1})` : ""}`);
     let held;
     try {
@@ -948,7 +956,11 @@ export async function main(argv) {
       process.exitCode = 2;
       return;
     }
-    if (sub === "lock") return void console.log(held.id);
+    if (holdMin !== undefined && sub !== "run") {
+      const until = G.detachHolder(cfg.stateDir, gpu, held.id, new Date(Date.now() + holdMin * 60_000).toISOString());
+      return void console.log(`${held.id}\nholding ${gpu} until ${until.slice(11, 16)} UTC (release it when done: loom-pi gpu release ${gpu} ${held.id})`);
+    }
+    if (sub !== "run") return void console.log(held.id);
     const { spawn } = await import("node:child_process");
     const child = cmd.length === 1 ? spawn(cmd[0], { stdio: "inherit", shell: true }) : spawn(cmd[0], cmd.slice(1), { stdio: "inherit" });
     const stop = (sig) => child.kill(sig);

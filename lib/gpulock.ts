@@ -336,6 +336,20 @@ export function tryAcquire(stateDir: string, name: string, req: GpuRequest, opts
   });
 }
 
+/**
+ * Turn a held lock into a detached one (loom-pi gpu acquire, lock --hold-min): it outlives the process that took it
+ * until release or `expiresAt`. A lock-only machine (gpuLocks.lockOnly) has no runner whose life it could follow.
+ */
+export function detachHolder(stateDir: string, name: string, id: string, expiresAt: string): string {
+  const gpu = parseLockName(name).gpu;
+  return withMutex(stateDir, gpu, () => {
+    const f = path.join(sub(stateDir, gpu, "holders"), `${id}.json`);
+    const h = JSON.parse(fs.readFileSync(f, "utf-8"));
+    fs.writeFileSync(f, JSON.stringify({ ...h, detached: true, expiresAt }));
+    return expiresAt;
+  });
+}
+
 /** Give up the lock, or the place in the queue. */
 export function release(stateDir: string, name: string, id: string): boolean {
   const gpu = parseLockName(name).gpu;
