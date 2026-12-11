@@ -3,8 +3,9 @@
  *
  * A target `%N` is a tmux pane. Anything else is a herdr pane id (`w1:p2`) or a herdr agent name, on the herdr server
  * of $HERDR_SOCKET_PATH, else $HERDR_SESSION, else the default session. Neither backend types over a draft in the
- * input box; herdr also refuses a pane whose agent is blocked on a decision. ping's errors come back as a string, never
- * thrown; paneStatus and readPane throw.
+ * input box; herdr also refuses a pane whose agent is blocked on a decision. An agent mid-turn (no input box while it
+ * works) is not an error: pingAgent says busy, and the inbox reaches it on wake. ping's and pingAgent's errors come back
+ * as values, never thrown; paneStatus and readPane throw.
  */
 import { spawnSync } from "node:child_process";
 import * as net from "node:net";
@@ -100,42 +101,64 @@ export interface PingOpts {
   enterDelayMs?: number;
 }
 
-async function herdrPing(target: string, text: string, o: PingOpts): Promise<string | undefined> {
+/** What a ping did: typed and sent, skipped because the agent is mid-turn (not an error), or refused (error). */
+export interface PingResult {
+  sent: boolean;
+  /** The agent is working with no input box on screen: nothing typed; its inbox (`loom-pi tell`) reaches it on wake. */
+  busy?: boolean;
+  /** Why nothing was typed when that needs the caller: a draft, a blocking dialog, no input box, herdr failing. */
+  error?: string;
+}
+
+const busyNote = (target: string) => `${target} is mid-turn (no input box while it works): not typed; loom-pi tell from its workspace reaches it when it wakes`;
+
+async function herdrPing(target: string, text: string, o: PingOpts): Promise<PingResult> {
   const socket = o.socket ?? herdrSocket();
   try {
     const pane = await herdrPane(target, socket);
     const { pane: info } = await herdrCall("pane.get", { pane_id: pane }, socket);
     const { read } = await herdrCall("pane.read", { pane_id: pane, source: "visible" }, socket);
-    if (info?.agent_status === "blocked" || DIALOG.test(read?.text ?? "")) return `pane ${target} is blocked on a decision, not typing into it`;
-    const draft = paneDraft(read?.text ?? "");
-    if (draft === undefined) return `pane ${target}: no input box found, not typing into it`;
-    if (draft) return `pane ${target} has a draft (${draft.slice(0, 60)}), not typing over it`;
+    const screen = read?.text ?? "";
+    if (info?.agent_status === "blocked" || DIALOG.test(screen)) return { sent: false, error: `pane ${target} is blocked on a decision, not typing into it` };
+    const draft = paneDraft(screen);
+    // pi draws no input box mid-turn (24 "no input box" errors in overseer transcripts, 12-07..12-10): busy, not broken.
+    if (draft === undefined && (BUSY.test(screen) || info?.agent_status === "working")) return { sent: false, busy: true };
+    if (draft === undefined) return { sent: false, error: `pane ${target}: no input box found, not typing into it` };
+    if (draft) return { sent: false, error: `pane ${target} has a draft (${draft.slice(0, 60)}), not typing over it` };
     await herdrCall("pane.send_text", { pane_id: pane, text }, socket);
     await new Promise((r) => setTimeout(r, o.enterDelayMs ?? 1000));
     await herdrCall("pane.send_keys", { pane_id: pane, keys: ["enter"] }, socket);
-    return undefined;
+    return { sent: true };
   } catch (e) {
-    return (e as Error).message;
+    return { sent: false, error: (e as Error).message };
   }
 }
 
-function tmuxPing(pane: string, text: string): string | undefined {
+function tmuxPing(pane: string, text: string): PingResult {
   const cap = spawnSync("tmux", ["capture-pane", "-p", "-t", pane], { encoding: "utf-8" });
-  if (cap.status !== 0) return `tmux capture-pane ${pane} failed: ${cap.stderr.trim()}`;
-  if (DIALOG.test(cap.stdout)) return `pane ${pane} is blocked on a decision, not typing into it`;
+  if (cap.status !== 0) return { sent: false, error: `tmux capture-pane ${pane} failed: ${cap.stderr.trim()}` };
+  if (DIALOG.test(cap.stdout)) return { sent: false, error: `pane ${pane} is blocked on a decision, not typing into it` };
   const draft = paneDraft(cap.stdout);
-  if (draft === undefined) return `pane ${pane}: no input box found, not typing into it`;
-  if (draft) return `pane ${pane} has a draft (${draft.slice(0, 60)}), not typing over it`;
+  if (draft === undefined && BUSY.test(cap.stdout)) return { sent: false, busy: true };
+  if (draft === undefined) return { sent: false, error: `pane ${pane}: no input box found, not typing into it` };
+  if (draft) return { sent: false, error: `pane ${pane} has a draft (${draft.slice(0, 60)}), not typing over it` };
   const a = spawnSync("tmux", ["send-keys", "-t", pane, "-l", text], { encoding: "utf-8" });
-  if (a.status !== 0) return `tmux send-keys failed: ${a.stderr.trim()}`;
+  if (a.status !== 0) return { sent: false, error: `tmux send-keys failed: ${a.stderr.trim()}` };
   spawnSync("sleep", ["1"]);
   spawnSync("tmux", ["send-keys", "-t", pane, "Enter"]);
-  return undefined;
+  return { sent: true };
 }
 
-/** Type one line into an agent's input box and press Enter; an error string when it was not done. */
+/** Type one line into an agent's input box and press Enter, unless it is mid-turn (busy) or that is refused (error). */
+export async function pingAgent(target: string, text: string, o: PingOpts = {}): Promise<PingResult & { note?: string }> {
+  const r = isTmuxTarget(target) ? tmuxPing(target, text) : await herdrPing(target, text, o);
+  return r.busy ? { ...r, note: busyNote(target) } : r;
+}
+
+/** pingAgent for callers that only need "was it typed": an error string (busy included) when it was not done. */
 export async function ping(target: string, text: string, o: PingOpts = {}): Promise<string | undefined> {
-  return isTmuxTarget(target) ? tmuxPing(target, text) : herdrPing(target, text, o);
+  const r = await pingAgent(target, text, o);
+  return r.sent ? undefined : (r.error ?? r.note);
 }
 
 export type AgentState = "idle" | "working" | "blocked" | "done" | "unknown";

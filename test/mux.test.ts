@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { test } from "node:test";
-import { herdrCall, herdrSocket, isHerdrPaneId, isTmuxTarget, paneStatus, ping, readPane } from "../lib/mux.ts";
+import { herdrCall, herdrSocket, isHerdrPaneId, isTmuxTarget, paneStatus, ping, pingAgent, readPane } from "../lib/mux.ts";
 import { tmp } from "./helpers.ts";
 
 const RULE = "─".repeat(20);
@@ -84,6 +84,27 @@ test("herdr: a draft, a missing input box or a blocked agent is never typed into
     for (const h of [draft, nobox, blocked, dialog]) assert.ok(!h.calls.some((c) => c.method.startsWith("pane.send")), "nothing sent");
   } finally {
     await Promise.all([draft.close(), nobox.close(), blocked.close(), dialog.close()]);
+  }
+});
+
+test("herdr: an agent mid-turn (no input box while it works) is busy, not an error; a blocked one still is", async () => {
+  const working = `output\n── ⠼ Working… 12s ──\n`;
+  const busy = await fakeHerdr({ ...idle(), "pane.read": { type: "pane_read", read: { text: working } } });
+  const herdrSays = await fakeHerdr({ "pane.get": { type: "pane_info", pane: { agent_status: "working" } }, "pane.read": { type: "pane_read", read: { text: "output\n" } } });
+  const blocked = await fakeHerdr({ "pane.get": { type: "pane_info", pane: { agent_status: "blocked" } }, "pane.read": { type: "pane_read", read: { text: working } } });
+  try {
+    const r = await pingAgent("w1:p2", "x", { socket: busy.socket, enterDelayMs: 0 });
+    assert.equal(r.sent, false);
+    assert.equal(r.busy, true);
+    assert.equal(r.error, undefined);
+    assert.match(r.note!, /w1:p2 is mid-turn.*loom-pi tell/);
+    assert.equal((await pingAgent("w1:p2", "x", { socket: herdrSays.socket, enterDelayMs: 0 })).busy, true, "herdr's working state, no box on screen");
+    assert.match((await ping("w1:p2", "x", { socket: busy.socket, enterDelayMs: 0 }))!, /mid-turn/, "ping (release pings) still reports it was not typed");
+    const b = await pingAgent("w1:p2", "x", { socket: blocked.socket, enterDelayMs: 0 });
+    assert.ok(!b.busy && /blocked on a decision/.test(b.error!));
+    for (const h of [busy, herdrSays, blocked]) assert.ok(!h.calls.some((c) => c.method.startsWith("pane.send")), "nothing sent");
+  } finally {
+    await Promise.all([busy.close(), herdrSays.close(), blocked.close()]);
   }
 });
 

@@ -449,11 +449,13 @@ async function doPane(opts, cwd) {
   }
   const msg = text.join(" ").trim();
   if (!msg) throw new Error("usage: loom-pi pane ping TARGET TEXT");
-  const err = await mux.ping(target, msg);
-  if (err) {
-    console.error(err);
+  const r = await mux.pingAgent(target, msg);
+  if (r.sent) console.log(`sent to ${target}`);
+  else if (r.busy) console.log(r.note);
+  else {
+    console.error(r.error);
     process.exitCode = 1;
-  } else console.log(`sent to ${target}`);
+  }
 }
 
 async function doTell(opts, cwd) {
