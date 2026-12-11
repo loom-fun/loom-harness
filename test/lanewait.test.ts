@@ -122,6 +122,10 @@ test("while blocked: the acknowledgement suggests an open queue item, else takes
   assert.match(r1.content[0].text, /While you wait: the next backlog item is now in your queue as q1: profile q4 decode at 32k \(loom_queue start q1\), if it does not depend on what you wait for\./);
   const r2 = await block();
   assert.match(r2.content[0].text, /While you wait: q1 profile q4 decode at 32k is open in your queue/);
+  await s.fire("agent_start");
+  await block();
+  const events = fs.readFileSync(path.join(me.stateDir, "events.jsonl"), "utf-8").trim().split("\n").map((l) => JSON.parse(l).type);
+  assert.deepEqual(events, ["blocked"], "the item the harness queued is not progress: a re-block is the same block");
   // An approval is a question for someone else: no suggestion.
   const other = lane(root, "q6-x", { supervise: { keepFed: false } });
   addItem(other.stateDir, "sweep MOE_R");

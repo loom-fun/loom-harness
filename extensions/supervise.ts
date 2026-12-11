@@ -861,7 +861,11 @@ export default function (piBase: ExtensionAPI) {
         if (fresh) emitEvent(c, "question", String(p.text));
       } else if (fresh) emitEvent(c, "blocked", `blocked on ${p.on}${p.box ? ` (${p.box})` : ""}${p.from ? ` (${p.from})` : ""}: ${String(p.text).slice(0, 300)}`);
       const wake = p.on === "halt" ? `when the HALT on ${p.box} is cleared` : p.on === "lane" ? `when ${p.from ?? "that lane"} sends a message${artifact ? ` or ${artifact} lands` : ""}` : "when the answer arrives";
-      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. ${p.on === "approval" ? "" : whileYouWait(c, fresh)}Do independent work if there is any, then end your turn.`);
+      const meanwhile = p.on === "approval" ? "" : whileYouWait(c, fresh);
+      // A backlog item the harness queued is not the agent's progress: the next re-block is still this block.
+      const now = readBlock(c.stateDir);
+      if (cfg && now && now.mark !== mark()) writeBlock(c.stateDir, { ...now, mark: mark() });
+      return text(`Recorded. You will be woken ${wake}; nothing will nudge you meanwhile. ${meanwhile}Do independent work if there is any, then end your turn.`);
     },
   });
 
