@@ -864,10 +864,10 @@ export interface LoomConfig {
   /**
    * Cross-project recipe memory (lib/recipes.ts): a kept lever note appends a one-line recipe to `file` (default
    * ~/.cache/loom-kb/recipes.jsonl), and loom_status lists other workspaces' recipes for the same kernel or model family.
-   * Every other key is a loom_submit recipe by name (lib/recipe.ts, docs/submit.md); `enabled` and `file` only switch
-   * the memory. No such key: no loom_submit.
    */
-  recipes: { enabled: boolean; file?: string } & Record<string, unknown>;
+  recipes: { enabled: boolean; file?: string };
+  /** loom_submit (lib/recipe.ts, docs/submit.md): `recipes` by name. None: no loom_submit, nothing changes. */
+  submit: { recipes: Record<string, unknown> };
   /** The release's Hugging Face commit message (lib/hfmessage.ts): "off", "sonnet" (claude), or a pi `provider/id` model, or "on" (piModel) rewrites past changes' mechanisms into plain sentences. */
   hfMessage: { rewrite: "off" | "on" | "sonnet" | (string & {}) };
   /**
@@ -1180,6 +1180,7 @@ export function resolveConfig(raw: Record<string, any>, base: { cwd: string; hom
     closedDoors: { enabled: false, share: [], conditions: false, notes: true, ...(raw.closedDoors ?? {}) },
     leverRules: { roofHeadroomPct: 15, streak: 4, familyRejects: 3, familyWindowH: 24, aucWindowH: 48, ...(raw.leverRules ?? {}) },
     recipes: { enabled: true, ...(raw.recipes ?? {}) },
+    submit: { ...(raw.submit ?? {}), recipes: { ...(raw.submit?.recipes ?? {}) } },
     hfMessage: { rewrite: "off", ...(raw.hfMessage ?? {}) },
     autoRelease: { enabled: false, holdWhileTesting: false, minHours: 3, minGainPct: 1, target: "dev", ...(raw.autoRelease ?? {}), devtest: { inbox: "devtest/inbox", ...(raw.autoRelease?.devtest ?? {}) } },
     orchestrator: {

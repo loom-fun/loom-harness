@@ -100,3 +100,12 @@ test("boxjob: scripts checked on the box first, then the box held (its device's 
   assert.equal(h.rc, 99);
   assert.match(readEvents(cfg.stateDir).at(-1)!.text, /t3-h halted box2/);
 });
+
+test("a long log's tail keeps the contract lines of its dropped head", async () => {
+  const { tailOf } = await import("../lib/transport.ts");
+  const log = ["LOOM_PHASE a 1", 'LOOM_PAIR {"champion":{"x":1},"candidate":{"x":2}}', "noise ".repeat(5000), "LOOM_GATE {}", "end"].join("\n");
+  const t = tailOf(log, 100);
+  assert.ok(t.startsWith('LOOM_PHASE a 1\nLOOM_PAIR {"champion"'));
+  assert.ok(t.endsWith("LOOM_GATE {}\nend"));
+  assert.ok(t.length < 300);
+});

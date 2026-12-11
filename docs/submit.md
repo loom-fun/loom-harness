@@ -21,7 +21,7 @@ loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? 
 
 - `commit`: the candidate (default: the work tree as it is now, snapshotted under `refs/loom-distro/trials/tN`; the tree
   itself is untouched).
-- `recipe`: a key of `recipes` (default: `default`).
+- `recipe`: a key of `submit.recipes` (default: `default`).
 - `env`: env knobs for the candidate arm, merged onto the champion's (`{candEnv}`; `null` removes one).
 - `pairs`: the most bench pairs (the recipe's looks below it, then it).
 - Several calls queue back to back (at most 4 in flight); the lane should keep 2-3 candidates queued.
@@ -32,13 +32,13 @@ loom_submit { lever, hypothesis, family, commit?, recipe?, env?, pairs?, notes? 
 - `loom-pi submit status` (in flight, latest verdicts), `loom-pi submit list` (recipes, whether each can run, calibrated
   or not), `loom-pi submit calibrate [RECIPE] [--pairs N]`.
 
-## Recipe (loom-distro.json `recipes`)
+## Recipe (loom-distro.json `submit.recipes`)
 
-Every key of `recipes` is a recipe by name except `enabled` and `file`, which stay the switches of the cross-project
-recipe memory (lib/recipes.ts).
+Recipes live under `submit.recipes`, by name. (Top-level `recipes` is the cross-project recipe memory, lib/recipes.ts,
+a different thing.)
 
 ```jsonc
-"recipes": {
+"submit": { "recipes": {
   "default": {
     "transport": "boxjob",                 // local | safeRun | boxjob | cli; default: local without a box, safeRun when the box has safeRun, else boxjob
     "box": "box-a", "device": "gpu1",      // a boxes[].name (none: this machine); device: one GPU of boxes[].devices
@@ -56,7 +56,7 @@ recipe memory (lib/recipes.ts).
     "timeoutS": { "stage": 600, "build": 1800, "screen": 900, "bench": 3600 },
     "outDir": "{candDir}/loom-out/{trial}-{step}"
   }
-}
+} }
 ```
 
 Defaults: `looks` [3, 6, 10]; `primary` empty means every metric is primary; `requireGates` every gate; `retries` 2;
@@ -68,7 +68,8 @@ problems: an unknown box, device, transport or placeholder, bad looks, a `requir
 Placeholders: `{commit}` `{champion}` (champion commit) `{candDir}` `{championDir}` `{trial}` `{lane}` (the workspace's
 tag) `{pairs}` `{offset}` (pairs already run, so ABBA order continues across looks) `{out}` (the step's output dir,
 `outDir`) `{candEnv}` and `{champEnv}` (the arms' env knobs as `K=V` words) `{src}` (check: the candidate's exported tree)
-`{workspace}` `{box}` `{device}` `{step}` and the box's `vars`. A control run on the champion fills the candidate's
+`{workspace}` `{box}` `{device}` `{step}` and the machine's `vars` (a box's `boxes[].vars`; a CLI machine's
+`cli.machines[box].vars`). A control run on the champion fills the candidate's
 placeholders with the champion's.
 
 ## Transports (lib/transport.ts)
@@ -87,10 +88,13 @@ its wait and hold seconds and its `LOOM_PHASE` markers. Stage and check always r
 
 - **bench** prints one line per pair: `LOOM_PAIR {"order":"AB"|"BA","champion":{"metric":v,...},"candidate":{...}}`.
   Pair i of the whole bench (`{offset}` + i) runs AB when even, BA when odd; the verdict notes pairs out of order.
+  A metric missing from a pair (either arm) is left out for that pair only.
   An adapter may produce these lines from a script's own summary file; the line is the contract.
 - **screen** prints the same `LOOM_PAIR` lines (fewer pairs).
 - **gates** print `LOOM_GATE {"name":"exact","pass":true,"detail":"48/48"}`; no line = crash.
 - Any step may print `LOOM_PHASE NAME EPOCH_S` (lib/boxruns.ts).
+- The lines are read from the step's whole log when the transport leaves one (`STATE/submit/tN/steps/TAG/step.log`),
+  else from its tail, which keeps every contract line of a dropped head (lib/transport.ts tailOf).
 
 ## Write a recipe for your hardware
 
@@ -112,14 +116,14 @@ done
 A minimal recipe for one workstation GPU (no boxes; stage defaults to exporting each commit):
 
 ```jsonc
-"recipes": {
+"submit": { "recipes": {
   "default": {
     "build": "make -C {candDir}",
     "bench": { "cmd": "bash {workspace}/bench.sh {championDir} {candDir} {pairs} {offset}", "primary": ["tok_s"],
                "lowerIsBetter": ["ttft_ms"] },
     "keep": { "noiseFloorPct": 1 }
   }
-}
+} }
 ```
 
 Then calibrate the machine once (`loom-pi submit calibrate`: the champion on both arms) so the floors are what it can
@@ -128,12 +132,15 @@ lab (boxes, devices, adapters for existing scripts) live under `templates/recipe
 
 ## Verdict (lib/submitrun.ts judgeLook)
 
-`decide()` (lib/measure.ts) over the pairs after each look in `bench.looks` (99% at interim looks, 95% at the last);
+`decide()` (lib/measure.ts) over the pairs after each look in `bench.looks` (default 3, 6, 10 pairs; 99% at interim
+looks, 95% at the last). Anything undecided runs the next look by itself; a clear win, a clear loss or a resolved flat
+result stops early; only after the last look is it inconclusive and handed to the lane;
 noise floors from the A/A calibration keyed by `box` or `box:device` (`loom-pi submit calibrate`), else
 `keep.noiseFloorPct` and the verdict says "uncalibrated".
 - keep: every primary metric better (its interval above the floor), then every `requireGates` gate passing;
-- rejected: a primary metric worse, or any metric down more than `maxRegressPct` with its interval below zero, or every
-  primary resolved with none better (noise), or the screen's best bound under its bar, or a gate failing (test);
+- rejected: a primary metric worse, or a confident regression of any metric (its interval's best end beyond
+  `-maxRegressPct`; one noisy row never vetoes), or every primary resolved but not all better (noise), or the
+  screen's best bound under its bar, or a required gate failing (test);
 - inconclusive: still open after the last look: the lane judges.
 
 ## Failure classes (lib/submitclass.ts)

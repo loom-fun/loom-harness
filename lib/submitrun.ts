@@ -25,7 +25,7 @@ import { workspaceTag } from "./lockroot.ts";
 import { readState } from "./state.ts";
 import { rebaseOntoChampion } from "./trial.ts";
 import type { QueueItem } from "./queue.ts";
-import { type Recipe, type StepName, calibrationKey, envWords, fillStep, parseRecipe } from "./recipe.ts";
+import { type Recipe, type StepName, calibrationKey, envWords, fillStep, machineVars, parseRecipe } from "./recipe.ts";
 import { type GateLine, nextLook, parseGates, parsePairs } from "./pairs.ts";
 import { type FailureClass, type StepFailure, classify, relevantLines } from "./submitclass.ts";
 import { type SpawnFn, type StepResult, type Transport, type TransportName, getTransport } from "./transport.ts";
@@ -75,8 +75,9 @@ export interface LookJudgment {
 
 /**
  * What the pairs so far say (pure). Keep needs every primary metric better (its interval above the floor); a primary
- * worse, or any metric down more than maxRegressPct with its interval below zero, rejects; every primary resolved but
+ * worse, or any metric confidently down more than maxRegressPct, rejects; every primary resolved but
  * not all better rejects as noise; anything open continues to the next look, and is inconclusive after the last.
+ * maxRegressPct vetoes only a confident regression (the interval's best end below -maxRegressPct), never one noisy row.
  */
 export function judgeLook(rounds: Round[], cfg: LoomConfig, r: Recipe, floors: Record<string, number>, last: boolean): LookJudgment {
   const up = upFor(r);
@@ -89,8 +90,9 @@ export function judgeLook(rounds: Round[], cfg: LoomConfig, r: Recipe, floors: R
   if (!pc.length) return { state: last ? "inconclusive" : "continue", decided: all, why: `none of the primary metrics (${primary.join(", ")}) was in the bench's pairs` };
   const worse = pc.find(([, c]) => c.verdict === "worse");
   if (worse) return { state: "worse", decided: all, why: `worse: ${worse[0]} ${fmtPct(worse[1].deltaPct)} [${fmtPct(worse[1].ciLowPct)}, ${fmtPct(worse[1].ciHighPct)}]` };
-  const regress = Object.entries(all.comparisons).find(([k, c]) => oriented(k, c.deltaPct) < -r.keep.maxRegressPct && oriented(k, up(k) ? c.ciHighPct : c.ciLowPct) < 0);
-  if (regress) return { state: "regress", decided: all, why: `${regress[0]} down ${fmtPct(regress[1].deltaPct)} [${fmtPct(regress[1].ciLowPct)}, ${fmtPct(regress[1].ciHighPct)}], more than keep.maxRegressPct ${r.keep.maxRegressPct}%` };
+  // A confident regression only: even the interval's best end is down more than maxRegressPct (one noisy row is not).
+  const regress = Object.entries(all.comparisons).find(([k, c]) => Number.isFinite(c.ciHighPct) && oriented(k, up(k) ? c.ciHighPct : c.ciLowPct) < -r.keep.maxRegressPct);
+  if (regress) return { state: "regress", decided: all, why: `${regress[0]} down ${fmtPct(regress[1].deltaPct)} [${fmtPct(regress[1].ciLowPct)}, ${fmtPct(regress[1].ciHighPct)}], confidently more than keep.maxRegressPct ${r.keep.maxRegressPct}%` };
   if (rounds.length < 3) return { state: last ? "inconclusive" : "continue", decided: all, why: `only ${rounds.length} pair(s)` };
   if (pc.every(([, c]) => c.verdict === "better")) return { state: "keep", decided: all, why: pc.map(([k, c]) => `${k} ${fmtPct(c.deltaPct)} [${fmtPct(c.ciLowPct)}, ${fmtPct(c.ciHighPct)}]`).join(", ") };
   const open = pc.find(([, c]) => c.verdict === "inconclusive");
@@ -135,7 +137,7 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   const changed = await git.changedBetween(champion.commit, frozen.commit).catch(() => [] as string[]);
   const champEnv = champState?.env ?? {};
   const lane = workspaceTag(cfg.workspace);
-  const boxVars = cfg.boxes.find((b) => b.name === r.box)?.vars ?? {};
+  const boxVars = machineVars(cfg, r);
   const common = { trial, lane, workspace: cfg.workspace, box: r.box, device: r.device ?? "", champion: champion.commit, championDir: fillStep(r.candDir, { commit: champion.commit, lane, trial, workspace: cfg.workspace, box: r.box }, boxVars), champEnv: envWords(champEnv) };
   const armVars = (arm: "candidate" | "champion") =>
     arm === "candidate"
@@ -169,6 +171,13 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
       res = { rc: -1, tail: String((e as Error).message ?? e), files: {}, phases: {}, waitS: 0, holdS: 0 };
     }
     steps.push({ name: `${step}${extra.name ? `:${extra.name}` : ""}${arm === "champion" ? " (champion)" : ""}`, ok: res.rc === 0, seconds: (now() - t0) / 1000, ...(res.rc !== 0 ? { detail: `exit ${res.rc}` } : {}) });
+    // The whole log when the transport left it (STEP/step.log): output lines are read from it, not from a tail.
+    const full = path.join(dir, "steps", tag, "step.log");
+    try {
+      if (fs.existsSync(full)) return { ...res, tail: fs.readFileSync(full, "utf-8") };
+    } catch {
+      // the tail it returned
+    }
     return res;
   };
 
@@ -339,7 +348,7 @@ export async function calibrateRecipe(d: SubmitRunDeps, recipeName = "default", 
   // The champion as a candidate of itself: same commit, same env on both arms.
   const frozen = { trial, hash: "aa", commit, head: commit, env: champ?.env ?? {}, submittedAt: new Date().toISOString(), ...(champ ? { base: { label: champ.label, commit } } : {}) };
   const aa: Recipe = { ...r, screen: undefined, gates: [], profile: undefined, check: undefined, bench: { ...r.bench, looks: [n] } };
-  const o = await runSubmission({ ...d, cfg: { ...cfg, recipes: { ...cfg.recipes, [`${recipeName}~aa`]: rawOf(aa) } } as LoomConfig }, { frozen, input: { lever: "A/A calibration", recipe: `${recipeName}~aa`, env: champ?.env } } as QueueItem);
+  const o = await runSubmission({ ...d, cfg: { ...cfg, submit: { ...cfg.submit, recipes: { ...cfg.submit.recipes, [`${recipeName}~aa`]: rawOf(aa) } } } as LoomConfig }, { frozen, input: { lever: "A/A calibration", recipe: `${recipeName}~aa`, env: champ?.env } } as QueueItem);
   if (!o.rounds.length) return { ok: false, why: `${o.status}: ${o.why}` };
   const cal = computeCalibration(o.rounds, r.bench.looks, calibrationKey(r), new Date((d.now ?? Date.now)()).toISOString(), cfg.measure.armDiffC);
   cal.rounds = o.rounds;
@@ -364,7 +373,7 @@ export async function submitStatus(cfg: LoomConfig, what: "list" | "status", las
   const lines: string[] = [];
   if (what === "list") {
     const names = Object.keys(submitRecipes(cfg));
-    if (!names.length) return "no recipes in loom-distro.json (docs/submit.md)";
+    if (!names.length) return "no submit.recipes in loom-distro.json (docs/submit.md)";
     for (const n of names) {
       const p = parseRecipe(cfg, n);
       lines.push("errors" in p ? `${n}: NOT RUNNABLE: ${p.errors.join("; ")}` : `${n}: ${p.recipe.transport} on ${calibrationKey(p.recipe)}, looks ${p.recipe.bench.looks.join("/")}, primary ${p.recipe.bench.primary.join(", ") || "(every metric)"}, gates ${p.recipe.gates.map((g) => g.name).join(", ") || "none"}${readCalibration(cfg.stateDir, calibrationKey(p.recipe)) ? ", calibrated" : ", uncalibrated"}`);

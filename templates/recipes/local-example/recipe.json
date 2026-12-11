@@ -1,17 +1,39 @@
 {
-  "recipes": {
-    "default": {
-      "build": "make -C {candDir}",
-      "bench": {
-        "cmd": "bash {workspace}/bench.sh {championDir} {candDir} {pairs} {offset}",
-        "looks": [3, 6, 10],
-        "metrics": ["tok_s", "ttft_ms"],
-        "primary": ["tok_s"],
-        "lowerIsBetter": ["ttft_ms"]
-      },
-      "gates": [{ "name": "exact", "cmd": "bash {workspace}/gate.sh {candDir}", "timeoutS": 1800 }],
-      "keep": { "noiseFloorPct": 1, "maxRegressPct": 2 },
-      "retries": 2
+  "submit": {
+    "recipes": {
+      "default": {
+        "build": "make -C {candDir}",
+        "bench": {
+          "cmd": "bash {workspace}/bench.sh {championDir} {candDir} {pairs} {offset}",
+          "looks": [
+            3,
+            6,
+            10
+          ],
+          "metrics": [
+            "tok_s",
+            "ttft_ms"
+          ],
+          "primary": [
+            "tok_s"
+          ],
+          "lowerIsBetter": [
+            "ttft_ms"
+          ]
+        },
+        "gates": [
+          {
+            "name": "exact",
+            "cmd": "bash {workspace}/gate.sh {candDir}",
+            "timeoutS": 1800
+          }
+        ],
+        "keep": {
+          "noiseFloorPct": 1,
+          "maxRegressPct": 2
+        },
+        "retries": 2
+      }
     }
   }
 }

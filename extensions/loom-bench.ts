@@ -185,19 +185,19 @@ export default function (piBase: ExtensionAPI) {
     name: "loom_submit",
     label: "Loom submit",
     description:
-      "Submit a candidate to the project's recipe (loom-distro.json recipes; docs/submit.md) and keep working: the harness stages it, builds it, screens it, benches it in pairs against the champion with looks, runs the gates when the bench says keep, decides, records the lever and the closed door or the new champion. You are woken only with the verdict (kept, rejected, inconclusive with per-metric deltas and CIs), a failure of your change (compile, runtime, test, with the relevant log lines) or 'unmeasured' after the harness's own retries; busy boxes, dropped connections and the champion failing too are retried without you. Queue the next candidate while one runs (2-3 queued keeps the machine busy). Use job_start only for work no recipe covers.",
+      "Submit a candidate to the project's recipe (loom-distro.json submit.recipes; docs/submit.md) and keep working: the harness stages it, builds it, screens it, benches it in pairs against the champion with looks, runs the gates when the bench says keep, decides, records the lever and the closed door or the new champion. You are woken only with the verdict (kept, rejected, inconclusive with per-metric deltas and CIs), a failure of your change (compile, runtime, test, with the relevant log lines) or 'unmeasured' after the harness's own retries; busy boxes, dropped connections and the champion failing too are retried without you. Queue the next candidate while one runs (2-3 queued keeps the machine busy). Use job_start only for work no recipe covers.",
     parameters: Type.Object({
       lever: Type.String({ description: "Short name of what you are trying, as in a lever note" }),
       hypothesis: Type.String({ description: "What you expect and why (one sentence)" }),
       family: Type.String({ description: "The lever's family (the kernel, subsystem or idea class), for closed doors and the streak and family rules" }),
       commit: Type.Optional(Type.String({ description: "The commit to measure; default: the work tree as it is now (snapshotted, your tree is untouched)" })),
-      recipe: Type.Optional(Type.String({ description: "A key of recipes (default: default)" })),
+      recipe: Type.Optional(Type.String({ description: "A key of submit.recipes (default: default)" })),
       env: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "Env knobs for the candidate arm, merged onto the champion's: only what this candidate changes (null removes one)" })),
       pairs: Type.Optional(Type.Number({ description: "The most bench pairs to run (default: the recipe's looks)" })),
       notes: Type.Optional(Type.String({ description: "Anything to keep with the result" })),
     }),
     async execute(_id, p: any) {
-      if (!hasRecipes(cfg)) return text("loom_submit needs a recipe in loom-distro.json (recipes; docs/submit.md). Nothing was queued.", { status: "refused" });
+      if (!hasRecipes(cfg)) return text("loom_submit needs a recipe in loom-distro.json (submit.recipes; docs/submit.md). Nothing was queued.", { status: "refused" });
       const jobs = new JobStore(path.join(cfg.stateDir, "jobs"));
       const sub = await submitRecipe(
         { cfg, ledger, git, run: defaultRunner, startRunner: () => startSubmitRunner(cfg, jobs) },

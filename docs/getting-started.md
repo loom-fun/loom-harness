@@ -166,10 +166,10 @@ job with `device: igpu` waits only for igpu work.
 ## 6b. Recipes: lanes submit, the harness runs
 
 When a project's candidate cycle is always the same (stage, build, bench against the champion, gates), write it down
-once as a recipe in loom-distro.json `recipes` (docs/submit.md; an example for one workstation GPU is in
+once as a recipe in loom-distro.json `submit.recipes` (docs/submit.md; an example for one workstation GPU is in
 templates/recipes/local-example/). Lanes then call `loom_submit` with a lever and a hypothesis and keep working; the
 harness runs the steps, retries busy machines and dropped connections itself, decides from the pairs and wakes the lane
-only with a verdict, a failure of its change, or "unmeasured". Without a `recipes` entry nothing changes.
+only with a verdict, a failure of its change, or "unmeasured". Without `submit.recipes` nothing changes.
 
 ```sh
 loom-pi submit list                  # the recipes and whether each can run (box, device, placeholders)

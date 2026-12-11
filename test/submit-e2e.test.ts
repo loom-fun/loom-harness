@@ -33,7 +33,7 @@ const sh = (cwd: string, cmd: string) => {
 function workspace(recipe: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const ws = tmp("sub-ws-");
   sh(ws, "git init -q && mkdir src && echo v1 > src/k.txt && git add -A && git -c user.name=t -c user.email=t@t commit -qm base");
-  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ws, source: ["src"], closedDoors: { enabled: true }, recipes: { default: recipe }, ...extra }));
+  fs.writeFileSync(path.join(ws, "loom-distro.json"), JSON.stringify({ workspace: ws, source: ["src"], closedDoors: { enabled: true }, submit: { recipes: { default: recipe } }, ...extra }));
   const cfg = loadConfig(ws);
   return { ws, cfg, ledger: new Ledger(cfg.ledgerPath), git: new Git(defaultRunner, ws, cfg.source) };
 }

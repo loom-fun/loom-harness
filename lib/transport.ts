@@ -91,7 +91,12 @@ export async function loadTransports(): Promise<void> {
 
 /** At most this much of a step's log is kept in a StepResult (the head is dropped: errors and summaries come last). */
 export const TAIL_CHARS = 16_000;
-export const tailOf = (s: string, n = TAIL_CHARS) => (s.length > n ? s.slice(-n) : s);
+/** The log's tail, with every contract line (LOOM_PAIR, LOOM_GATE, LOOM_PHASE) of the dropped head kept in front. */
+export function tailOf(s: string, n = TAIL_CHARS): string {
+  if (s.length <= n) return s;
+  const contract = s.slice(0, s.length - n).split("\n").filter((l) => /^LOOM_(?:PAIR|GATE|PHASE)\b/.test(l));
+  return [...contract, s.slice(-n)].join("\n");
+}
 
 /** The default process runner for transports: argv, captured output, a timeout (exit 124 like timeout(1)). */
 export const spawnCollect: SpawnFn = (cmd, args, opts = {}) => {

@@ -13,7 +13,7 @@ champion, runs the cheapest checks first, and keeps a win or rejects with a one-
 tree is left as you wrote it (a snapshot is saved). `loom_status` shows where things stand. If a try is
 refused, someone else is using the GPU or memory is short: wait, do not work around it.
 
-With recipes (loom-distro.json `recipes`; the tool `loom_submit` is there and the limits section names them): a
+With recipes (loom-distro.json `submit.recipes`; the tool `loom_submit` is there and the limits section names them): a
 candidate a recipe covers goes through `loom_submit {lever, hypothesis, family}` (or `commit`), never through job_start
 runs you assemble yourself. It queues at once; the harness stages, builds, benches in pairs against the champion,
 gates, decides and records, and retries busy machines and dropped connections without you. You are woken with the

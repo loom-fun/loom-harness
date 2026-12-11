@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveConfig } from "../lib/config.ts";
-import { calibrationKey, defaultTransport, envWords, fillStep, hasRecipes, parseRecipe, recipeErrors, submitRecipes } from "../lib/recipe.ts";
+import { calibrationKey, defaultTransport, envWords, fillStep, hasRecipes, machineVars, parseRecipe, recipeErrors, submitRecipes } from "../lib/recipe.ts";
 
 const cfgOf = (raw: Record<string, unknown>) => resolveConfig({ workspace: "/w", ...raw }, { cwd: "/w", home: "/h" });
 const boxes = [
@@ -14,10 +14,10 @@ const boxes = [
   { name: "box2", host: "u@b2" },
 ];
 
-test("no recipes key: no recipes, and the recipe memory's own switches are never a recipe", () => {
+test("no submit.recipes: no recipes; the top-level recipe memory is a different key", () => {
   assert.equal(hasRecipes(cfgOf({})), false);
   assert.equal(hasRecipes(cfgOf({ recipes: { enabled: false, file: "/x.jsonl" } })), false);
-  const c = cfgOf({ recipes: { enabled: true, default: { bench: { cmd: "b" } } } });
+  const c = cfgOf({ recipes: { enabled: true }, submit: { recipes: { default: { bench: { cmd: "b" } } } } });
   assert.deepEqual(Object.keys(submitRecipes(c)), ["default"]);
   assert.equal(c.recipes.enabled, true, "the memory switch is untouched");
 });
@@ -31,7 +31,7 @@ test("the default transport: this machine without a box, the box's runner when i
 });
 
 test("a minimal local recipe: a bench alone; stage exports the commit's tree; defaults for looks, keep, retries, timeouts", () => {
-  const r = parseRecipe(cfgOf({ recipes: { default: { bench: { cmd: "bash bench.sh {candDir} {championDir} {pairs} {offset}", primary: ["tok_s"] } } } }));
+  const r = parseRecipe(cfgOf({ submit: { recipes: { default: { bench: { cmd: "bash bench.sh {candDir} {championDir} {pairs} {offset}", primary: ["tok_s"] } } } } }));
   assert.ok("recipe" in r, JSON.stringify(r));
   const x = r.recipe;
   assert.deepEqual([x.transport, x.box, x.bench.looks, x.keep.noiseFloorPct, x.keep.maxRegressPct, x.retries, x.timeoutS.bench], ["local", "local", [3, 6, 10], 1, 2, 2, 3600]);
@@ -43,13 +43,17 @@ test("a minimal local recipe: a bench alone; stage exports the commit's tree; de
 test("validation: unknown box, device, transport, placeholders, a missing bench, bad looks and gate names are config errors", () => {
   const c = cfgOf({
     boxes,
-    recipes: {
+    submit: { recipes: {
       ok: { box: "box1", device: "d1", stage: "rsync {commit} {candDir}", bench: { cmd: "{python} b.py --pairs {pairs}", looks: [2, 4], metrics: ["a", "b"], primary: ["a"] }, gates: [{ name: "g", cmd: "g.sh {candDir}" }] },
       bad: { box: "nobox", transport: "teleport", device: "d9", bench: { looks: [4, 2] }, gates: [{ name: "g", cmd: "x {nope}" }], keep: { requireGates: ["h"] } },
       wrongRunner: { box: "box2", transport: "safeRun", bench: { cmd: "b" } },
       dev: { box: "box1", device: "d7", bench: { cmd: "b", primary: ["z"], metrics: ["y"] } },
-    },
+      lab: { transport: "cli", box: "m1", bench: { cmd: "{run} b {pairs}" } },
+      lab2: { transport: "cli", box: "m9", bench: { cmd: "b" } },
+    } },
   });
+  // cli.machines comes from the CLI transport's config (another module); here it is set by hand.
+  (c as any).cli = { machines: { m1: { start: ["x"], wait: ["y"], vars: { run: "r-1" } } } };
   const ok = parseRecipe(c, "ok");
   assert.ok("recipe" in ok, JSON.stringify(ok));
   assert.deepEqual([ok.recipe.transport, ok.recipe.device, ok.recipe.keep.requireGates], ["safeRun", "d1", ["g"]], "every gate is required unless keep says otherwise");
@@ -59,8 +63,12 @@ test("validation: unknown box, device, transport, placeholders, a missing bench,
   for (const re of [/transport teleport/, /box nobox is not in boxes/, /bench\.cmd is missing/, /bench\.looks must be increasing/, /gate g: unknown placeholder \{nope\}/, /requireGates names h/]) assert.match(text, re);
   assert.match(("errors" in (parseRecipe(c, "wrongRunner") as any) ? (parseRecipe(c, "wrongRunner") as any).errors : []).join(), /safeRun needs boxes\[box2\]\.safeRun/);
   assert.match(((parseRecipe(c, "dev") as any).errors ?? []).join(), /box box1 has no device d7[\s\S]*bench\.primary z is not in bench\.metrics/);
-  assert.match((parseRecipe(c, "missing") as any).errors[0], /no recipe missing: recipes are ok, bad, wrongRunner, dev/);
+  assert.match((parseRecipe(c, "missing") as any).errors[0], /no recipe missing: recipes are ok, bad, wrongRunner, dev, lab, lab2/);
   assert.equal(recipeErrors(c).filter((e) => e.startsWith("recipe ok")).length, 0);
+  // A CLI machine: its vars fill templates; one not in cli.machines is a config error.
+  assert.ok("recipe" in parseRecipe(c as any, "lab"), JSON.stringify(parseRecipe(c as any, "lab")));
+  assert.deepEqual(machineVars(c as any, { transport: "cli", box: "m1" }), { run: "r-1" });
+  assert.match(((parseRecipe(c as any, "lab2") as any).errors ?? []).join(), /transport cli needs cli\.machines\[m9\]/);
 });
 
 test("filling: the step's values, the box's vars, the env as K=V words; the calibration key is box:device", () => {
@@ -73,7 +81,7 @@ test("filling: the step's values, the box's vars, the env as K=V words; the cali
 test("the lane's limits section names loom_submit only when the workspace has recipes", async () => {
   const { limitsSection } = await import("../lib/prompt.ts");
   assert.doesNotMatch(limitsSection(cfgOf({}), {}), /loom_submit/);
-  assert.match(limitsSection(cfgOf({ recipes: { default: { bench: { cmd: "b" } }, long: { bench: { cmd: "c" } } } }), {}), /- Recipes: default, long\. A candidate a recipe covers goes through loom_submit .*job_start is for work no recipe covers/);
+  assert.match(limitsSection(cfgOf({ submit: { recipes: { default: { bench: { cmd: "b" } }, long: { bench: { cmd: "c" } } } } }), {}), /- Recipes: default, long\. A candidate a recipe covers goes through loom_submit .*job_start is for work no recipe covers/);
 });
 
 test("the shipped example recipe parses", async () => {

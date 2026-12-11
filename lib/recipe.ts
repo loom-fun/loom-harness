@@ -1,8 +1,8 @@
 /**
- * loom_submit recipes (docs/submit.md): what a project runs for a candidate, as data in loom-distro.json `recipes`.
- * Every key of `recipes` but `enabled` and `file` (the cross-project recipe memory's switches, lib/recipes.ts) is a
- * recipe by name; `default` is the one loom_submit uses unless told otherwise. Nothing here knows a machine, vendor,
- * model or metric: boxes, devices and metric names all come from config and from the recipe's own output lines.
+ * loom_submit recipes (docs/submit.md): what a project runs for a candidate, as data in loom-distro.json
+ * `submit.recipes`, by name; `default` is the one loom_submit uses unless told otherwise. (Top-level `recipes` is the
+ * cross-project recipe memory, lib/recipes.ts, a different thing.) Nothing here knows a machine, vendor, model or
+ * metric: boxes, devices and metric names all come from config and from the recipe's own output lines.
  *
  * parseRecipe validates one recipe against the config (its box and device exist, its transport fits the box, every
  * template has only known placeholders, the bench has looks) and fills in defaults; fillStep fills a template.
@@ -11,9 +11,6 @@
 import type { LoomConfig } from "./config.ts";
 import { fillTemplate } from "./config.ts";
 import type { TransportName } from "./transport.ts";
-
-/** Keys of `recipes` that are the recipe memory's settings, never a recipe. */
-const RESERVED = new Set(["enabled", "file"]);
 
 export type StepName = "stage" | "check" | "build" | "screen" | "bench" | "gate" | "profile";
 
@@ -50,14 +47,22 @@ const TIMEOUTS: Record<StepName, number> = { stage: 600, check: 1800, build: 180
 /** The placeholders a recipe template may use (besides the box's vars and {harness}). */
 export const PLACEHOLDERS = ["commit", "champion", "candDir", "championDir", "trial", "lane", "pairs", "offset", "out", "candEnv", "champEnv", "src", "workspace", "box", "device", "step"] as const;
 
+type RecipeCfg = Pick<LoomConfig, "submit" | "boxes" | "stateDir"> & { cli?: { machines?: Record<string, { vars?: Record<string, string> }> } };
+
 /** The raw recipes in config, by name. */
-export function submitRecipes(cfg: Pick<LoomConfig, "recipes">): Record<string, Record<string, any>> {
+export function submitRecipes(cfg: Pick<LoomConfig, "submit">): Record<string, Record<string, any>> {
   const out: Record<string, Record<string, any>> = {};
-  for (const [k, v] of Object.entries(cfg.recipes ?? {})) if (!RESERVED.has(k) && v && typeof v === "object" && !Array.isArray(v)) out[k] = v as Record<string, any>;
+  for (const [k, v] of Object.entries(cfg.submit?.recipes ?? {})) if (v && typeof v === "object" && !Array.isArray(v)) out[k] = v as Record<string, any>;
   return out;
 }
 
-export const hasRecipes = (cfg: Pick<LoomConfig, "recipes">) => Object.keys(submitRecipes(cfg)).length > 0;
+export const hasRecipes = (cfg: Pick<LoomConfig, "submit">) => Object.keys(submitRecipes(cfg)).length > 0;
+
+/** The template vars of a recipe's machine: a box's `vars`, or a CLI machine's (cli.machines[box].vars). */
+export function machineVars(cfg: RecipeCfg, r: { transport: string; box: string }): Record<string, string> {
+  if (r.transport === "cli") return cfg.cli?.machines?.[r.box]?.vars ?? {};
+  return cfg.boxes.find((b) => b.name === r.box)?.vars ?? {};
+}
 
 /** The transport a recipe uses when it names none: this machine without a box, the box's runner when it has one. */
 export function defaultTransport(cfg: Pick<LoomConfig, "boxes">, box: string | undefined): TransportName {
@@ -74,16 +79,17 @@ export function fillStep(tpl: string, vars: Partial<Record<(typeof PLACEHOLDERS)
 }
 
 /** One recipe, validated and with its defaults; or the reasons it cannot run. */
-export function parseRecipe(cfg: Pick<LoomConfig, "recipes" | "boxes" | "stateDir">, name = "default"): { recipe: Recipe } | { errors: string[] } {
+export function parseRecipe(cfg: RecipeCfg, name = "default"): { recipe: Recipe } | { errors: string[] } {
   const all = submitRecipes(cfg);
   const raw = all[name];
-  if (!raw) return { errors: [Object.keys(all).length ? `no recipe ${name}: recipes are ${Object.keys(all).join(", ")}` : "no recipes in loom-distro.json (docs/submit.md)"] };
+  if (!raw) return { errors: [Object.keys(all).length ? `no recipe ${name}: recipes are ${Object.keys(all).join(", ")}` : "no submit.recipes in loom-distro.json (docs/submit.md)"] };
   const errors: string[] = [];
   const box = raw.box ? String(raw.box) : "local";
   const transport = (raw.transport ? String(raw.transport) : defaultTransport(cfg, box)) as TransportName;
   if (!["local", "safeRun", "boxjob", "cli"].includes(transport)) errors.push(`transport ${transport} is not one of local, safeRun, boxjob, cli`);
   const boxCfg = cfg.boxes.find((b) => b.name === box);
   if (box !== "local" && transport !== "cli" && !boxCfg) errors.push(`box ${box} is not in boxes`);
+  if (transport === "cli" && cfg.cli?.machines && !cfg.cli.machines[box]) errors.push(`transport cli needs cli.machines[${box}]`);
   if (boxCfg && !boxCfg.enabled) errors.push(`box ${box} is disabled`);
   if (transport === "safeRun" && boxCfg && !boxCfg.safeRun) errors.push(`transport safeRun needs boxes[${box}].safeRun`);
   if (transport === "local" && box !== "local") errors.push(`transport local runs on this machine; drop box ${box} or pick its transport`);
@@ -127,7 +133,7 @@ export function parseRecipe(cfg: Pick<LoomConfig, "recipes" | "boxes" | "stateDi
   for (const [what, tpl] of templates) {
     if (!tpl) continue;
     try {
-      fillStep(tpl, dummy, boxCfg?.vars ?? {});
+      fillStep(tpl, dummy, machineVars(cfg, recipe));
     } catch (e) {
       errors.push(`${what}: ${(e as Error).message}`);
     }
@@ -136,7 +142,7 @@ export function parseRecipe(cfg: Pick<LoomConfig, "recipes" | "boxes" | "stateDi
 }
 
 /** Every recipe's problems (loom-pi doctor, loom_submit's refusal). */
-export function recipeErrors(cfg: Pick<LoomConfig, "recipes" | "boxes" | "stateDir">): string[] {
+export function recipeErrors(cfg: RecipeCfg): string[] {
   return Object.keys(submitRecipes(cfg)).flatMap((n) => {
     const r = parseRecipe(cfg, n);
     return "errors" in r ? r.errors : [];
