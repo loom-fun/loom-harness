@@ -56,6 +56,8 @@ export interface SubmitOutcome {
   misordered?: number;
   /** The profile of a keep: its log, and the parsed hotspot table when the recipe's profile makes one. */
   profile?: { log: string; tail: string; table?: string };
+  /** Lock and queue waits that delayed the run (lib/recipesession.ts waitNote), so the lane need not poll for them. */
+  waited?: string;
   resultDir: string;
 }
 
@@ -80,8 +82,9 @@ export function submitSummary(item: QueueItem, o: SubmitOutcome): string {
   else if (o.status === "rejected") lines.push(`${head}: REJECTED vs ${o.champion.label} ${where}: ${o.why}`, ...deltas, ...gates, ...(o.logLines && o.cls === "test" ? [o.logLines] : []), "Champion unchanged; a closed door was recorded.");
   else if (o.status === "inconclusive") lines.push(`${head}: INCONCLUSIVE vs ${o.champion.label} ${where} after ${o.rounds.length} pairs: ${o.why}`, ...deltas, "Not kept, not shown worse: you judge (a bigger change, or submit with more pairs).");
   else if (o.status === "failed") lines.push(`${head}: FAILED (${o.cls}): ${o.why}`, ...(o.logLines ? [o.logLines] : []), "Repair the change and submit again.");
-  else if (o.cls === "halt") lines.push(`${head}: NOT MEASURED: ${o.why}. An incident went to the overseer; a person clears the halt. Not a verdict on the change.`, ...(o.logLines ? [o.logLines] : []));
+  else if (o.cls === "halt") lines.push(`${head}: NOT MEASURED: ${o.why}. An incident went to the overseer; a person clears the halt. Not a verdict on the change. Do not poll the HALT: with nothing else to do, loom_block {on: "halt"} wakes you when it is cleared; then submit again.`, ...(o.logLines ? [o.logLines] : []));
   else lines.push(`${head}: UNMEASURED${o.retries ? ` after ${o.retries} retr${o.retries === 1 ? "y" : "ies"}` : ""} (${o.cls ?? "infra"}): ${o.why}. Not a verdict on the change; submit it again as is when the machine is healthy.`);
+  if (o.waited) lines.push(`note: ${o.waited}`);
   if (o.misordered) lines.push(`note: ${o.misordered} pair(s) ran out of ABBA order: the bench ignores {offset}`);
   return lines.join("\n");
 }
@@ -109,6 +112,7 @@ export function verdictRecord(item: QueueItem, o: SubmitOutcome, ts: string) {
     commit: o.commit,
     pairs: o.rounds.length,
     retries: o.retries,
+    ...(o.waited ? { waited: o.waited } : {}),
     metrics: Object.fromEntries(Object.entries(o.decided?.comparisons ?? {}).map(([k, c]) => [k, { deltaPct: c.deltaPct, ciLowPct: c.ciLowPct, ciHighPct: c.ciHighPct, verdict: c.verdict }])),
     gates: o.gates.map((g) => ({ name: g.name, pass: g.pass, required: g.required })),
   };

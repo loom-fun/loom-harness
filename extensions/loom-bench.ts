@@ -27,6 +27,7 @@ import { startRunners, startSubmitRunner } from "../lib/pause.ts";
 import { hasRecipes, recipesOfKind } from "../lib/recipe.ts";
 import { profileRecipe, startProfileJob } from "../lib/recipeprofile.ts";
 import { startReleaseJob } from "../lib/releaserecipe.ts";
+import { foldedMail } from "../lib/submitmail.ts";
 import { stageLines } from "../lib/stages.ts";
 import { loomProfile } from "../lib/loomprofile.ts";
 import { championCheckDue } from "../lib/championcheck.ts";
@@ -75,7 +76,9 @@ export default function (piBase: ExtensionAPI) {
     clearInterval(poll);
     poll = setInterval(() => {
       for (const r of takeResults(cfg.stateDir)) {
-        pi.sendMessage({ customType: "loom-trial", content: `Result of ${r.trial}:\n${r.report.summary}`, display: true }, { deliverAs: cfg.trial.deliverAs, triggerTurn: true });
+        // A recipe verdict carries the mail that arrived while it ran (lib/submitmail.ts): one wake, not one per mail.
+        const mail = foldedMail(cfg, r.trial);
+        pi.sendMessage({ customType: "loom-trial", content: `Result of ${r.trial}:\n${r.report.summary}${mail ? `\n\n${mail}` : ""}`, display: true }, { deliverAs: cfg.trial.deliverAs, triggerTurn: true });
       }
     }, 3000);
     poll.unref();

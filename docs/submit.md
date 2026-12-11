@@ -237,6 +237,25 @@ command, and raises a `ready-for-release` event for the overseer. Each finished 
 publish step that succeeded never runs again for that commit. Lanes start it with `loom_release {recipe?, commit?}` (a
 `loom-release-*` job whose end carries the outcome); overseers with `loom-pi submit release [RECIPE] [--commit C]`.
 
+## Mail and locks while a submission runs (lib/submitmail.ts, `submit.foldMail`)
+
+Routine work rides on the verdict instead of waking the lane on its own (`submit.foldMail`, default on; it only acts
+while a recipe item is in flight):
+
+- **Mail.** While a loom_submit or shootout item is queued or running, or its verdict waits for delivery, non-urgent
+  mail waits up to `submit.mailHoldMaxMin` (240 min; `supervise.wakeMaxHoldMin` otherwise). The verdict message ends
+  with `Mail while it ran (N: sender n, ...)`: urgent mail whole, the rest cut to 240 characters, all marked delivered
+  and read. Urgent mail is never held (it is steered in at the next turn boundary, as before), and mail from a lane
+  the agent is blocked on is not held either.
+- **Locks and queue.** The queued reply names who holds the recipe machine's lock now ("it queues; the result says how
+  long it waited"), and the verdict says how long the run waited in the queue (10 min or more) and for the lock (a
+  minute or more): `note: waited 45 min in the queue before it started; waited 30 min for the lock on box-a ...`
+  (`waited` in verdict.json). Shootout, profile and release outcomes say the same.
+- **HALT.** A halted box is a halt verdict (never retried, an incident for the overseer); the message tells the lane to
+  `loom_block {on: "halt"}` if it has nothing else to do, which wakes it when the halt is cleared.
+
+So a lane never needs `gpu status`, HALT checks or mail polling while its candidates run.
+
 ## Record (lib/conclude.ts)
 
 The same APIs loom_try uses: a variant row (stages, rounds, metrics, verdict, conditions: hash, box, device, recipe,

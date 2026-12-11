@@ -25,7 +25,7 @@ import { readState } from "./state.ts";
 import { rebaseOntoChampion } from "./trial.ts";
 import type { QueueItem } from "./queue.ts";
 import { type Recipe, calibrationKey, parseRecipe } from "./recipe.ts";
-import { type Arm, type RecipeSession, type StepOutcome, recipeSession } from "./recipesession.ts";
+import { type Arm, type RecipeSession, type StepOutcome, recipeSession, waitNote } from "./recipesession.ts";
 import { type GateLine, nextLook, parseGates, parsePairs } from "./pairs.ts";
 import { relevantLines } from "./submitclass.ts";
 import { type SpawnFn, type Transport, type TransportName, getTransport } from "./transport.ts";
@@ -73,7 +73,10 @@ export async function runSubmission(d: SubmitRunDeps, item: QueueItem): Promise<
   // The champion: state.json's, else the commit the candidate was frozen on (the first submission in a workspace).
   const champState = readState(cfg.stateDir).champion;
   const champion = champState?.commit ? { label: champState.label, commit: champState.commit } : frozen.head ? { label: `HEAD ${frozen.head.slice(0, 8)}`, commit: frozen.head } : undefined;
-  const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, retries: ses?.retries ?? 0, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit, ...(frozen.head ? { head: frozen.head } : {}), env: frozen.env });
+  // How long it waited before it ran (behind other submissions, or while the runner was paused): said in the verdict.
+  const queuedS = Math.max(0, (now() - Date.parse(frozen.submittedAt)) / 1000);
+  const delays = () => [queuedS >= 600 ? `waited ${Math.round(queuedS / 60)} min in the queue before it started` : "", ses ? waitNote(ses.waits, measuredOn) : ""].filter(Boolean).join("; ");
+  const out = (o: Partial<SubmitOutcome> & Pick<SubmitOutcome, "status" | "why">): SubmitOutcome => ({ ...base, ...o, ...(delays() ? { waited: delays() } : {}), retries: ses?.retries ?? 0, steps, measuredOn, champion: champion ?? base.champion, commit: frozen.commit, ...(frozen.head ? { head: frozen.head } : {}), env: frozen.env });
   if (!champion) return out({ status: "unmeasured", cls: "infra", why: "no champion and no parent commit to compare with" });
   // A candidate frozen on an older champion is brought onto the current one (loom_try's rule), or the lane fixes it.
   if (champState?.commit && frozen.base?.commit !== champState.commit) {

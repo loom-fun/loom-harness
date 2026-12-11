@@ -454,6 +454,16 @@ lane's bash or job_start. Without approval the run stops before publishing with 
 and `release-failed` events report the rest. Why: release and RC work (card benches, HF dev pushes, smoke checks) was
 3% of jobs and 15% in one lane, scripted by hand each time, with pushes that need the user's OK.
 
+**Routine work folded into verdict wakes** (lib/submitmail.ts, `submit.foldMail`, default on, `submit.mailHoldMaxMin`
+240; docs/submit.md "Mail and locks while a submission runs"). While a recipe item (loom_submit, loom_shootout) is in
+flight or its verdict waits for delivery, extensions/mail.ts holds non-urgent mail up to mailHoldMaxMin (instead of
+supervise.wakeMaxHoldMin), and extensions/loom-bench.ts appends it to the verdict message as a compact summary (count,
+senders, urgent whole, the rest cut), marking it delivered and read: one wake for both. Urgent mail is unchanged.
+Verdicts (and the shootout, profile and release outcomes) say how long the run waited in the queue and for the lock
+(lib/recipesession.ts records each step's lock wait); the queued reply names the lock's current holder; a halt verdict
+points at loom_block on halt. Why: mail handling was 6.6% of lane requests and lock, HALT and GPU-status polling 5.5%,
+plus the narration turns those wakes caused (round-3 submit study).
+
 **Large results spilled** (lib/spill.ts, extensions/spill.ts, `spill`, on by default; maxChars 16000). A tool result
 stays in the context and is re-sent with every later request until the next compaction (about 70 times at a 600k
 compaction). Over maxChars the agent gets the first headChars (6000), up to errorLines (40) error lines from the middle

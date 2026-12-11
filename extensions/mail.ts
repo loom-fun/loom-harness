@@ -3,7 +3,9 @@
 // is running, is steered in at the next turn boundary (it rides on the current run instead of adding one). Idle, the
 // agent gets non-urgent mail once the oldest has waited COALESCE_MS, so a burst is one turn (each mail was its own
 // turn: 6,334 of them, 2026-12-06..10). While it is idle waiting on a job, a trial or a loom_block, non-urgent mail
-// waits too (lib/inbox.ts wakeDue), up to supervise.wakeMaxHoldMin, unless it comes from the lane it is blocked on.
+// waits too (lib/inbox.ts wakeDue), up to supervise.wakeMaxHoldMin, unless it comes from the lane it is blocked on;
+// while a loom_submit or shootout item is in flight it waits up to submit.mailHoldMaxMin and rides on the verdict
+// (lib/submitmail.ts, submit.foldMail).
 // It never touches the editor, so a draft is never mixed or erased. Without a role, or in a one-shot (print) session,
 // it does nothing.
 //
@@ -25,6 +27,7 @@ import { POST_MAX_CHARS, ack, formatMailBatch, inbox, mailRoot, markDelivered, m
 import { herdrWorkspaceOf } from "../lib/mux.ts";
 import { inFlight } from "../lib/queue.ts";
 import { trackJobsRunning, workerJobs } from "../lib/tracks.ts";
+import { mailHoldMin, recipeBusy } from "../lib/submitmail.ts";
 
 const PROJECT_WAIT_MS = 5 * 60_000;
 const COALESCE_MS = 60_000;
@@ -41,8 +44,9 @@ export default function (pi: ExtensionAPI) {
     try {
       const cfg = loadConfig(ctxRef?.cwd ?? process.cwd());
       const block = readBlock(cfg.stateDir);
-      const waiting = !!block || inFlight(cfg.stateDir).length > 0 || workerJobs(new JobStore(path.join(cfg.stateDir, "jobs"))).length > 0 || trackJobsRunning(cfg).length > 0;
-      return { idle, waiting, maxHoldMin: cfg.supervise.wakeMaxHoldMin, ...(block ? { block } : {}) };
+      // A recipe verdict about to be delivered counts as waiting: its message carries the mail (lib/submitmail.ts).
+      const waiting = !!block || inFlight(cfg.stateDir).length > 0 || workerJobs(new JobStore(path.join(cfg.stateDir, "jobs"))).length > 0 || trackJobsRunning(cfg).length > 0 || (cfg.submit.foldMail && recipeBusy(cfg));
+      return { idle, waiting, maxHoldMin: mailHoldMin(cfg), ...(block ? { block } : {}) };
     } catch {
       return { idle, waiting: false, maxHoldMin: 120 };
     }
